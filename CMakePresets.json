@@ -1,0 +1,18 @@
+{
+  "version": 6,
+  "configurePresets": [
+    { "name": "base", "hidden": true, "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "FETCHCONTENT_BASE_DIR": "${sourceDir}/.deps",
+                          "FETCHCONTENT_UPDATES_DISCONNECTED": "ON",
+                          "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded" } },
+    { "name": "dev", "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "SPOOL_IDENTITY": "dev", "SPOOL_TEST_FEATURES": "ON" } },
+    { "name": "release", "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "SPOOL_IDENTITY": "release", "SPOOL_TEST_FEATURES": "OFF" } }
+  ],
+  "buildPresets": [ { "name": "dev", "configurePreset": "dev" },
+                    { "name": "release", "configurePreset": "release" } ],
+  "testPresets":  [ { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
+                    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } } ]
+}

@@ -1,0 +1,169 @@
+# cmake/SpoolPlugin.cmake - plugin identities and the one way to add a plugin (DESIGN 12.3, 12.4).
+#
+# A build tree builds one identity, chosen by SPOOL_IDENTITY (the presets set it):
+#   dev      "Spool Deck (dev)", code Sddv, "Spool Host (dev)", code Shdv. All testing uses these.
+#            Installed only to C:\VST\VST3\Spool Dev by tools\install.ps1 -Identity dev.
+#   release  "Spool Deck", code Sdck, "Spool Host", code Shst. Installed only by a milestone's
+#            release task. Release codes, class IDs and parameter IDs never change once released.
+#
+#   spool_add_plugin(<target> KIND <kind>)
+#
+# adds a JUCE VST3 plugin target with the identity of <kind> under SPOOL_IDENTITY: names, the four-
+# letter codes, bundle ID, VST3 categories, and instrument or effect. The plugin links spool_core and
+# juce_audio_processors; the component adds its own sources and further JUCE modules with
+# target_sources() and target_link_libraries(). The bus layout is the processor's own code. The
+# bundle is built at
+#   <build>/<component>/<target>_artefacts/<config>/VST3/<product name>.vst3
+# with its PDB beside it, and nothing is copied anywhere else: COPY_PLUGIN_AFTER_BUILD stays FALSE,
+# and installing is tools\install.ps1's job. VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7
+# writes Contents\Resources\moduleinfo.json with a helper compiled from the plugin's definitions
+# (it no longer loads the module). Hosts' scanners still create plugins only to read them, so no
+# plugin may write a file in its constructor (DESIGN 11.4 rule 8).
+#
+# Kinds (DESIGN 12.3). Plugin codes have exactly one capital letter, the first.
+#   Kind              release name / code      dev name / code
+#   Host              Spool Host / Shst        Spool Host (dev) / Shdv
+#   Deck              Spool Deck / Sdck        Spool Deck (dev) / Sddv
+#   ProbeInstrument   -                        Spool Probe Instrument (dev) / Sprb
+#   ProbeEffect       -                        Spool Probe Effect (dev) / Sprf
+#   TestSynth         -                        Spool TestSynth (dev) / Stsy
+#   SlowLoadSynth     -                        Spool SlowLoadSynth (dev) / Ssls
+#   CrashSynth        -                        Spool CrashSynth (dev) / Scrs
+#   LoopSampler       -                        Spool LoopSampler (dev) / Slps
+# The probe and the fixtures exist only for the dev identity.
+#
+# Compile definitions every Spool plugin gets:
+#   SPOOL_IDENTITY_DEV       1 for the dev identity, 0 for release
+#   SPOOL_TEST_FEATURES      1 when SPOOL_TEST_FEATURES is ON (SPOOL_TEST_AUTOLOAD, fixtures,
+#                            allocation counter), else 0
+#   SPOOL_FILE_LOGGER        1 for the dev identity: the plugin installs a file logger, so JUCE's
+#                            assertions, logged by JUCE_LOG_ASSERTIONS=1, become log lines in FL
+#   JUCE_LOG_ASSERTIONS      1 for the dev identity
+#   JUCE_VST3_CAN_REPLACE_VST2=0, JUCE_WEB_BROWSER=0, JUCE_USE_CURL=0
+
+include_guard(GLOBAL)
+
+set(SPOOL_IDENTITY "dev" CACHE STRING "Plugin identity: dev (the test identity) or release")
+set_property(CACHE SPOOL_IDENTITY PROPERTY STRINGS dev release)
+if(NOT SPOOL_IDENTITY MATCHES "^(dev|release)$")
+  message(FATAL_ERROR "SPOOL_IDENTITY must be dev or release, not '${SPOOL_IDENTITY}'")
+endif()
+
+option(SPOOL_TEST_FEATURES "Build the test-only features (SPOOL_TEST_AUTOLOAD, fixtures, allocation counter)" ON)
+if(SPOOL_IDENTITY STREQUAL "release" AND SPOOL_TEST_FEATURES)
+  message(FATAL_ERROR "The release identity never carries the test features; configure it with "
+                      "SPOOL_TEST_FEATURES=OFF (the release preset does)")
+endif()
+
+set(SPOOL_COMPANY_NAME "Spool")
+set(SPOOL_MANUFACTURER_CODE "Spol")
+
+# <kind>: <release code> <dev code> <base product name> <bundle id suffix> <role>
+#   A release code of "-" marks a kind that exists only for the dev identity.
+#   role: instrument, sampler or effect.
+set(_SPOOL_KIND_Host            "Shst;Shdv;Spool Host;host;instrument")
+set(_SPOOL_KIND_Deck            "Sdck;Sddv;Spool Deck;deck;effect")
+set(_SPOOL_KIND_ProbeInstrument "-;Sprb;Spool Probe Instrument;probe.instrument;instrument")
+set(_SPOOL_KIND_ProbeEffect     "-;Sprf;Spool Probe Effect;probe.effect;effect")
+set(_SPOOL_KIND_TestSynth       "-;Stsy;Spool TestSynth;fixture.testsynth;instrument")
+set(_SPOOL_KIND_SlowLoadSynth   "-;Ssls;Spool SlowLoadSynth;fixture.slowloadsynth;instrument")
+set(_SPOOL_KIND_CrashSynth      "-;Scrs;Spool CrashSynth;fixture.crashsynth;instrument")
+set(_SPOOL_KIND_LoopSampler     "-;Slps;Spool LoopSampler;fixture.loopsampler;sampler")
+
+function(spool_add_plugin target)
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "" "KIND" "")
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "spool_add_plugin(${target}): unexpected arguments ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if(NOT DEFINED _SPOOL_KIND_${ARG_KIND})
+    message(FATAL_ERROR "spool_add_plugin(${target}): unknown KIND '${ARG_KIND}'")
+  endif()
+
+  list(GET _SPOOL_KIND_${ARG_KIND} 0 release_code)
+  list(GET _SPOOL_KIND_${ARG_KIND} 1 dev_code)
+  list(GET _SPOOL_KIND_${ARG_KIND} 2 base_name)
+  list(GET _SPOOL_KIND_${ARG_KIND} 3 bundle_suffix)
+  list(GET _SPOOL_KIND_${ARG_KIND} 4 role)
+
+  if(SPOOL_IDENTITY STREQUAL "release")
+    if(release_code STREQUAL "-")
+      message(FATAL_ERROR "spool_add_plugin(${target}): ${ARG_KIND} exists only for the dev identity")
+    endif()
+    set(code "${release_code}")
+    set(product "${base_name}")
+    set(bundle_id "com.spool.${bundle_suffix}")
+    set(is_dev 0)
+  else()
+    set(code "${dev_code}")
+    set(product "${base_name} (dev)")
+    set(bundle_id "com.spool.${bundle_suffix}.dev")
+    set(is_dev 1)
+  endif()
+
+  if(role STREQUAL "effect")
+    set(is_synth FALSE)
+    set(needs_midi FALSE)
+    if(ARG_KIND STREQUAL "Deck")
+      set(categories Fx "Pitch Shift")
+    else()
+      set(categories Fx)
+    endif()
+  else()
+    set(is_synth TRUE)
+    set(needs_midi TRUE)
+    if(role STREQUAL "sampler")
+      set(categories Instrument Sampler)
+    elseif(ARG_KIND STREQUAL "ProbeInstrument")
+      set(categories Instrument)
+    else()
+      set(categories Instrument Synth)
+    endif()
+  endif()
+
+  juce_add_plugin(${target}
+    PRODUCT_NAME             "${product}"
+    COMPANY_NAME             "${SPOOL_COMPANY_NAME}"
+    BUNDLE_ID                "${bundle_id}"
+    PLUGIN_MANUFACTURER_CODE "${SPOOL_MANUFACTURER_CODE}"
+    PLUGIN_CODE              "${code}"
+    FORMATS                  VST3
+    IS_SYNTH                 ${is_synth}
+    NEEDS_MIDI_INPUT         ${needs_midi}
+    NEEDS_MIDI_OUTPUT        FALSE
+    IS_MIDI_EFFECT           FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    VST3_CATEGORIES          ${categories}
+    NEEDS_CURL               FALSE
+    NEEDS_WEB_BROWSER        FALSE
+    COPY_PLUGIN_AFTER_BUILD  FALSE
+    VST3_AUTO_MANIFEST       TRUE)
+
+  target_compile_definitions(${target} PUBLIC
+    SPOOL_IDENTITY_DEV=${is_dev}
+    SPOOL_TEST_FEATURES=$<BOOL:${SPOOL_TEST_FEATURES}>
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0)
+  if(is_dev)
+    target_compile_definitions(${target} PUBLIC JUCE_LOG_ASSERTIONS=1 SPOOL_FILE_LOGGER=1)
+  else()
+    target_compile_definitions(${target} PUBLIC SPOOL_FILE_LOGGER=0)
+  endif()
+  if(ARG_KIND STREQUAL "Host")
+    target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST3=1)
+  endif()
+
+  target_link_libraries(${target}
+    PRIVATE
+      spool_core
+      juce::juce_audio_processors
+    PUBLIC
+      juce::juce_recommended_config_flags
+      juce::juce_recommended_warning_flags)
+
+  # RelWithDebInfo links incrementally by default, and the linker's .ilk file (about 90 MB) would
+  # sit inside the bundle, which tools\install.ps1 copies whole. The PDB stays beside the bundle.
+  if(MSVC)
+    target_link_options(${target}_VST3 PRIVATE /INCREMENTAL:NO)
+  endif()
+endfunction()
