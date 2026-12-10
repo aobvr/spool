@@ -260,12 +260,18 @@ namespace spool
         applyLookahead(controls);
         restLag_ = computeRestLag();
 
+        // A discontinuity for the ratio pipeline (7.3): a transport start, a seek confirmed in this block, a host
+        // reset or a gap in calls. A stop is none: the head plays 1.00x while stopped, and the next start is one.
+        bool discontinuity = false;
         if (wasPlaying && !playing_)
             onStop();
         else if (!wasPlaying && playing_)
+        {
             onStart(transport);
+            discontinuity = true;
+        }
         else if (playing_)
-            detectSeek(transport);
+            discontinuity = detectSeek(transport);
 
         if (controls.discontinuity)
         {
@@ -276,6 +282,7 @@ namespace spool
                 onSeek(w_);
             else
                 wD_ = w_;
+            discontinuity = true;
         }
 
         if (controls.returnToRest)
@@ -285,7 +292,13 @@ namespace spool
                 requestRelocation(Relocation::Return);
         }
 
-        pipeline_.addKnot(controls.speedCents);
+        // 7.3: the speed is a knot at this block's first sample, read D samples late through the line between knots;
+        // at a discontinuity the earlier knots are dropped and the speed steps to its value here, so a speed that
+        // arrives with a start, a seek or a reset acts from this sample (behind the glide), not D samples later.
+        if (discontinuity)
+            pipeline_.stepTo(controls.speedCents);
+        else
+            pipeline_.addKnot(controls.speedCents);
         status_.speedClamped = controls.speedCents > units::centsFromRatio(kMaxRatio) + 1e-9;
     }
 
@@ -379,20 +392,21 @@ namespace spool
         seek_.reference = true;
     }
 
-    void CorridorEngine::detectSeek(const DeckTransport& transport) noexcept
+    bool CorridorEngine::detectSeek(const DeckTransport& transport) noexcept
     {
         // 6.6.5 [rev-dsp F18]: a PPQ that left the expected trajectory by more than max(10 ms, 2.5 host ticks) is a
         // jump; it is a seek if it is not the host's loop wrap and the next block carries on from the new position.
+        // Returns whether a seek was confirmed in this block.
         if (!transport.hasPpq || !std::isfinite(transport.ppq))
         {
             seek_.reference = false;
             seek_.pending = false;
-            return;
+            return false;
         }
         if (!seek_.reference)
         {
             acceptPosition(transport);
-            return;
+            return false;
         }
         const double beatsPerSample = seek_.bpm / (60.0 * fs_);
         const double expectedOld = seek_.ppq + static_cast<double>(w_ - seek_.at) * beatsPerSample;
@@ -418,13 +432,13 @@ namespace spool
             if (onOld)
             {
                 acceptPosition(transport);
-                return;
+                return false;
             }
             seek_.pending = true;
             seek_.pendingPpq = ppq;
             seek_.pendingBpm = transport.hasTempo && transport.bpm > 0.0 ? transport.bpm : seek_.bpm;
             seek_.pendingAt = w_;
-            return;
+            return false;
         }
 
         if (onOld)
@@ -432,7 +446,7 @@ namespace spool
             // The old trajectory resumed: the jump was a one-block glitch.
             seek_.pending = false;
             acceptPosition(transport);
-            return;
+            return false;
         }
         const double expectedNew =
             seek_.pendingPpq + static_cast<double>(w_ - seek_.pendingAt) * seek_.pendingBpm / (60.0 * fs_);
@@ -443,12 +457,13 @@ namespace spool
             seek_.pending = false;
             acceptPosition(transport);
             onSeek(at);
-            return;
+            return true;
         }
         // Yet another jump: it must persist in its turn.
         seek_.pendingPpq = ppq;
         seek_.pendingBpm = transport.hasTempo && transport.bpm > 0.0 ? transport.bpm : seek_.bpm;
         seek_.pendingAt = w_;
+        return false;
     }
 
     void CorridorEngine::onStart(const DeckTransport& transport) noexcept

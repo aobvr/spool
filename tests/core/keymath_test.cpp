@@ -285,6 +285,42 @@ TEST_CASE("KeyMath: the Reads as column of 8.3 from A minor at A4 = 440", "[keys
     CHECK(units::formatCents(print.totalCents) + " c: " + keys::readingText(print, false) == "+196.20 c: B min (10A) -3.8 c");
 }
 
+TEST_CASE("KeyMath: exact means a remainder below 1e-6 c and no more", "[keys]")
+{
+    // 8.4: rounding is never hidden. kExactCents absorbs only the round-trip noise of typed and snapped values (about
+    // 1e-14 c); a remainder of 3e-6 c or more is not exact, though it shows as 0.0 c, and the advice to land stays.
+    // Totals just outside and just inside the threshold, on both sides of +1 st from A minor.
+    CHECK(keys::kExactCents == 1e-6);
+
+    struct Case
+    {
+        double total;      // cents
+        bool exact;
+        const char* text;  // the readout of 9.1
+    };
+    const Case cases[] = {
+        {100.0004, false, "Bb min (3A) +0.0 c"},    {99.9996, false, "Bb min (3A) -0.0 c"},
+        {100.000003, false, "Bb min (3A) +0.0 c"},  {99.999997, false, "Bb min (3A) -0.0 c"},
+        {100.0000003, true, "Bb min (3A) exactly"}, {99.9999997, true, "Bb min (3A) exactly"},
+        {100.0000001, true, "Bb min (3A) exactly"}, {99.9999999, true, "Bb min (3A) exactly"},
+    };
+    for (const Case& c : cases)
+    {
+        CAPTURE(c.total);
+        const keys::KeyReading reading = keys::readKey(kAMinor, units::ratioFromCents(c.total));
+        CHECK(reading.semitones == 1);
+        CHECK(reading.key == Key{10, Mode::Minor});
+        CHECK(reading.exact() == c.exact);
+        CHECK(keys::readingText(reading, false) == c.text);
+
+        // The Deck at that speed: FL at the original tempo (SOURCE 140), and FL at the new tempo (both at 128).
+        const keys::SpeedSetting original{keys::Setting::DeckOriginalTempo, c.total, 140.0, 140.0, 0.0};
+        CHECK(keys::landingAdvice(original, kAMinor) == (c.exact ? "" : "exact +1 st at RESULT 148.325"));
+        const keys::SpeedSetting atNewTempo{keys::Setting::DeckNewTempo, c.total, 128.0, 128.0, 0.0};
+        CHECK(keys::keepTempoAdvice(atNewTempo).empty() == c.exact);
+    }
+}
+
 TEST_CASE("KeyMath: the source tuning offset moves the reading", "[keys]")
 {
     // A source at A4 = 437.2 Hz, varispeeded by 440 / 437.2, lands exactly in tune.

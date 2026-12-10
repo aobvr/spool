@@ -32,7 +32,7 @@ namespace spool
         bool tape = false;              // TAPE engaged: mode TAPE and not bypassed. Without a ring the Deck stays IDLE
         double glideMs = 80.0;          // glideMs (6.14), 5 .. 2000
         bool returnToRest = false;      // Return, as a one-block trigger. MS1: an immediate resync (MS3 quantises it)
-        bool discontinuity = false;     // a host reset or a gap in process calls: treated as a seek (6.6.5)
+        bool discontinuity = false;     // a host reset or a gap in process calls: a seek (6.6.5) and a speed step (7.3)
         double lookaheadSeconds = 0.0;  // LA (6.6.2), 0 .. 60; a change is applied while the transport is stopped
         bool reportLookahead = false;   // "Report lookahead to host" (6.6.2), applied with LA
         double hostTicksPerBeat = 96.0; // the host's PPQ grid, for the seek threshold (6.6.5, measure M15)
@@ -128,6 +128,12 @@ namespace spool
     // not the host's known loop wrap, larger than max(10 ms, 2.5 host ticks), whose mismatch persists into the next
     // block, is a seek: a resync to rest, with wD at the jump. A host reset or a gap in calls (controls.discontinuity)
     // is a seek at once.
+    //
+    // The speed (7.3) is a knot at each block's first sample, read D samples late. A start, a seek, and a host reset or
+    // a gap in calls are discontinuities: the knots before the block are dropped and the speed steps to the block's
+    // value (still behind the glide), so a speed that arrives with one of them acts from that block's first sample. For
+    // a seek that is the block that confirms it, the same block the resync starts in. A stop and the known loop wrap
+    // are not discontinuities.
     //
     // The ring (6.6.1) is built by a SourceRingWorker and handed over through ringMailbox(); until one arrives the
     // Deck is IDLE. A ring is adopted at a block start, primed with the last 256 inputs from the delay line, and
@@ -254,7 +260,7 @@ namespace spool
         void applyLookahead(const DeckControls& controls) noexcept;
         [[nodiscard]] std::int64_t computeRestLag() const noexcept;
         void acceptPosition(const DeckTransport& transport) noexcept;
-        void detectSeek(const DeckTransport& transport) noexcept;
+        [[nodiscard]] bool detectSeek(const DeckTransport& transport) noexcept; // true: a seek confirmed in this block
         void onStart(const DeckTransport& transport) noexcept;
         void onStop() noexcept;
         void onSeek(std::int64_t at) noexcept;

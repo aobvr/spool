@@ -682,3 +682,46 @@ TEST_CASE("Ratio pipeline: the glide snaps to its input when both stages are wit
     CHECK(moved > 5e-10);
     CHECK(moved < 2e-9);
 }
+
+TEST_CASE("Ratio test support: maxAbsDifference fails on a NaN or a length mismatch", "[ratio]")
+{
+    // The helper guards exact comparisons such as the model equivalence above, and may be a test's only guard (T2.01
+    // reuses it). A plain std::max skips a NaN, because every comparison with NaN is false, and comparing only the
+    // overlap passes a truncated run. Both must read as a failure, +infinity, never as a small difference.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const std::vector<double> run = {1.0, 2.0, 3.0};
+    const std::vector<double> none;
+
+    SECTION("finite spans of the same length: the largest difference")
+    {
+        CHECK(maxAbsDifference(run, run) == 0.0);
+        CHECK(maxAbsDifference(run, std::vector<double>{1.0, 2.5, 2.75}) == 0.5);
+        CHECK(maxAbsDifference(none, none) == 0.0);
+    }
+    SECTION("a NaN anywhere, on either side or both")
+    {
+        for (std::size_t at = 0; at < run.size(); ++at)
+        {
+            std::vector<double> withNan = run;
+            withNan[at] = nan;
+            CAPTURE(at);
+            CHECK(maxAbsDifference(run, withNan) == inf);
+            CHECK(maxAbsDifference(withNan, run) == inf);
+            CHECK(maxAbsDifference(withNan, withNan) == inf);
+        }
+        CHECK(maxAbsDifference(std::vector<double>{1.0, 9.0, nan}, run) == inf); // after a larger finite difference
+    }
+    SECTION("an infinity anywhere, even the same one on both sides")
+    {
+        CHECK(maxAbsDifference(std::vector<double>{1.0, inf, 3.0}, run) == inf);
+        CHECK(maxAbsDifference(std::vector<double>{inf, 2.0, 3.0}, std::vector<double>{inf, 2.0, 3.0}) == inf);
+    }
+    SECTION("spans of different lengths, even where they agree on the overlap")
+    {
+        CHECK(maxAbsDifference(run, std::vector<double>{1.0, 2.0}) == inf);
+        CHECK(maxAbsDifference(std::vector<double>{1.0, 2.0}, run) == inf);
+        CHECK(maxAbsDifference(run, none) == inf);
+        CHECK(maxAbsDifference(none, run) == inf);
+    }
+}

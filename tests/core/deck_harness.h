@@ -8,7 +8,9 @@
 // Every scripted change happens at a block start, so run() first adds a block edge at each event's sample. Around
 // a speed change it also makes [sample - kSpeedGuard, sample) one block, so the two knots around the change sit at
 // the same samples in every partition: the knots' straight line between block starts is the ratio pipeline's one
-// inherent block dependence (7.3), and with it fixed, different partitions must give bit-identical output.
+// inherent block dependence (7.3), and with it fixed, different partitions must give bit-identical output. A seek is
+// confirmed by the block after the jump (6.6.5), so where that block starts depends on the partition; Session::seekBlock
+// fixes the jump block's length, so the seek's resync and its speed step come at the same sample in every partition.
 
 #include "alloc_counter.h"
 
@@ -132,6 +134,10 @@ namespace spool::test::deck
         bool playing0 = true;          // the transport at sample 0
         std::vector<At<bool>> transport;  // the transport starts (true) or stops (false) at a sample
         std::vector<At<double>> seeks;    // the host's position jumps to a PPQ at a sample
+        // > 0: the block that starts at each seek is this long in every partition (only another scripted event or a
+        // probe inside it can cut it), so the next block, which confirms the seek (6.6.5), starts at seek + seekBlock
+        // whatever the partition. 0: the partition decides.
+        std::size_t seekBlock = 0;
         std::vector<Glitch> glitches;
 
         // The user.
@@ -204,7 +210,11 @@ namespace spool::test::deck
         for (const auto& e : s.transport)
             edges.insert(e.sample);
         for (const auto& e : s.seeks)
+        {
             edges.insert(e.sample);
+            if (s.seekBlock > 0)
+                edges.insert(e.sample + s.seekBlock);
+        }
         for (const auto& g : s.glitches)
         {
             edges.insert(g.sample);
@@ -247,10 +257,14 @@ namespace spool::test::deck
             for (auto it = edges.upper_bound(guard); it != edges.end() && *it < e.sample;)
                 it = edges.erase(it);
         }
-        // A glitch is one block long, whatever the partition.
+        // A glitch is one block long, whatever the partition; so is a seek's jump block when the session sets one.
         for (const auto& g : s.glitches)
             for (auto it = edges.upper_bound(g.sample); it != edges.end() && *it < g.sample + g.length;)
                 it = edges.erase(it);
+        if (s.seekBlock > 0)
+            for (const auto& e : s.seeks)
+                for (auto it = edges.upper_bound(e.sample); it != edges.end() && *it < e.sample + s.seekBlock;)
+                    it = edges.erase(it);
         std::set<std::size_t> required = requiredEdges(s);
         edges.merge(required);
         std::vector<std::size_t> out;

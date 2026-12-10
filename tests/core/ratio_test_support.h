@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -186,11 +187,21 @@ namespace spool::test::ratio
         return first;
     }
 
+    // The largest |a[n] - b[n]|, for exact comparisons (0.0: equal sample for sample). A failure is +infinity, never a
+    // small number: spans of different lengths, and a NaN anywhere in either. An infinity counts too, even the same
+    // one on both sides (inf - inf is NaN). std::max would skip a NaN, because every comparison with NaN is false.
     inline double maxAbsDifference(std::span<const double> a, std::span<const double> b)
     {
+        constexpr double kFailure = std::numeric_limits<double>::infinity();
+        if (a.size() != b.size())
+            return kFailure;
         double worst = 0.0;
-        for (std::size_t n = 0; n < std::min(a.size(), b.size()); ++n)
-            worst = std::max(worst, std::abs(a[n] - b[n]));
+        for (std::size_t n = 0; n < a.size(); ++n)
+        {
+            const double d = std::abs(a[n] - b[n]);
+            if (!(d <= worst)) // also when d is NaN
+                worst = std::isnan(d) ? kFailure : d;
+        }
         return worst;
     }
 }
