@@ -309,11 +309,6 @@ namespace spool::deck
         right.setText(fromStd(v.rightValue));
         right.setTag(fromStd(v.rightTag), v.rightTagTone);
         right.setEditable(v.rightEditable);
-        if (tempoNote.getText().isEmpty() != v.tempoNote.empty())
-        {
-            setText(tempoNote, fromStd(v.tempoNote));
-            resized();
-        }
         setText(tempoNote, fromStd(v.tempoNote));
 
         // The strip.
@@ -483,8 +478,7 @@ namespace spool::deck
         rightLabel.setBounds(row.removeFromLeft(66));
         right.setBounds(row.removeFromLeft(160));
         row.removeFromLeft(10);
-        // The rest of the row: "the host sends no tempo" at the end, and the hint that follows an edit (two lines).
-        tempoNote.setBounds(row.removeFromRight(tempoNote.getText().isEmpty() ? 0 : 150));
+        // The rest of the row, in every state: the hint that follows an edit or a tempo step, on two lines (6.2).
         hint.setBounds(row.expanded(0, 3));
     }
 
@@ -502,6 +496,9 @@ namespace spool::deck
         placementButtons.setBounds(row.removeFromRight(190).reduced(0, 2));
         placement.setBounds(row.removeFromRight(170));
         placementCaption.setBounds(row.removeFromRight(70));
+        // 8.8's "the host sends no tempo" (shown only then), in this row's free middle, after the switch it is about.
+        // On the BPM row it would take the width the hint needs for its two lines.
+        tempoNote.setBounds(row.withTrimmedLeft(12).withTrimmedRight(12));
 
         strip.removeFromTop(8);
         layoutBpmRow(strip.removeFromTop(30));

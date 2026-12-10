@@ -55,8 +55,10 @@ namespace deckscenario
     inline constexpr double kFs = 48000.0;
     using Channels = std::vector<std::vector<float>>;
 
-    // The Deck's log goes to <out>/<program>/<scenario>/logs, unless SPOOL_LOG_DIR is set already (ctest sets it to
-    // the build tree), so a scenario run by hand never writes to %LOCALAPPDATA%.
+    // A fallback only: the fake host's main() already sets SPOOL_LOG_DIR before any plugin loads (to <out>\logs for a
+    // run by hand, unless it names an absolute folder already, as ctest's does), so this changes nothing in the three
+    // programs. It keeps a scenario that some other main() runs from logging to %LOCALAPPDATA%: when SPOOL_LOG_DIR is
+    // unset, the Deck's log goes to <out>/<program>/<scenario>/logs.
     inline void useLogFolder(std::string_view scenario)
     {
         wchar_t existing[8];

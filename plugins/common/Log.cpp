@@ -1,10 +1,23 @@
 #include "common/Log.h"
 
+#include <juce_events/juce_events.h>
+
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <process.h>
 #include <utility>
+
+#ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+ #define NOMINMAX
+#endif
+#include <windows.h>
 
 #ifndef SPOOL_FILE_LOGGER
  #define SPOOL_FILE_LOGGER 0
@@ -42,8 +55,91 @@ namespace spool::common
             return slug.trimCharactersAtEnd("-");
         }
 
+        bool onMessageThread() noexcept
+        {
+            // JUCE 9: a static pointer and an atomic thread id, no lock.
+            return juce::MessageManager::existsAndIsCurrentThread();
+        }
+
+        juce::int64 threadNumber() noexcept
+        {
+            return static_cast<juce::int64>(reinterpret_cast<juce::pointer_sized_int>(juce::Thread::getCurrentThreadId()));
+        }
+
+        // "yyyy-mm-dd hh:mm:ss.mmm [thread] " for the message thread's lines.
+        juce::String stamp()
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return now.formatted("%Y-%m-%d %H:%M:%S.") + juce::String(now.getMilliseconds()).paddedLeft('0', 3) + " ["
+                   + juce::String(threadNumber()) + "] ";
+        }
+
+        // The same line for any other thread, into `out` (at most `capacity` bytes, no terminator): a text that does not
+        // fit is cut at a character boundary and ends in "...". Returns the length. No allocation and no lock:
+        // GetLocalTime reads the system's shared time page, toRawUTF8 is the string's own storage (JUCE keeps UTF-8).
+        int formatLine(char* out, int capacity, const juce::String& text) noexcept
+        {
+            SYSTEMTIME t{};
+            GetLocalTime(&t);
+            int used = 0;
+            const auto put = [&](char c) noexcept {
+                if (used < capacity)
+                    out[used++] = c;
+            };
+            const auto number = [&](std::uint64_t value, int width) noexcept {
+                char digits[20];
+                int count = 0;
+                do
+                {
+                    digits[count++] = static_cast<char>('0' + value % 10);
+                    value /= 10;
+                } while (value != 0 && count < 20);
+                for (int i = count; i < width; ++i)
+                    put('0');
+                while (count > 0)
+                    put(digits[--count]);
+            };
+            number(t.wYear, 4);
+            put('-');
+            number(t.wMonth, 2);
+            put('-');
+            number(t.wDay, 2);
+            put(' ');
+            number(t.wHour, 2);
+            put(':');
+            number(t.wMinute, 2);
+            put(':');
+            number(t.wSecond, 2);
+            put('.');
+            number(t.wMilliseconds, 3);
+            put(' ');
+            put('[');
+            number(static_cast<std::uint64_t>(threadNumber()), 1);
+            put(']');
+            put(' ');
+
+            const char* utf8 = text.toRawUTF8();
+            const auto bytes = static_cast<int>(std::min<std::size_t>(text.getNumBytesAsUTF8(), 0x7fffffff));
+            const int room = capacity - used;
+            if (bytes <= room)
+            {
+                std::memcpy(out + used, utf8, static_cast<std::size_t>(bytes));
+                return used + bytes;
+            }
+            int keep = std::max(0, room - 3);
+            while (keep > 0 && (static_cast<unsigned char>(utf8[keep]) & 0xC0u) == 0x80u)
+                --keep; // never half a character
+            std::memcpy(out + used, utf8, static_cast<std::size_t>(keep));
+            used += keep;
+            put('.');
+            put('.');
+            put('.');
+            return used;
+        }
+
        #if SPOOL_FILE_LOGGER
-        // JUCE's logger while file logging is on: JUCE's assertions and DBG lines go through Log::write.
+        // JUCE's logger while file logging is on: JUCE's assertions (JUCE_LOG_ASSERTIONS) go through Log::write. DBG
+        // does not: it calls Logger::outputDebugString directly, and NDEBUG builds compile it out.
         class JuceLogger final : public juce::Logger
         {
         public:
@@ -72,11 +168,99 @@ namespace spool::common
         int users = 0;            // guarded by logMutex()
         State* state = nullptr;   // guarded by logMutex(); exists while users > 0
 
-        // A line written while this thread is already inside write() (an assertion raised by the file code itself)
-        // goes to the debugger output only, so the mutex is never taken twice.
+        // A line written while this thread already holds logMutex() for the file (an assertion raised by the file code
+        // itself) goes to the debugger output only, so the mutex is never taken twice.
         thread_local bool insideWrite = false;
 
+        struct InsideWrite
+        {
+            InsideWrite() noexcept { insideWrite = true; }
+            ~InsideWrite() { insideWrite = false; }
+            InsideWrite(const InsideWrite&) = delete;
+            InsideWrite& operator=(const InsideWrite&) = delete;
+        };
+
        #if SPOOL_FILE_LOGGER
+        // ---- the queue: lines from threads other than the message thread ----
+        //
+        // A bounded multi-producer queue with a sequence number per slot (D. Vyukov's): a writer claims a position with
+        // one compare-exchange, copies its line into that position's slot and publishes it; it never waits, and when
+        // the slot is still full from the last lap the line is dropped and counted. drain() takes lines out under
+        // logMutex(), so one thread at a time reads. Static storage, zero-filled: zero is the empty queue, nothing is
+        // allocated, and it exists before any plugin is constructed.
+        struct QueuedLine
+        {
+            std::atomic<std::uint64_t> turn{0}; // the slot's sequence number less its index: 0 for "free, first lap"
+            int length = 0;
+            char text[Log::kQueueLineBytes]{};
+        };
+
+        struct LineQueue
+        {
+            std::array<QueuedLine, Log::kQueueLines> slots{};
+            std::atomic<std::uint64_t> claimed{0}; // positions writers have taken
+            std::uint64_t taken = 0;               // positions drains have emptied (logMutex() held)
+            std::atomic<std::uint64_t> droppedSinceDrain{0};
+            std::atomic<std::uint64_t> queued{0};
+            std::atomic<std::uint64_t> drained{0};
+            std::atomic<std::uint64_t> dropped{0};
+        };
+
+        static_assert((Log::kQueueLines & (Log::kQueueLines - 1)) == 0, "the queue's length is a power of two");
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "the audio thread writes these");
+
+        LineQueue lineQueue;
+
+        constexpr std::uint64_t kSlotMask = static_cast<std::uint64_t>(Log::kQueueLines) - 1;
+
+        bool pushLine(const char* text, int length) noexcept
+        {
+            std::uint64_t position = lineQueue.claimed.load(std::memory_order_relaxed);
+            for (;;)
+            {
+                QueuedLine& slot = lineQueue.slots[static_cast<std::size_t>(position & kSlotMask)];
+                const std::uint64_t sequence = slot.turn.load(std::memory_order_acquire) + (position & kSlotMask);
+                const auto lead = static_cast<std::int64_t>(sequence - position);
+                if (lead == 0)
+                {
+                    if (lineQueue.claimed.compare_exchange_weak(position, position + 1, std::memory_order_relaxed))
+                    {
+                        std::memcpy(slot.text, text, static_cast<std::size_t>(length));
+                        slot.length = length;
+                        slot.turn.store(position + 1 - (position & kSlotMask), std::memory_order_release);
+                        return true;
+                    }
+                    // Another writer took it: `position` now holds the next free one.
+                }
+                else if (lead < 0)
+                {
+                    return false; // full: no drain has emptied this slot since its last line
+                }
+                else
+                {
+                    position = lineQueue.claimed.load(std::memory_order_relaxed);
+                }
+            }
+        }
+
+        // The oldest queued line, given to `use` and then freed; false when there is none (or its writer is still
+        // copying it in: the next drain takes it). logMutex() held.
+        template <typename Use>
+        bool popLine(Use&& use)
+        {
+            const std::uint64_t position = lineQueue.taken;
+            QueuedLine& slot = lineQueue.slots[static_cast<std::size_t>(position & kSlotMask)];
+            const std::uint64_t sequence = slot.turn.load(std::memory_order_acquire) + (position & kSlotMask);
+            if (static_cast<std::int64_t>(sequence - (position + 1)) < 0)
+                return false;
+            use(slot.text, slot.length);
+            slot.turn.store(position + Log::kQueueLines - (position & kSlotMask), std::memory_order_release);
+            lineQueue.taken = position + 1;
+            return true;
+        }
+
+        // ---- the file (logMutex() held) ----
+
         // Keeps at most kMaxFiles - 1 of this plugin's files, oldest first out, so the new one makes kMaxFiles.
         void pruneFolder(const juce::File& folder, const juce::String& slug)
         {
@@ -111,12 +295,10 @@ namespace spool::common
             ++s.filesOpened;
             return true;
         }
-       #endif
 
-        void appendToFile([[maybe_unused]] const juce::String& line)
+        // One line and its newline into the file, opened at the first line and again after 1 MB.
+        void appendLocked(const char* text, std::size_t bytes, bool flush)
         {
-           #if SPOOL_FILE_LOGGER
-            const std::lock_guard<std::mutex> lock(logMutex());
             if (state == nullptr || state->failed)
                 return;
             if (state->stream == nullptr && !openFile(*state))
@@ -124,30 +306,107 @@ namespace spool::common
                 state->failed = true;
                 return;
             }
-            const juce::String text = line + "\n";
-            const auto bytes = static_cast<std::int64_t>(text.getNumBytesAsUTF8());
-            state->stream->writeText(text, false, false, nullptr);
-            state->stream->flush();
-            state->bytes += bytes;
+            state->stream->write(text, bytes);
+            state->stream->write("\n", 1);
+            state->bytes += static_cast<std::int64_t>(bytes) + 1;
+            if (flush || state->bytes >= Log::kMaxFileBytes)
+                state->stream->flush();
             if (state->bytes >= Log::kMaxFileBytes)
                 state->stream.reset(); // the next line opens a new file
+        }
+
+        // The queued lines into the file, oldest first, then how many were dropped, with one flush at the end. Returns
+        // how many were taken out.
+        int drainLocked()
+        {
+            int taken = 0;
+            while (popLine([](const char* text, int length) { appendLocked(text, static_cast<std::size_t>(length), false); }))
+                ++taken;
+            lineQueue.drained.fetch_add(static_cast<std::uint64_t>(taken), std::memory_order_relaxed);
+            const auto dropped = lineQueue.droppedSinceDrain.exchange(0, std::memory_order_relaxed);
+            if (dropped > 0)
+            {
+                const juce::String line = stamp() + juce::String(static_cast<juce::int64>(dropped))
+                                          + " lines from other threads were not logged (the log's queue was full)";
+                juce::Logger::outputDebugString(line);
+                appendLocked(line.toRawUTF8(), line.getNumBytesAsUTF8(), false);
+            }
+            if ((taken > 0 || dropped > 0) && state != nullptr && state->stream != nullptr)
+                state->stream->flush();
+            return taken;
+        }
+       #endif
+
+        // Any thread but the message thread: no lock, no allocation, no file.
+        void writeFromAnotherThread(const juce::String& text) noexcept
+        {
+            char line[Log::kQueueLineBytes + 2];
+            const int length = formatLine(line, Log::kQueueLineBytes, text);
+            line[length] = '\n';
+            line[length + 1] = '\0';
+            OutputDebugStringA(line);
+           #if SPOOL_FILE_LOGGER
+            if (pushLine(line, length))
+            {
+                lineQueue.queued.fetch_add(1, std::memory_order_relaxed);
+            }
+            else
+            {
+                lineQueue.droppedSinceDrain.fetch_add(1, std::memory_order_relaxed);
+                lineQueue.dropped.fetch_add(1, std::memory_order_relaxed);
+            }
            #endif
         }
     }
 
     void Log::write(const juce::String& text)
     {
-        const auto now = juce::Time::getCurrentTime();
-        const auto thread = static_cast<juce::int64>(reinterpret_cast<juce::pointer_sized_int>(juce::Thread::getCurrentThreadId()));
-        const juce::String line = now.formatted("%Y-%m-%d %H:%M:%S.") + juce::String(now.getMilliseconds()).paddedLeft('0', 3)
-                                  + " [" + juce::String(thread) + "] " + text;
+        if (!onMessageThread())
+        {
+            writeFromAnotherThread(text);
+            return;
+        }
+        const juce::String line = stamp() + text;
         juce::Logger::outputDebugString(line);
+       #if SPOOL_FILE_LOGGER
         if (insideWrite)
             return;
-        insideWrite = true;
-        appendToFile(line);
-        insideWrite = false;
+        const InsideWrite inside;
+        const std::lock_guard<std::mutex> lock(logMutex());
+        drainLocked(); // the other threads' lines first, so the file keeps the order they came in
+        appendLocked(line.toRawUTF8(), line.getNumBytesAsUTF8(), true);
+       #endif
     }
+
+    int Log::drain()
+    {
+       #if SPOOL_FILE_LOGGER
+        if (insideWrite)
+            return 0; // asked from inside the file code itself: the next drain takes them
+        const InsideWrite inside;
+        const std::lock_guard<std::mutex> lock(logMutex());
+        return drainLocked();
+       #else
+        return 0;
+       #endif
+    }
+
+    Log::QueueCounts Log::queueCounts() noexcept
+    {
+       #if SPOOL_FILE_LOGGER
+        return {lineQueue.queued.load(std::memory_order_relaxed), lineQueue.drained.load(std::memory_order_relaxed),
+                lineQueue.dropped.load(std::memory_order_relaxed)};
+       #else
+        return {};
+       #endif
+    }
+
+   #if SPOOL_TEST_FEATURES
+    std::unique_lock<std::mutex> Log::holdLockForTest()
+    {
+        return std::unique_lock<std::mutex>(logMutex());
+    }
+   #endif
 
     Log::Use::Use()
     {
@@ -165,9 +424,15 @@ namespace spool::common
     {
         State* last = nullptr;
         {
+           #if SPOOL_FILE_LOGGER
+            const InsideWrite inside;
+           #endif
             const std::lock_guard<std::mutex> lock(logMutex());
             if (--users > 0)
                 return;
+           #if SPOOL_FILE_LOGGER
+            drainLocked(); // what other threads left, before the file closes
+           #endif
             last = std::exchange(state, nullptr);
         }
         if (last != nullptr && last->logger != nullptr && juce::Logger::getCurrentLogger() == last->logger.get())

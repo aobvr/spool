@@ -1,19 +1,28 @@
 // In-process tests of the Deck's processor and its parts (PLAN T1.09), label "deck": the render detectors (6.8.4),
 // the settings and state formats (11.2, 11.4), the speed parameter (6.14), and the processor's parameters, latency and
-// state without a host. The fake host's scenarios (tests/fakehost/scenarios/deck_*.cpp) cover the processor in a
-// real VST3 host.
+// state without a host; in development builds also the event FIFO's one reader (6.11) and a failed ring build asked
+// for again (6.6.1). The fake host's scenarios (tests/fakehost/scenarios/deck_*.cpp) cover the processor in a real
+// VST3 host; log_test.cpp covers its log off the message thread.
 
 #include "DeckSettings.h"
 #include "DeckState.h"
+#include "DeckViewModel.h"
 #include "Parameters.h"
 #include "Processor.h"
 #include "RenderDetection.h"
+#include "deck_test_support.h"
+
+#include "common/Log.h"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <memory>
+#include <thread>
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
@@ -334,3 +343,164 @@ TEST_CASE("processor: parameters, latency and the state", "[deck][processor]")
     q->setStateInformation("garbage", 7);
     CHECK(q->status().speedCents == typed);
 }
+
+#if SPOOL_TEST_FEATURES
+//==================================================================================================
+// The processor's threads and its ring (development builds: the test hooks and the file log)
+
+namespace
+{
+    bool waitFor(const std::function<bool()>& condition, int timeoutMs)
+    {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < until)
+        {
+            if (condition())
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return condition();
+    }
+
+    // One stopped block of silence on the calling thread, as a host's audio thread would make it.
+    void processOneBlock(Processor& p)
+    {
+        juce::AudioBuffer<float> buffer(2, 512);
+        buffer.clear();
+        juce::MidiBuffer midi;
+        const juce::ScopedLock lock(p.getCallbackLock());
+        p.processBlock(buffer, midi);
+    }
+
+    int occurrences(const juce::String& text, const juce::String& part)
+    {
+        int count = 0;
+        for (int at = text.indexOf(part); at >= 0; at = text.indexOf(at + part.length(), part))
+            ++count;
+        return count;
+    }
+}
+
+TEST_CASE("processor: the event FIFO has one reader at a time, with releaseResources on a worker while the timer drains",
+          "[deck][processor]")
+{
+    // juce::AbstractFifo allows one reader. The 30 Hz timer drains the audio thread's events on the message thread, and
+    // releaseResources() drains them on the thread the host deactivates from, which can be another (FL's, or the fake
+    // host's thread plan). Here the two overlap for certain: the timer's drain stops at its first line, because another
+    // thread holds the log's file mutex for 400 ms, and a worker deactivates the plugin 150 ms in.
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    const spool::test::deck::LogFolder logs("event-drain-logs");
+    {
+        std::unique_ptr<juce::AudioProcessor> created(createPluginFilter());
+        auto* p = dynamic_cast<Processor*>(created.get());
+        REQUIRE(p != nullptr);
+        p->prepareToPlay(kRate, 512);
+        const juce::File file = spool::common::Log::currentFile();
+        REQUIRE(file.getParentDirectory() == logs.folder);
+
+        // 40 host resets, each an event of its own: "host reset, treated as a seek at w=<its block's start>".
+        constexpr int kResets = 40;
+        for (int i = 0; i < kResets; ++i)
+        {
+            p->reset();
+            processOneBlock(*p);
+        }
+
+        std::atomic<bool> holding{false};
+        std::thread holder([&] {
+            const auto held = spool::common::Log::holdLockForTest();
+            holding.store(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        });
+        while (!holding.load())
+            std::this_thread::yield();
+        std::thread worker([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            p->releaseResources();
+        });
+        p->runTimerForTest(); // the timer's round: back once the holder lets go
+        worker.join();
+        holder.join();
+        p->runTimerForTest(); // the worker's lines into the file, and anything left in the FIFO
+
+        // Every reset logged once, and nothing else made up from the FIFO's slots.
+        const juce::String text = file.loadFileAsString();
+        for (int i = 0; i < kResets; ++i)
+        {
+            const juce::String line = "host reset, treated as a seek at w=" + juce::String(i * 512) + "\n";
+            INFO(line.trimEnd().toStdString());
+            CHECK(occurrences(text, line) == 1);
+        }
+        CHECK(occurrences(text, "host reset, treated as a seek") == kResets);
+        CHECK(occurrences(text, "deck #") == occurrences(text, "host reset") + 2); // prepared, released
+    }
+}
+
+TEST_CASE("processor: a ring build that failed is asked for again when TAPE is chosen again or at the next prepare",
+          "[deck][processor]")
+{
+    // 6.6.1: the ring is built on a worker when TAPE is chosen. When that build fails (out of memory), TAPE plays as
+    // THRU and the window says RING FAILED; choosing TAPE again, or the next prepare, must try again.
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    logToTestFolder();
+    std::unique_ptr<juce::AudioProcessor> created(createPluginFilter());
+    auto* p = dynamic_cast<Processor*>(created.get());
+    REQUIRE(p != nullptr);
+    p->prepareToPlay(kRate, 512);
+    const auto window = [p] {
+        processOneBlock(*p); // the audio thread's side of the state line
+        view::Inputs in;
+        in.settings = p->settings();
+        in.status = p->status();
+        return view::makeView(in);
+    };
+
+    // The first build fails.
+    p->failRingBuildsForTest(1);
+    p->setMode(DeckMode::Tape);
+    REQUIRE(waitFor([p] { return p->status().ringFailed == 1; }, 10000));
+    CHECK(p->status().ringsBuilt == 0);
+    view::View v = window();
+    CHECK(v.state == "RING FAILED: not enough memory for a 60 s ring");
+    CHECK(v.badge == "RING FAILED");
+    CHECK(p->status().block.ringReady == 0);
+    CHECK(p->status().block.engineState == static_cast<int>(EngineState::Idle));
+
+    // Nothing asks again by itself: it stays failed, and says so.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(p->status().ringsBuilt == 0);
+    CHECK(window().state == "RING FAILED: not enough memory for a 60 s ring");
+
+    // TAPE chosen again: asked again, built, and TAPE has its ring.
+    p->setMode(DeckMode::Tape);
+    REQUIRE(waitFor([p] { return p->status().ringsBuilt == 1; }, 10000));
+    CHECK(p->status().ringFailed == 0);
+    v = window();
+    CHECK(p->status().block.ringReady == 1);
+    CHECK(v.state == "STOPPED: 1.00x");
+    CHECK(v.badge != "RING FAILED");
+    const std::uint64_t requestsAfterRetry = p->status().ringRequests;
+
+    // A new ring length whose build fails; the next prepare asks again.
+    p->failRingBuildsForTest(1);
+    juce::DynamicObject::Ptr shorter = new juce::DynamicObject();
+    shorter->setProperty("ringSec", 30.0);
+    REQUIRE(p->applySettings(juce::var(shorter.get())));
+    REQUIRE(waitFor([p] { return p->status().ringFailed == 1; }, 10000));
+    CHECK(p->status().ringsBuilt == 1);
+    p->releaseResources();
+    p->prepareToPlay(kRate, 512);
+    REQUIRE(waitFor([p] { return p->status().ringsBuilt == 2; }, 10000));
+    CHECK(p->status().ringFailed == 0);
+    CHECK(p->status().ringRequests == requestsAfterRetry + 2);
+    v = window();
+    CHECK(p->status().block.ringReady == 1);
+    CHECK(p->status().block.corridor == static_cast<std::int64_t>(30.0 * kRate));
+
+    // Built: the same setup asks for nothing more.
+    p->releaseResources();
+    p->prepareToPlay(kRate, 512);
+    p->setMode(DeckMode::Tape);
+    CHECK(p->status().ringRequests == requestsAfterRetry + 2);
+}
+#endif

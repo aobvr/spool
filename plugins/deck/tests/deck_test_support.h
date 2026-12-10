@@ -1,8 +1,8 @@
 #pragma once
 
-// Helpers for the Deck's in-process tests (label "deck"): scratch folders under the build tree, source files in
-// every format the Print panel takes, and the print a file should give, made with spool_core's resampler from
-// what JUCE decodes.
+// Helpers for the Deck's in-process tests (label "deck"): scratch folders under the build tree, a log folder for one
+// test, source files in every format the Print panel takes, and the print a file should give, made with spool_core's
+// resampler from what JUCE decodes.
 
 #include "spool_core/PrintWriter.h"
 #include "spool_testaudio/Wav.h"
@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -29,6 +30,32 @@ namespace spool::test::deck
         dir.createDirectory();
         return dir;
     }
+
+    // SPOOL_LOG_DIR pointed at a fresh folder <build>\plugins\deck\deck-test-out\<name> for one test, and put back
+    // after it. The log opens its file at the first line written while no file is open, in the folder named then.
+    class LogFolder
+    {
+    public:
+        explicit LogFolder(const char* name)
+            : folder(freshDirectory(name)),
+              previous(juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}))
+        {
+            _wputenv_s(L"SPOOL_LOG_DIR", folder.getFullPathName().toWideCharPointer());
+        }
+
+        ~LogFolder()
+        {
+            _wputenv_s(L"SPOOL_LOG_DIR", previous.toWideCharPointer()); // empty removes it
+        }
+
+        LogFolder(const LogFolder&) = delete;
+        LogFolder& operator=(const LogFolder&) = delete;
+
+        const juce::File folder;
+
+    private:
+        const juce::String previous;
+    };
 
     inline std::vector<juce::File> filesIn(const juce::File& dir)
     {

@@ -50,9 +50,12 @@ namespace spool::deck
     //
     // Threads (6.11, 7.8). processBlock takes no lock (JUCE holds its callback lock around it), allocates nothing and
     // logs nothing: it reads atomics, runs the engine, publishes its status through a sequence lock and hands events to
-    // a lock-free FIFO that a 30 Hz message-thread timer drains into the log. The ring is built by the engine's worker
-    // thread, owned here and joined in the destructor; so is the Print service's thread. The constructor writes no
-    // file (11.4 rule 8).
+    // a lock-free FIFO that a 30 Hz message-thread timer drains into the log. The FIFO has one reader at a time: the
+    // timer, releaseResources() (on whatever thread the host deactivates from) and the destructor take a mutex of
+    // their own to drain it. The timer also writes the lines other threads queued in the log (common/Log.h), JUCE's
+    // assertions on the audio thread among them. The ring is built by the engine's worker thread, owned here and
+    // joined in the destructor; so is the Print service's thread. A failed ring build is asked for again when TAPE is
+    // chosen again, at the next prepare or with the next setting. The constructor writes no file (11.4 rule 8).
     class Processor final : public juce::AudioProcessor,
                             private juce::Timer
     {
@@ -142,6 +145,17 @@ namespace spool::deck
         // host's tempo against ORIGINAL (8.1).
         [[nodiscard]] double stripTotalCents() const;
 
+       #if SPOOL_TEST_FEATURES
+        // ---- development builds only, for the in-process tests ----
+
+        // The 30 Hz timer's work, now, on the calling thread (the message thread): the event FIFO and the log's queue
+        // into the log, and the latency.
+        void runTimerForTest() { timerCallback(); }
+        // The next `count` ring builds fail as if memory had run out: the worker is asked for a ring no system can
+        // allocate, while the request is recorded as the real one.
+        void failRingBuildsForTest(int count);
+       #endif
+
     private:
         // What the audio thread hands the message thread for the log.
         struct Event
@@ -219,6 +233,9 @@ namespace spool::deck
         std::uint64_t ringRequests = 0;
         juce::String hostTrackName;
         bool trackNameKnown = false;
+       #if SPOOL_TEST_FEATURES
+        int failRingBuilds = 0;              // failRingBuildsForTest()
+       #endif
 
         // ---- settings for the audio thread, published from the above ----
         std::atomic<bool> tapeSelected{false};
@@ -281,6 +298,8 @@ namespace spool::deck
         juce::AbstractFifo eventFifo{kEventCapacity};
         std::array<Event, kEventCapacity> events{};
         std::atomic<std::uint64_t> droppedEvents{0};
+        // The FIFO's one reader at a time: drainEvents() holds it (never on the audio thread).
+        std::mutex eventDrainMutex;
 
         // ---- development builds: the test channel (TestChannel.h) ----
         std::unique_ptr<juce::VST3ClientExtensions> testExtensions;

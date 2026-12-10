@@ -21,9 +21,11 @@ namespace spool::deck
     //   - the mode buttons THRU / TAPE with the badge, the corridor state with its numbers, the resume button after
     //     reopening a TAPE save, and the latency in samples and ms;
     //   - the "FL is at" switch, which asks its question when flipped to "the new tempo" and keeps the total when
-    //     flipped back, and the placement (from the track name, or the switch);
+    //     flipped back, the note "the host sends no tempo" beside it when that is so, and the placement (from the track
+    //     name, or the switch);
     //   - the BPM row: SOURCE (= host, or typed) -> RESULT, or ORIGINAL -> HOST at the new tempo; MANUAL when the host
-    //     sends no tempo or "manual" is forced;
+    //     sends no tempo or "manual" is forced; then the hint after an edit or a tempo step, at the same width in every
+    //     state;
     //   - the TOTAL row with the Hz pair and its presets, and the KEY row: the typed key and tuning, the sounding key
     //     with Camelot and A4, both neighbours with hysteresis, and the landing advice;
     //   - the SPEED fader, linear in percent in the 6, 8, 10, 16, WIDE and custom ranges, fine steps with Shift, a
@@ -59,6 +61,9 @@ namespace spool::deck
         [[nodiscard]] PrintPanel& printPanel() noexcept { return print; }
         [[nodiscard]] LinesView& linesView() noexcept { return lines; }
         [[nodiscard]] juce::String hintText() const { return hint.getText(); }
+        // The hint and the "the host sends no tempo" note as laid out, for the window tests.
+        [[nodiscard]] juce::Label& hintLabel() noexcept { return hint; }
+        [[nodiscard]] juce::Label& tempoNoteLabel() noexcept { return tempoNote; }
         // The window's own actions, as the buttons do them.
         void pressMode(DeckMode mode);
         void pressTempoRef(bool newTempo);

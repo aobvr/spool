@@ -264,6 +264,43 @@ namespace
             CHECK(inside.contains(area));
         }
     }
+
+    // The characters a Label draws, laid out as its paint() does it (JUCE 9.0.7, LookAndFeel_V2::drawLabel):
+    // Graphics::drawFittedText in the label's bounds less its border, with as many lines as the font's height allows
+    // and the label's minimum horizontal scale. A text that does not fit comes back cut short (its last line ends in an
+    // ellipsis), so this is the text the user can read.
+    juce::String drawnText(juce::Label& label)
+    {
+        auto& lookAndFeel = label.getLookAndFeel();
+        const juce::Font font = lookAndFeel.getLabelFont(label);
+        const auto area = lookAndFeel.getLabelBorderSize(label).subtractedFrom(label.getLocalBounds());
+        juce::GlyphArrangement glyphs;
+        glyphs.addFittedText(font, label.getText(), 0.0f, 0.0f, static_cast<float>(area.getWidth()),
+                             static_cast<float>(area.getHeight()), label.getJustificationType(),
+                             std::max(1, static_cast<int>(static_cast<float>(area.getHeight()) / font.getHeight())),
+                             label.getMinimumHorizontalScale());
+        juce::String drawn;
+        for (int i = 0; i < glyphs.getNumGlyphs(); ++i)
+            drawn << juce::String::charToString(glyphs.getGlyph(i).getCharacter());
+        return drawn;
+    }
+
+    // Text without its spaces and line breaks, to compare a drawn text (wrapped into lines) with the label's text.
+    juce::String withoutSpaces(const juce::String& text)
+    {
+        return text.removeCharacters(" \t\r\n");
+    }
+
+    // One block on the calling thread, stopped, so the processor publishes the host's tempo (or its absence) without
+    // counting as a render.
+    void processOneBlock(Processor& processor)
+    {
+        juce::AudioBuffer<float> buffer(2, kBlock);
+        buffer.clear();
+        juce::MidiBuffer midi;
+        const juce::ScopedLock lock(processor.getCallbackLock());
+        processor.processBlock(buffer, midi);
+    }
 }
 
 namespace
@@ -537,6 +574,67 @@ TEST_CASE("editor: a long instruction line gives up its second row before a note
     CHECK(buttons.size() == 2);
     for (const auto& area : buttons)
         CHECK(lines.getLocalBounds().contains(area));
+}
+
+TEST_CASE("editor: with no host tempo the tempo-step hint shows whole, beside the note", "[deck][editor]")
+{
+    // 6.2's hint after a tempo step in TAPE, and 8.8's "the host sends no tempo", at once: the manual tempo is typed
+    // while TAPE has a speed. The hint must keep the width it has with a host tempo (two lines at full size), so its
+    // key words "applies both" are read, and the note must show whole where nothing else is.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    Deck deck;
+    TestPlayHead head;
+    head.playing = false;  // stopped: the blocks this test makes on the message thread are no render
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    const auto in = [&] { return inputsOf(*editor); };
+
+    // TAPE with a speed: RESULT 140 at the manual 120, SOURCE on "= host".
+    editor->pressMode(DeckMode::Tape);
+    editor->applyEdit(view::typeResult(in(), "140"));
+
+    // Where the hint goes with a host tempo.
+    processOneBlock(*deck.processor);
+    REQUIRE(deck.status().block.hostTempoValid == 1);
+    editor->refresh();
+    CHECK(editor->currentView().tempoNote.empty());
+    const juce::Rectangle<int> hintWithTempo = editor->hintLabel().getBounds();
+
+    // The host stops sending a tempo: HOST [120.000] MANUAL, and the note.
+    head.hasTempo = false;
+    processOneBlock(*deck.processor);
+    REQUIRE(deck.status().block.hostTempoValid == 0);
+    editor->refresh();
+    REQUIRE(editor->currentView().tempoNote == "the host sends no tempo");
+    REQUIRE(editor->currentView().leftTag == "MANUAL");
+
+    // The manual tempo typed as 128: a tempo step while TAPE has a speed.
+    editor->applyEdit(view::typeLeft(in(), "128"));
+    const juce::String held = units::formatCents(deck.processor->settings().speedCents);
+    const juce::String hint = "RESULT follows FL's tempo; speed held at " + held
+                              + " c. Changing FL's tempo and the Deck's speed at the same time applies both";
+    REQUIRE(editor->hintText() == hint);
+
+    // The whole hint is drawn, in the place it has with a host tempo.
+    juce::Label& hintLabel = editor->hintLabel();
+    INFO("hint at " << hintLabel.getBounds().toString().toStdString() << ", drawn as '" << drawnText(hintLabel).toStdString() << "'");
+    CHECK(withoutSpaces(drawnText(hintLabel)) == withoutSpaces(hint));
+    CHECK(hintLabel.getBounds() == hintWithTempo);
+
+    // The note is drawn whole too, inside the window, over nothing else that shows.
+    juce::Label& note = editor->tempoNoteLabel();
+    INFO("note at " << note.getBounds().toString().toStdString());
+    CHECK(note.isVisible());
+    CHECK(withoutSpaces(drawnText(note)) == withoutSpaces("the host sends no tempo"));
+    CHECK(editor->getLocalBounds().contains(note.getBounds()));
+    for (auto* child : editor->getChildren())
+    {
+        if (child == &note || !child->isVisible())
+            continue;
+        INFO("beside " << child->getName().toStdString() << " at " << child->getBounds().toString().toStdString());
+        CHECK_FALSE(child->getBounds().intersects(note.getBounds()));
+    }
+    snapshot(*editor, "12-no-host-tempo-step-hint", 1.0f, false);
 }
 
 TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[deck][editor][snapshot]")

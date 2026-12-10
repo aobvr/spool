@@ -77,6 +77,12 @@ namespace spool::deck
         {
             return role == static_cast<int>(ExportRole::Effect) ? "EFFECT" : "MASTER";
         }
+
+       #if SPOOL_TEST_FEATURES
+        // failRingBuildsForTest(): 2^56 frames is 2^58 bytes a channel, more than any address space, so the worker's
+        // allocation throws std::bad_alloc as it would when memory runs out.
+        constexpr std::int64_t kUnbuildableRingFrames = std::int64_t{1} << 56;
+       #endif
     }
 
     //==============================================================================================
@@ -126,6 +132,7 @@ namespace spool::deck
             detachTestChannel(*testExtensions);
        #endif
         drainEvents();
+        common::Log::drain();
     }
 
     //==============================================================================================
@@ -187,7 +194,9 @@ namespace spool::deck
     void Processor::releaseResources()
     {
         // Hosts and scanners also deactivate a plugin they never activated: then there is nothing to end or say, and
-        // no log file is made (11.4 rule 8).
+        // no log file is made (11.4 rule 8). The host may deactivate from a thread other than the message thread (the
+        // fake host's thread plan does): the drain below then waits for the timer's, as the FIFO has one reader, and
+        // its lines wait in the log's queue for the message thread.
         if (!std::exchange(active, false))
             return;
         {
@@ -225,13 +234,18 @@ namespace spool::deck
     void Processor::latchTail()
     {
         // 6.13: fixed at activation, because hosts ask for the tail only then: infinite in TAPE in real time (FL keeps
-        // processing a backlog), 0 in THRU and in a MASTER-role render, the ring's capacity in an EFFECT-role render.
+        // processing a backlog), 0 in THRU and in a MASTER-role render, the ring's capacity in an EFFECT-role render of
+        // TAPE. A reopened TAPE save waiting for its resume plays THRU, so it has none either (with FL's "Leave
+        // remainder" a tail would add that much silence to the export).
         double seconds = 0.0;
         const std::lock_guard<std::mutex> lock(settingsMutex);
-        if (isNonRealtime())
-            seconds = stored.exportRole == ExportRole::Effect ? stored.ringSec : 0.0;
-        else if (tapeSelectedLocked())
-            seconds = std::numeric_limits<double>::infinity();
+        if (tapeSelectedLocked())
+        {
+            if (!isNonRealtime())
+                seconds = std::numeric_limits<double>::infinity();
+            else if (stored.exportRole == ExportRole::Effect)
+                seconds = stored.ringSec;
+        }
         tailSeconds.store(seconds);
     }
 
@@ -549,6 +563,9 @@ namespace spool::deck
 
     void Processor::drainEvents()
     {
+        // juce::AbstractFifo has one reader: the timer drains on the message thread, releaseResources on the thread the
+        // host deactivates from, the destructor last. None of them is the audio thread, so they may wait for each other.
+        const std::lock_guard<std::mutex> lock(eventDrainMutex);
         const int ready = eventFifo.getNumReady();
         if (ready > 0)
         {
@@ -600,6 +617,9 @@ namespace spool::deck
     void Processor::timerCallback()
     {
         drainEvents();
+        // The lines other threads logged wait in the log's queue (JUCE's assertions on the audio thread among them):
+        // they go into the file here, on the message thread (6.11, 11.3).
+        common::Log::drain();
 
         // A latency change applies while stopped (6.13); JUCE tells the host (restartComponent with kLatencyChanged).
         const int latency = desiredLatency.load(std::memory_order_relaxed);
@@ -635,17 +655,35 @@ namespace spool::deck
     void Processor::requestRingLocked()
     {
         // 6.6.1: the ring is built the first time TAPE is selected, and again when its size or the rate changes. A Deck
-        // that stays in THRU as an Inspector costs no memory.
+        // that stays in THRU as an Inspector costs no memory. A build that failed (out of memory) is no request kept:
+        // the next call asks again (TAPE chosen again, a prepare, a restore or any setting), and the window shows RING
+        // FAILED until a build succeeds.
         const double fs = preparedRate.load();
         if (!(fs > 0.0) || !tapeSelectedLocked())
             return;
         const std::int64_t frames = CorridorEngine::ringFramesFor(stored.ringSec, fs);
-        if (frames == ringRequestedFrames)
+        if (frames == ringRequestedFrames && !ringWorker.failed())
             return;
         ringRequestedFrames = frames;
         ++ringRequests;
+       #if SPOOL_TEST_FEATURES
+        if (failRingBuilds > 0)
+        {
+            --failRingBuilds;
+            ringWorker.request(kUnbuildableRingFrames);
+            return;
+        }
+       #endif
         ringWorker.request(frames);
     }
+
+   #if SPOOL_TEST_FEATURES
+    void Processor::failRingBuildsForTest(int count)
+    {
+        const std::lock_guard<std::mutex> lock(settingsMutex);
+        failRingBuilds = std::max(0, count);
+    }
+   #endif
 
     Placement Processor::placementLocked() const
     {
