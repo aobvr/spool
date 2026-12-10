@@ -4,12 +4,15 @@ The script for T1.13's session in FL Studio 26.2 with the user, steps 1 to 7 of 
 
 The steps keep PLAN T1.13's numbers but run in the order 1, 2, 3, 5, 6, 7, 4: the command-line render comes last, because it needs FL closed, and FL's export settings, which every GUI export changes, are then restored once, after the last export.
 
+If the Deck's MS1 checklist (PLAN 3, T1.14) is walked in the same session, check its item 3 ("BEHIND grows 4.0 s per minute") in song mode, playing straight through an arrangement longer than the time measured. FL sends its loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again from 0. MS3's loop tracker (T3.01) removes this.
+
 ## Rules for the whole session
 
 - **Ask the user before every action in their FL**, and say what will be clicked or changed. The user may be making music: they save their own work first and say when FL is free.
 - **Never kill or force-close `FL64.exe`**, and never close FL's windows. Only the user closes FL (step 4).
 - **Test projects only.** Build `tests\fl\probe_*.flp` from FL's empty template (File > New from template > Minimal > Empty, or whatever empty template the user names). Never the user's own projects, and never their default template: it contains the OTT VST2, which hangs headless renders.
 - **The command-line render runs only with FL closed** (step 4): with FL open, the launcher forwards the file to the running FL, and once replaced the user's open project.
+- **No DebugView (or another debug-output listener) while FL plays.** A dev build sends a JUCE assertion raised on the audio thread to `OutputDebugString` there, and while a listener runs, that call waits on the system's DBWin mutex (DESIGN 7.8). The Deck's log file has the same lines.
 - **Write down the local time of every action** in `build\fl-session\<date>\notes.md` (date as `yyyy-mm-dd`). The report prints local times, so the notes and the tables line up.
 - **Restore every setting you change**; the list is at the end. The probe leaves `C:\VST\VST3\Spool Dev` at the end of the session.
 - Desktop control on this PC (PLAN 0): screenshots of the 5120 x 1440 display come back about 3.27x smaller. To read small text, capture the FL window with `PrintWindow(hwnd, hdc, 2)` from a DPI-aware PowerShell helper, and click at `(windowRect + xy) / 3.2653`.
@@ -22,7 +25,7 @@ The steps keep PLAN T1.13's numbers but run in the order 1, 2, 3, 5, 6, 7, 4: th
    cmd /c tools\build.cmd dev SpoolProbeInstrument_VST3 SpoolProbeEffect_VST3 spool_probe_tests spool_probe_Instrument_tests spool_probe_Effect_tests
    cmd /c tools\test.cmd dev probe
    ```
-   All 18 `probe` tests must pass (unit tests, both processors driven in-process, Steinberg's validator on both probes, the report's self-test and log check).
+   All 26 `probe` tests must pass (unit tests, both processors driven in-process, Steinberg's validator on both probes, the report's self-test and log check).
 2. Make the session folder `build\fl-session\<date>\` and the loop clip. The clip's rate must be the FL project's rate (step 1c); 48 kHz is assumed here:
    ```
    python tools\probe-report.py make-clicks tests\fl\probe_loop_140.wav --bpm 140 --bars 4 --rate 48000
@@ -34,7 +37,7 @@ The steps keep PLAN T1.13's numbers but run in the order 1, 2, 3, 5, 6, 7, 4: th
 
 **1a. Install the probe** (FL may stay open: the probe is not loaded yet):
 ```
-powershell -File tools\install.ps1 -Identity dev -Preset dev -Plugin Probe
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev -Plugin Probe
 ```
 Check that `C:\VST\VST3\Spool Dev\` now holds `Spool Probe Instrument (dev).vst3` and `Spool Probe Effect (dev).vst3`.
 
@@ -129,7 +132,7 @@ Run this step last, after steps 5, 6 and 7.
    reg import build\fl-session\<date>\WAVRenderForm-before.reg
    ```
 5. Analyse the output with `probe-report.py wav --bpm 140`. The render ran in its own FL process: its probe logs carry that process id (M1, M26 for the command-line case).
-6. Write `tools\fl-render.ps1` (DESIGN 13.5) with the values of point 2: it refuses while `FL64.exe` runs and never kills FL, copies the test project alone into a temporary folder, snapshots `WAVRenderForm` and sets 32-bit float, no dither and "Leave remainder", renders, restores the snapshot, and stops after a time-out. Test it once on `probe_master.flp` while FL is still closed, and check afterwards that `WAVRenderForm` equals the snapshot of step 1d again.
+6. Write `tools\fl-render.ps1` (DESIGN 13.5) with the values of point 2: it refuses while `FL64.exe` runs and never kills FL, copies the test project alone into a temporary folder, snapshots `WAVRenderForm` and sets 32-bit float, no dither and "Leave remainder", renders, restores the snapshot, and stops after a time-out. Test it once on `probe_master.flp` while FL is still closed (run it as every script here: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 ...`, because the execution policy is Restricted), and check afterwards that `WAVRenderForm` equals the snapshot of step 1d again.
 7. While FL is closed, remove the probe (wrap-up point 2). Then tell the user they may reopen FL.
 
 ## Step 5: latencies of 1, 5, 12 and 30 s on the Master (M5)
@@ -173,7 +176,7 @@ In a throwaway project from the empty template (never one of the user's), after 
    Wrapper options set on the probes stay inside the test projects and change nothing global.
 2. **Remove the probe** (done at the end of step 4, while FL is closed; otherwise the test projects must be closed first, because the script refuses while FL has the probe loaded):
    ```
-   powershell -File tools\install.ps1 -Identity dev -Remove -Plugin Probe
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Remove -Plugin Probe
    ```
    Check that `C:\VST\VST3\Spool Dev` no longer holds the probe. At the next "Find installed plugins" FL drops the probes from its list.
 3. **Collect the evidence** in `build\fl-session\<date>\`: the session's `*.jsonl` logs and capture WAVs from `%LOCALAPPDATA%\Spool\probe`, the exports, the registry snapshots, the PowerShell transcript of step 4 and `notes.md`.

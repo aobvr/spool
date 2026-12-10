@@ -176,7 +176,7 @@ if "%~2"=="" (ctest --preset %1 -LE "bench|fakehost-stress|matrix") else (ctest 
 
 ### 2.3 Command reference
 
-All commands are run from PowerShell in `<repo>`.
+All commands are run from PowerShell in `<repo>`. PowerShell scripts run as `powershell -NoProfile -ExecutionPolicy Bypass -File tools\<script>.ps1`: Windows PowerShell's execution policy on this PC is Restricted, so a plain `powershell -File` refuses to run them, and the policy is never changed.
 
 | Purpose | Command |
 |---|---|
@@ -186,12 +186,12 @@ All commands are run from PowerShell in `<repo>`.
 | All fast tests | `cmd /c tools\test.cmd dev` (every label except `bench`, `fakehost-stress`, `matrix`) |
 | One fake-host scenario by hand | `build\dev\tests\fakehost\spool_fakehost.exe --plugin <bundle> --scenario deck.3 --out build\dev\fakehost-out` |
 | Compare two WAVs | `build\dev\tools\spool_wavtool.exe compare --ref a.wav --test b.wav --lowpass 18000 --align subsample --json out.json` |
-| pluginval | `powershell -File tools\pluginval.ps1 -Preset dev -Plugin Deck` (add `-WithGui` for the once-per-milestone desktop run) |
-| Steinberg validator | `powershell -File tools\validator.ps1 -Preset dev -Plugin Deck` |
-| Install (development) | `powershell -File tools\install.ps1 -Identity dev -Preset dev` |
-| Install (release) | `powershell -File tools\install.ps1 -Identity release -Preset release -Version 0.1.0` (and `-Rollback` to restore the previous release) |
-| FL command-line render | `powershell -File tools\fl-render.ps1 -Project tests\fl\equiv_B.flp -Out build\fl-renders\equiv_B` |
-| Synth matrix | `powershell -File tools\matrix.ps1 -Preset dev` (report in `build\dev\matrix\report.md`) |
+| pluginval | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\pluginval.ps1 -Preset dev -Plugin Deck` (add `-WithGui` for the once-per-milestone desktop run) |
+| Steinberg validator | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\validator.ps1 -Preset dev -Plugin Deck` |
+| Install (development) | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev` |
+| Install (release) | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity release -Preset release -Version 0.1.0` (and `-Rollback` to restore the previous release) |
+| FL command-line render | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\equiv_B.flp -Out build\fl-renders\equiv_B` |
+| Synth matrix | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\matrix.ps1 -Preset dev` (report in `build\dev\matrix\report.md`) |
 | Check the static runtime | `cmd /c "tools\env.cmd && dumpbin /dependents <path to the .vst3 DLL inside the bundle>"`. It must not list `MSVCP140.dll` or `VCRUNTIME140*.dll` |
 
 JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_artefacts\<Config>\VST3\`. The scripts find bundles by globbing `build\<preset>\**\VST3\*.vst3` and refuse if they find more or fewer than they expect.
@@ -412,7 +412,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
   - the latency shown in samples and ms;
   - `plugins\common\Strip*` components, so the Host reuses them in MS2.
 - **Files:** `plugins\deck\Editor.*`, `plugins\common\Strip*.*`, `plugins\common\KeyView.*`.
-- **Commands:** as T1.09, then `powershell -File tools\install.ps1 -Identity dev -Preset dev` for a look in FL.
+- **Commands:** as T1.09, then `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev` for a look in FL.
 - **Automated checks:**
   - unit tests for the view-model (typing each field gives the right offset and never changes a declared BPM: X6);
   - the flip rules;
@@ -433,7 +433,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
   - `-Rollback` reinstalls the previous archive;
   - PDBs stay beside the build.
 - **Files:** `tools\install.ps1`, `tools\common.ps1`.
-- **Commands:** `powershell -File tools\install.ps1 -Identity dev -Preset dev`.
+- **Commands:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev`.
 - **Automated checks:**
   - a dry-run mode lists actions;
   - a self-test copies to a temporary folder;
@@ -448,7 +448,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
   - Download pluginval's Windows release asset (2.0.0 beta 3 of 2026-10-14, or the newest 2.0 pre-release if newer) from `https://github.com/Tracktion/pluginval/releases` into `.tools\pluginval\`, and record its SHA-256 in `tools\tools.lock`.
   - Check its command-line syntax with `pluginval.exe --help`. The research recorded `pluginval.exe validate --strictness-level 10 --skip-gui-tests --output-dir <dir> <bundle>`.
 - **Files:** `tools\pluginval.ps1`, `tools\validator.ps1`, ctest labels `pluginval` and `validator`.
-- **Commands:** `cmd /c tools\test.cmd dev pluginval` and `cmd /c tools\test.cmd dev validator`; once per milestone, `powershell -File tools\pluginval.ps1 -Preset dev -Plugin Deck -WithGui` on the desktop.
+- **Commands:** `cmd /c tools\test.cmd dev pluginval` and `cmd /c tools\test.cmd dev validator`; once per milestone, `powershell -NoProfile -ExecutionPolicy Bypass -File tools\pluginval.ps1 -Preset dev -Plugin Deck -WithGui` on the desktop.
 - **Automated checks:**
   - pluginval at strictness 10 passes on the Deck (dev);
   - the validator passes with `-e`;
@@ -461,7 +461,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
 - **Goal.** Answer the MS1 measurements of DESIGN Appendix B: M1 to M7, M11, M12, M15, M16 (WAV drops), M17, M20, M21 and M25 to M28.
 - **The probe** (13.2): `plugins\probe\`, an instrument and an effect logging to `%LOCALAPPDATA%\Spool\probe\` from a non-audio thread, with a test parameter that sets its reported latency.
 - **The FL session.** With the user present, and asking before each action in their FL:
-  1. Install the probe with `install.ps1 -Identity dev`, rescan, and build `tests\fl\probe_gen.flp` (the probe on a generator with a 4-bar pattern; a second pattern of 2 bars) and `tests\fl\probe_master.flp` (the probe last on the Master over a looping audio clip) from scratch with desktop control.
+  1. Install the probe with `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev -Plugin Probe`, rescan, and build `tests\fl\probe_gen.flp` (the probe on a generator with a 4-bar pattern; a second pattern of 2 bars) and `tests\fl\probe_master.flp` (the probe last on the Master over a looping audio clip) from scratch with desktop control.
   2. With the FL MCP bridge, run the scripted transport sequences. Play 10 s, stop 5 s, play; seek to bar 9 while playing; loop 4 bars three times in song mode; pattern mode with a switch between the two patterns; tempo automation 140 -> 150 over 2 bars.
   3. Export through the GUI twice, once with the wrapper defaults and once with "Notify about rendering mode" ticked.
   4. With the user's go-ahead and FL closed, run `FL64.exe /R /Ewav /F<temp folder>` from PowerShell for M21 and M26. Snapshot and restore `HKCU\Software\Image-Line\FL Studio 26\General\WAVRenderForm` around it.
@@ -482,7 +482,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
 - **Steps:**
   1. Build the `release` preset.
   2. Run `cmd /c tools\test.cmd release core` and the validators against the release bundle.
-  3. Install with `tools\install.ps1 -Identity release -Version 0.1.0`, after the user says go.
+  3. Install with `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity release -Version 0.1.0`, after the user says go.
   4. Star it in FL.
   5. Walk the checklist below with the user.
   6. Log the results in `PROGRESS.md`.
@@ -498,6 +498,7 @@ FL Studio 2026, in a test project, with the Deck on Master slot 10:
    - The range buttons 6, 8, 10, 16, WIDE and custom set the fader span.
    - Flipping "FL is at" asks its question.
 3. **Slower.** TAPE at RESULT 140 with FL at 150: BEHIND grows 4.0 s per minute against a stopwatch.
+   - Check this in song mode, playing straight through an arrangement longer than the time measured. FL sends its loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again from 0. MS3's loop tracker (T3.01) removes this.
    - Speed back to 0 shows HOLDING.
    - Return goes back to LOCKED with no click.
 4. **Faster.** TAPE at RESULT 160 shows "1.00x (STARVED)" with the fader's upper part shaded and the instruction line offering MS3's routes.
@@ -677,7 +678,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
   - MISSING and FAILED banners with Locate, Retry once and Load anyway;
   - Windows notifications at project load for MISSING and FAILED, and after RENDER INCOMPLETE (`Shell_NotifyIcon` from a hidden message-only window owned by the module, removed after display).
 - **Files:** `plugins\host\Editor.*`, `plugins\common\Notifications.*`.
-- **Commands:** `cmd /c tools\build.cmd dev SpoolHost` and `powershell -File tools\install.ps1 -Identity dev -Preset dev`.
+- **Commands:** `cmd /c tools\build.cmd dev SpoolHost` and `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev`.
 - **Automated checks:**
   - view-model tests for the LOCK rules (the +392 c trap of PU6 cannot happen) and for typing;
   - pluginval with GUI;
@@ -693,7 +694,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
   - `cmd /c tools\test.cmd dev fakehost-stress`;
   - `cmd /c tools\test.cmd dev pluginval`;
   - `cmd /c tools\test.cmd dev validator`;
-  - `powershell -File tools\pluginval.ps1 -Preset dev -Plugin Host -WithGui`.
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File tools\pluginval.ps1 -Preset dev -Plugin Host -WithGui`.
 - **Done when** everything is green and the scenario logs are archived under `build\dev\fakehost-out\` with a summary in `PROGRESS.md`.
 
 ### T2.10 Real-synth matrix
@@ -707,7 +708,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
   
   A stall is reported as "inconclusive (dialog?)".
 - **Files:** `tools\matrix.ps1`, the fake-host scenario `matrix.one`.
-- **Commands:** `powershell -File tools\matrix.ps1 -Preset dev`.
+- **Commands:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\matrix.ps1 -Preset dev`.
 - **Done when** `build\dev\matrix\report.md` lists every instrument with a verdict, Serum 2, Nexus and Spire pass, and M22 is written into `docs\measurements\fl-26.2.md`.
 
 ### T2.11 FL automated renders
@@ -719,7 +720,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
   2. Render each with `tools\fl-render.ps1` while FL is closed. Ask the user first.
   3. Compare with `spool_wavtool compare --lowpass 18000 --align subsample` against A resampled by 6/5 with our reader.
 - **Files:** `tests\fl\*.flp`, `tests\fl\expect.json` (thresholds), `tools\fl-checks.ps1`.
-- **Commands:** `powershell -File tools\fl-checks.ps1 -Set ms2`.
+- **Commands:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms2`.
 - **Done when:**
   - B matches within the threshold of scenario b plus 6 dB;
   - the cold-start render contains the part from the first note;
@@ -729,7 +730,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
 
 - **Lanes** C and E, with the user. **Depends on** T2.09 to T2.11.
 - **Goal.** The MS2 checklist below, run in FL 26.2 by desktop control with the user, fixing what fails. Measurements M8 to M10, M12 (migration timing), M13, M14, M16 (`.vst3` and `.vstpreset` drops), M23 (FL) and M24 are taken in the same sessions.
-- **Commands.** For each fix: `cmd /c tools\build.cmd dev SpoolHost`, `cmd /c tools\test.cmd dev fakehost-host`, then `powershell -File tools\install.ps1 -Identity dev -Preset dev`. Ask the user to remove the Host from the test project or close FL first, because the installer refuses while the DLL is loaded.
+- **Commands.** For each fix: `cmd /c tools\build.cmd dev SpoolHost`, `cmd /c tools\test.cmd dev fakehost-host`, then `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev`. Ask the user to remove the Host from the test project or close FL first, because the installer refuses while the DLL is loaded.
 - **Done when** every checklist item passes or is filed and accepted by the user. The embedded-editor default is decided from M9.
 
 ### T2.13 MS2 release
@@ -915,7 +916,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
   - `cmd /c tools\test.cmd dev fakehost-deck`;
   - `cmd /c tools\test.cmd dev pluginval`;
   - `cmd /c tools\test.cmd dev validator`;
-  - `powershell -File tools\pluginval.ps1 -Preset dev -Plugin Deck -WithGui`.
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File tools\pluginval.ps1 -Preset dev -Plugin Deck -WithGui`.
 - **Done when** green.
 
 ### T3.09 FL print checks and acceptance
@@ -923,7 +924,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 - **Lanes** D and E, with the user. **Depends on** T3.08, T2.11.
 - **Goal.** The 13.5 rows "Print, neutral Master", "Print, Master fader automated" and "No render notification", plus the MS3 checklist.
 - **Test projects:** `tests\fl\print_neutral.flp` (audio clips, the Deck (dev) last on the Master, armed, MASTER role, +119.44 c), `print_fade.flp` (the same with a Master fader fade-out) and `print_nonotify.flp` (the Deck's wrapper option off).
-- **Commands:** `powershell -File tools\fl-checks.ps1 -Set ms3`, with FL closed and the user asked first.
+- **Commands:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3`, with FL closed and the user asked first.
 - **Done when:**
   - neutral: the sidecar matches the resample of FL's file below 18 kHz, head aligned;
   - fade: it differs exactly in the fade, and the pre-fader line is shown;

@@ -2,7 +2,7 @@
 
 A host-tempo-synced varispeed toolset for FL Studio 2026 and Ableton Live 12, built as VST3 plugins.
 
-Date: 2026-12-09. Status: final design for the build phase. Nothing has been built. This version replaces design v1 (2026-12-08; not published). It folds in three adversarial reviews (not published) (DSP and timing, host engineering, product and user). Every finding and what was done with it is listed in Appendix D. The build plan is `docs/PLAN.md`.
+Date: 2026-12-09. Status: final design for the build phase. Nothing has been built. This version replaces design v1 (2026-12-08; not published). It folds in three adversarial reviews (not published) (DSP and timing, host engineering, product and user). Every finding and what was done with it is listed in Appendix D. The build plan is `docs/PLAN.md`. MS1 has since been built; Appendix E lists the corrections made after it (2026-12-10).
 
 "Spool" is a working name. The product is two VST3 plugins over one shared engine, plus one optional experiment that is not a plugin:
 
@@ -63,7 +63,7 @@ Notation:
 
 Running examples: **140 -> 150 BPM** is r = 15/14 = 1.071429 (+7.143 %, +119.44 cents). **150 -> 140 BPM** is r = 14/15 = 0.933333 (-6.667 %, -119.44 cents). **125 -> 140 BPM** is r = 1.12 (+12 %, +196.20 cents, two semitones less 3.8 cents); it is used where the user's own tempo range matters, because 47 of their 53 recent projects sit between 115 and 135 BPM [J-user 1].
 
-Contents: 1 Intent. 2 The asks. 3 Goals, non-goals, anti-goals. 4 Constraints and physics. 5 Approaches considered. 6 Architecture. 7 DSP. 8 Units and UI. 9 Key and tempo detection. 10 Host specifics. 11 Persistence. 12 Framework, licences, build. 13 Testing. 14 Risks. 15 Questions for the user. Appendix A: the judges' must-fix items. B: measurements. C: checks run. D: review resolution.
+Contents: 1 Intent. 2 The asks. 3 Goals, non-goals, anti-goals. 4 Constraints and physics. 5 Approaches considered. 6 Architecture. 7 DSP. 8 Units and UI. 9 Key and tempo detection. 10 Host specifics. 11 Persistence. 12 Framework, licences, build. 13 Testing. 14 Risks. 15 Questions for the user. Appendix A: the judges' must-fix items. B: measurements. C: checks run. D: review resolution. E: corrections after MS1.
 
 ## At a glance
 
@@ -1164,7 +1164,7 @@ Hand-offs:
 | Name | Lives in | Content |
 |---|---|---|
 | `Fix` | core | 64.64 fixed-point position, clamped `fromDouble` |
-| `SincTable`, `SincReader` | core | Kaiser prototypes for 64 and 128 taps, 512 points per zero crossing; `read(buffer, Fix position, double rate)` for stereo, with the slow-down cutoff scale |
+| `SincTable`, `SincReader` | core | Kaiser prototypes for 64 and 128 taps: 512 points per zero crossing for the 64-tap kernel, and a table of its own at 4000 points per zero crossing for the 128-tap print kernel (about 1 MB, built by the first print, on the print worker; 7.1); `read(buffer, Fix position, double rate)` for stereo, with the slow-down cutoff scale |
 | `ControlKnots`, `RatioPipeline` | core | Block-start knots, delayed linear interpolation, discontinuity reset, two-pole glide (minimum 5 ms), clamp; reports "settled" |
 | `TimeMap` | core | `q`, `rendered`, `qHist`, `ceilSnap`, gated accounting, unity micro-glide; `advance(N)`, `need()` |
 | `EventMapper` | core | Maps host-offset events to chunk offsets; carry list (1024); note-off tracking for gate closes and keep-key |
@@ -1293,8 +1293,17 @@ kaiser(v) = I0(beta * sqrt(1 - v^2)) / I0(beta),   beta = 0.1102 * (A_dB - 8.7)
 |---|---|---|
 | Taps at rate <= 1 (`2Z`) | 64 | 128 |
 | Window | Kaiser, 100 dB (beta 10.06) | Kaiser, 120 dB (beta 12.27) |
-| Measured at 48 kHz, r = 150/140 [R-dsp 1.3] | About -110 dB or better for tones up to 20 kHz | About -136 dB or better |
+| Measured at 48 kHz, r = 150/140 [R-dsp 1.3] | About -110 dB or better for tones up to 20 kHz | About -136 dB or better. Measured through its 4000-point table: -135.5 dB at 15 kHz, 0.5 dB short (other ratios below the table) |
 | Taps actually used | `2Z * max(1, rate) / s`: 64 at unity, 67 below 0.8, 69 at +7 %, 72 at +12 %, 128 at 2x, 256 at 4x | twice that |
+
+The print kernel as measured on 2026-12-10 through its 4000-point table (residual after a tone fit, 48 kHz): -139.3 / -150.1 / -141.0 / -135.5 / -144.5 dB for tones of 1 / 5 / 10 / 15 / 20 kHz at 150/140. The ratios and tones that fall short of -136 dB:
+
+- 150/140, 15 kHz: -135.5 dB, 0.5 dB short;
+- 15/14 as the Deck makes it from cents, 15 kHz: -135.2 dB, 0.8 dB short;
+- 140/150 and 14/15, 20 kHz: -129.0 dB, 7.0 dB short. The tone's image lands just past the kernel's transition band;
+- 1/2, 20 kHz: -130.9 dB, 5.1 dB short.
+
+Each shortfall is the exact kernel's own: computed with no table and float output, the kernel misses -136 dB at the same ratios and tones, by the same amount within 0.6 dB.
 
 - **One kernel, live and offline.** v1 used 32 taps live and switched to 64 offline. The switch made exports differ from what was heard, and it broke v1's latency budget [rev-dsp F1]. 64 taps cost about 6 M multiply-adds per second per stereo voice at 48 kHz (7.6). With no switch, a Host's export is bit-identical to its live output whenever the hosted synth renders the same thing.
 - **The slow-down cutoff scale.** It keeps images of content near the source Nyquist out of the audible band. A component at `f` has its first image at `fs - f`, which lands at `r * (fs - f)` in the output. That is audible when `r` is below about 0.74 to 0.80 for 21 to 23 kHz content at 48 kHz, and below 0.83 to 0.89 for 20 to 21.5 kHz content at 44.1 kHz.
@@ -1303,7 +1312,10 @@ kaiser(v) = I0(beta * sqrt(1 - v^2)) / I0(beta),   beta = 0.1102 * (A_dB - 8.7)
   - At 44.1 kHz the scale costs 0.66 dB at 20 kHz of source content, which lands at 16 kHz or below once `r <= 0.8`.
   
   [rev-dsp F12, check]
-- **The coefficient table.** `g` is stored at 512 points per zero crossing, with linear interpolation between entries, in float. With linear interpolation, 128 points already reach a 32-tap kernel's floor; without it, even 4096 do not [R-dsp 1.4]. The 64-tap table is 16,384 floats.
+- **The coefficient tables.** `g` is stored in float, with linear interpolation between entries; the interpolation error falls with the square of the points per zero crossing. With linear interpolation, 128 points already reach a 32-tap kernel's floor; without it, even 4096 do not [R-dsp 1.4].
+  - The 64-tap kernel's table has 512 points per zero crossing: 16,384 floats.
+  - The 128-tap print kernel has a table of its own, at 4000 points per zero crossing: 256,000 floats, about 1 MB. It is built on the print worker when the first print starts, in about 9 ms, and kept for the life of the module. Through 512 points its interpolation error held it to about -120 dB at 15 to 20 kHz; through 4000 it reads within about 1 dB of the exact kernel down to about -140 dB. Below that the float table's own rounding adds up to 2 dB.
+  - 4000 rather than 4096: with a power-of-two row (16 KiB), every tap of a polyphase read falls into the same few cache sets. A 4096-point table made the print kernel 1.6 times slower at 14/15 and 1.5 times slower at 2x; at 4000 it runs as fast as at 512.
 - **Two inner loops.** At rates at or below 1 with `s = 1`, the table stride is a whole number of entries per tap, which is the classic polyphase form (two adjacent phase rows, one interpolation weight). Otherwise the kernel is stretched, each tap does its own interpolated lookup, and the sum is normalised.
 - **Unity.** At rate exactly 1 and an integer position the kernel is a unit impulse; a fast path copies the sample, so unity is bit-exact.
 - **The cutoff can change every sample.** The taps enter and leave at zero crossings of the kernel. Measured error with the cutoff moving per sample stays at the static floor through tempo ramps, tape stops and wow [R-dsp 1.4].
@@ -1315,7 +1327,7 @@ kaiser(v) = I0(beta * sqrt(1 - v^2)) / I0(beta),   beta = 0.1102 * (A_dB - 8.7)
 - **Speed-up folds.** A source component at `f` leaves at `f * r`. Above the output Nyquist it folds back. The scaled cutoff `fc = 1 / rate` removes everything that would fold, at the cost of more taps. It is always on. The transition-band aliases it leaves land at 21 to 24 kHz: with 64 taps, -112 dB for 21 kHz content and -56 dB for 22 kHz content [rev-dsp D2].
 - **The safe zone is not relied on.** Aliasing only becomes audible above about +9.3 % at 44.1 kHz and +16.7 % at 48 kHz, for material with content right up to Nyquist [R-dsp 1.2]. Synth output often has exactly that (bright saws, noise, the synth's own aliasing), so the cutoff stays on.
 - **Speed-up loses nothing a native-rate render would have kept.** Content above `fs / (2r)` would land above Nyquist anyway.
-- **Slow-down limits the output bandwidth** to about `r * s * fs / 2`: 22.4 kHz at 150 -> 140 on a 48 kHz project, 20.2 kHz at -16 %, 11.4 kHz at half speed. That is what tape and the render trick do too.
+- **Slow-down limits the output bandwidth** to about `r * s * fs / 2`: 22.4 kHz at 150 -> 140 on a 48 kHz project, 19.6 kHz at -16 % (`s` = 0.97 there), 11.4 kHz at half speed. That is what tape and the render trick do too.
 
 ### 7.3 Ratio smoothing
 
@@ -1326,9 +1338,15 @@ knot k      = (t_k, v_k): t_k = the block's first sample, v_k = the control valu
               (Host: 1200 * log2(Bh / Bs) in TEMPO lock, plus the offset; Deck: the speed)
 x(t)        = v_k + (v_k+1 - v_k) * (t - t_k) / (t_k+1 - t_k),  evaluated at t = now - D
               D = the prepared maximum block size, so the knot after t is always known
-discontinuity (a host PPQ jump, a transport start): earlier knots are dropped; the new value is a step
+v_k, x      clamped to the rate range in cents, as each knot arrives and again as x is read:
+              Host [1200 * log2(rho_floor), +2400], Deck [-2400, +1200]
+discontinuity: earlier knots are dropped; the new value is a step (x takes it at once; the glide smooths it)
+              Host: a host PPQ jump, a transport start
+              Deck: a transport start, a seek (in the block that confirms it, 6.6.5), a host reset or a
+              gap in process calls. Not a stop, and not the host's known loop wrap
 y1 += a * (x - y1);  y2 += a * (y1 - y2);  a = 1 - exp(-6 / (Glide * fs))     two one-pole filters
 c   = y2, snapped to x when both are within 1e-9 cents                       "settled": bit-stable
+      or when an update would move neither stage (double precision has run out)
 rate = clamp(2^(c / 1200), rho_floor, 4) * fs_p / fs                          Host
 rate = clamp(2^(c / 1200), 0.25, 2) * gesture factor, clamped to [0, 2]       Deck
 ```
@@ -1351,6 +1369,19 @@ Sidebands on a 1 kHz / 5 kHz partial (strongest line per side, dBc) [rev-dsp F5]
 
 - **Pitch lag.** Pitch lags a moving control by `D` plus about a third of the Glide: 17 ms at 512-sample blocks and 48 kHz with the default 20 ms. On the 1 s ramp that is about 2 cents. It is a pitch lag only; timing is exact (6.4.3).
 - **Settle time.** The smoother reaches 99 % of a step in about 1.1 times the Glide setting [check].
+- **Where double precision stalls a slow glide.** With slow Glides at large values, the update `a * (x - y)` falls below half a unit in the last place of `y` before both stages are within 1e-9 c. The stages then stop a few nanocents short of `x` and never settle: 3.6e-9 and 7.3e-9 c short at 2000 ms, 48 kHz and +2400 c. This happens from Glides of about 275 ms at 48 kHz, and about 80 ms at 192 kHz.
+  - So the glide also snaps to `x` when an update would move neither stage. That point lies within 3e-8 c of `x` for `|x|` up to 2400 c, Glides up to 2000 ms and sample rates up to 192 kHz; the worst case measured is 2.91e-8 c.
+  - The snap comes about when the 1e-9 c test would have passed: at least 4.5 Glides after a step.
+  - Wherever the 1e-9 c test can pass first, it does, and nothing changes. That includes the Host's 20 ms and the Deck's 80 ms defaults at 48 kHz.
+- **Knot values are clamped to the range.** Each knot's value, and `x` as it is read, is clamped to the rate range in cents before the glide: the Host's `[1200 * log2(rho_floor), +2400]`, the Deck's `[-2400, +1200]`. The Deck's gesture factor applies after.
+  - Inside the range this changes nothing. Beyond it, a request reads as the limit, so it leaves no dead zone on the way back: a glide held at the limit by a far larger request starts back at once.
+  - The glide never leaves the range, so the rate falls no faster than with the clamp after the glide alone. The Host's reach check (13.3 "Reader reach") relies on this.
+  - The rate is still clamped after the glide, as above. When the range narrows (a new `rho_floor`), the glide moves onto the new end at once.
+- **Discontinuities.** A value that arrives with a discontinuity acts from that block's first sample, smoothed only by the glide. Through the knots' line it would wait until the knot before it is read: a change starts to act `D - L + 1` samples after it arrives, where `L` is the length of the block before it, and is reached in full `D` samples after it.
+  - On the Deck the discontinuities are a transport start, a seek, and a host reset or a gap in calls. A seek is known only once the next block confirms it (6.6.5), so the speed steps in that block, the one the resync starts in; the jump block still plays the old rate.
+  - A stop is not one: the head plays 1.00x while stopped, and the next start is a discontinuity. Nor is the host's known loop wrap.
+  - Measured in the core tests (48 kHz, `D` = 2048, 80 ms Glide, a change from 0 to -1200 c arriving with the event): the requested rate leaves 1.0 on the start's and the reset's own sample, and on the first sample of the confirming block for a seek. Before the Deck stepped at these events (MS1, fixed in the follow-up), it left 1.0 1,985 samples (41 ms) after the event's own sample, as a change without a discontinuity still does.
+  - A constant speed steps to its own value, so constant-speed output and block-partition independence are unchanged.
 - **Glide range.** 5 to 2000 ms (a platter feel at the top end). Host default 20 ms; Deck default 80 ms. The minimum is not a matter of taste: it bounds how fast the Host's rate can fall, which keeps the reader inside the samples that exist (6.4.3, [check]).
 - **Typed values** arrive as knots like automation, so a typed jump spreads over one block interval and then glides.
 - **Gestures bypass the smoother.** Their rate segments are exact (6.7).
@@ -1427,6 +1458,7 @@ The scope of the guarantee, and of its test [rev-host m13]:
 - **The hosted call is counted separately.** JUCE's hosted path takes the processor's spin lock and a critical section on every MIDI event list, and the hosted plugin allocates as it likes. The test build's counting allocator is therefore paused around the call into the hosted plugin, which is counted separately for information only.
 - **Pre-sizing.** JUCE's event lists and our `MidiBuffer`s are pre-sized at prepare with a dense dummy block, so their first dense block does not grow them.
 - **The listener.** One listener is registered on the hosted instance at load, with the gate closed. Listeners are never added or removed while the gate is open.
+- **Assertion lines in dev builds.** A JUCE assertion raised on the audio thread of a development build (`JUCE_LOG_ASSERTIONS`) is put in a fixed-size queue there, which the message thread's timer writes to the log file; nothing waits for a lock or touches the file on the audio thread. The line still goes to `OutputDebugStringA` on that thread, as JUCE's own path did, because the fake host counts assertions there. While a debug-output listener such as DebugView runs, that system call waits on the system's DBWin mutex, so DebugView is not run while FL plays. Release builds log no assertions.
 
 ---
 
@@ -1500,7 +1532,7 @@ All [check]. "Reads as" is the nearest semitone plus the remainder, with A minor
 | 33 1/3 -> 45 rpm | 1.350000 | +35.0000 | +519.55 | +5.1955 | 0.74074 | 594.00 | D min (7A) +19.6 c |
 | CDJ +6 % / -6 % | 1.06 / 0.94 | +6 / -6 | +100.88 / -107.12 | +1.009 / -1.071 | - | 466.40 / 413.60 | Bb min +0.9 c / Ab min -7.1 c |
 | CDJ +10 % / -10 % | 1.10 / 0.90 | +10 / -10 | +165.00 / -182.40 | +1.650 / -1.824 | - | 484.00 / 396.00 | B min -35.0 c / G min +17.6 c |
-| CDJ +16 % / -16 % | 1.16 / 0.84 | +16 / -16 | +256.95 / -301.85 | +2.570 / -3.019 | - | 510.40 / 369.60 | C min -43.1 c / F# min -1.8 c |
+| CDJ +16 % / -16 % | 1.16 / 0.84 | +16 / -16 | +256.95 / -301.85 | +2.569 / -3.018 | - | 510.40 / 369.60 | C min -43.1 c / F# min -1.8 c |
 
 Useful constants: 1 % near unity is 17.2 cents; +1 semitone is +5.9463 %; -1 semitone is -5.6126 %. The semitone ladder for a 140 BPM project in the Host (the SOURCE that gives an exact interval): +1 st 132.142, +2 st 124.726, -1 st 148.325, -2 st 157.145, +12 st 70.000.
 
@@ -1527,7 +1559,7 @@ Useful constants: 1 % near unity is 17.2 cents; +1 semitone is +5.9463 %; -1 sem
 | 6 | +/-6 % | +100.9 / -107.1 | 0.02 % = 0.35 c |
 | 8 | +/-8 % (the Technics range) | +133.2 / -144.4 | 0.05 % = 0.87 c |
 | 10 (default) | +/-10 % | +165.0 / -182.4 | 0.05 % |
-| 16 | +/-16 % | +257.0 / -301.9 | 0.05 % |
+| 16 | +/-16 % | +256.9 / -301.8 | 0.05 % |
 | WIDE | Host: -50 % .. +100 % at the default floor (-75 % at a floor of x0.25). Deck: -75 % .. +100 % | -1200 or -2400 / +1200 | 0.5 % = 8.6 c |
 | custom | +/-1 % to +/-100 %, typed | - | 0.05 % |
 
@@ -1655,10 +1687,11 @@ The requested value stays on the fader, the unreachable part of the fader is sha
 **No host tempo:**
 
 ```
-| BPM   HOST [120.000] MANUAL (the host sends no tempo)   ->   RESULT [134.400] |
+| FL is at  [the original tempo] (the new tempo)    the host sends no tempo                     |
+| BPM   HOST [120.000] MANUAL   ->   RESULT [134.400]                                           |
 ```
 
-The field becomes editable and carries the tag MANUAL in the warning colour. Ratios that do not depend on tempo (Host FIXED, Deck TAPE) work unchanged; TEMPO lock and "FL is at the new tempo" use the manual value. Gestures quantise in milliseconds from transport start when there is no PPQ.
+The field becomes editable and carries the tag MANUAL in the warning colour. The note "the host sends no tempo" stands in the "FL is at" row, after the switch, so the BPM row keeps its full width for the hint that follows an edit or a tempo step (6.2). Ratios that do not depend on tempo (Host FIXED, Deck TAPE) work unchanged; TEMPO lock and "FL is at the new tempo" use the manual value. Gestures quantise in milliseconds from transport start when there is no PPQ.
 
 **Other states that must be impossible to miss:**
 
@@ -2016,7 +2049,7 @@ Notes for whoever writes the CMake:
 - **Codes and names.** `COMPANY_NAME "Spool"` and `PLUGIN_MANUFACTURER_CODE Spol`. Plugin codes have exactly one capital letter, the first: Host `Shst` (release) and `Shdv` (dev); Deck `Sdck` and `Sddv`; probe `Sprb` and `Sprf`; fixtures `Stsy`, `Ssls`, `Scrs`, `Slps`. Product names are "Spool Host", "Spool Host (dev)" and so on. Parameter IDs are the strings of 6.14 and are never renamed.
 - **Installing.** `COPY_PLUGIN_AFTER_BUILD` stays FALSE, its default [rev-host H10]. `VST3_AUTO_MANIFEST` stays on: it loads the fresh module to write `moduleinfo.json`, which is one more reason for rule 11.4.8.
 - **Dependencies** are fetched at configure time at pinned commits into `.deps\` and never vendored. The JUCE patch is applied once, when JUCE is populated.
-- **Build types.** The dev preset is RelWithDebInfo, with PDBs kept beside the build, because this PC collects WER crash dumps [rev-host H10]. It also defines `JUCE_LOG_ASSERTIONS=1` with a file logger, so JUCE's own thread assertions inside FL become log lines [rev-host H7]. The release preset is Release. Warnings are errors in `spool_core`.
+- **Build types.** The dev preset is RelWithDebInfo, with PDBs kept beside the build, because this PC collects WER crash dumps [rev-host H10]. It also defines `JUCE_LOG_ASSERTIONS=1` with a file logger, so JUCE's own thread assertions inside FL become log lines [rev-host H7]. The release preset is Release, and it keeps its PDBs beside the build too: it compiles with `/Zi` and links each plugin module with `/DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO` (`cmake\SpoolPlugin.cmake`), so the shipped module is as optimised as without a PDB and only gains a debug record naming its PDB, by its file name alone (`/PDBALTPATH:%_PDB%`), so no build path goes with it. PDBs are never installed; a release archive keeps them in `releases\<version>\symbols`. Warnings are errors in `spool_core`.
 
 ### 12.4 Install
 
@@ -2163,7 +2196,7 @@ It is built twice. The second copy is named `FLFakeHost.exe`, so the plugin unde
 | 10 | **Offline, MASTER role, armed, speed +119.44 c, flag present** | Main output equals the delayed input bit for bit; the sidecar equals the offline resample of the input (band-limited) with the exact length; no frame dropped at 50x real time (back-pressure). Variants: a 2 s lookahead left set and a Stop gesture (FL's output length and head unchanged apart from the gesture); speed automation during the render (FL's output unchanged; print at the start value, with the note); EFFECT role (TAPE output rendered; backlog and starve notes); a render shorter than 10 s (skipped, with the note) |
 | 11 | Offline without the flag | `process` on the message thread: MASTER behaviour from the first block. Faster than real time only: MASTER after 2 s, with the sticky note. The standing line shows until a flagged render |
 | 12 | Capture end and lifetime | A 3 s pause in offline calls does not end the capture; a forced length mismatch gives PRINT INCOMPLETE; the Deck destroyed 10 ms after a render and during a file print leaves complete prints and joined threads |
-| 13 | File print | Lengths: 3:00 at 48 kHz gives 8,064,000 frames at 15/14 and 9,257,143 at 14/15; against libsamplerate on band-limited content; gain unchanged; names never overwrite; peak reported; speed 0 refused; the chosen 24-bit rule applied and named |
+| 13 | File print | Lengths: 3:00 at 48 kHz gives 8,064,000 frames at 15/14 and 9,257,143 at 14/15; against the exact band-limited signal on band-limited content (the fake host links neither libsamplerate nor `spool_core`, so libsamplerate is compared in the core tests, T1.08; accepted after MS1); gain unchanged; names never overwrite; peak reported; speed 0 refused; the chosen 24-bit rule applied and named |
 | 14 | State at any time; reopen; lookahead and mode changes while playing | Round trip; a Deck saved in TAPE reopens in THRU with the resume button unless `restoreTape`; a lookahead change is PENDING until stop; THRU <-> TAPE switches at once behind its crossfade |
 | 15 | No tempo flag; stopped transport | The manual path is used; STOPPED at 1.00x; the reader at 66 while stopped, or at `d0` when the lookahead is reported |
 | 16 | Gaps in `process` calls, host reset | Treated as a seek |
@@ -2223,7 +2256,7 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
 
 **MS1 and MS3, the Deck in FL:**
 
-- **Lag and Return.** The lag against a stopwatch (4.0 s behind after one minute at 150 -> 140); HOLDING and Return.
+- **Lag and Return.** The lag against a stopwatch (4.0 s behind after one minute at 150 -> 140); HOLDING and Return. In MS1, time the lag in song mode, playing straight through: in pattern mode the first loop wrap resyncs the head, until MS3's loop tracker (PLAN.md's MS1 checklist, item 3).
 - **Loop slip.** On a 4-bar loop: PRE-ROLL on each play, the first splice near 96 s, the age and the bar heard both shown.
 - **The limits.** STARVED is reachable, worded as in 8.8, and shaded on the fader. The lookahead's silence equals the setting.
 - **Moves.** A tape stop and start on a bus with 0.25 s of reported lookahead lands on the bar.
@@ -2242,8 +2275,8 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
 
 ### 13.7 Validators and the synth matrix
 
-- **pluginval 2.0** (beta 3 of 2026-10-14 or newer; Steinberg's validator runs inside it from strictness 5) at strictness 10, headless with `--skip-gui-tests`, on: the Host empty; the Host with `TestSynth` loaded by `SPOOL_TEST_AUTOLOAD` (an environment switch compiled only into development builds, because pluginval cannot preload a state [rev-host m5]); and the Deck. Once per milestone, it also runs without `--skip-gui-tests` on the desktop, which is the only way its background-thread state test runs [rev-host H7].
-- **Steinberg's validator** from the 3.8.1 SDK runs alone with `-e`.
+- **pluginval 2.0** (beta 3 of 2026-10-14 or newer; from strictness 5 it runs the copy of Steinberg's validator built into pluginval, version 3.7.14, and it has no `--vst3validator` option to run another) at strictness 10, headless with `--skip-gui-tests`, on: the Host empty; the Host with `TestSynth` loaded by `SPOOL_TEST_AUTOLOAD` (an environment switch compiled only into development builds, because pluginval cannot preload a state [rev-host m5]); and the Deck. Once per milestone, it also runs without `--skip-gui-tests` on the desktop, which is the only way its background-thread state test runs [rev-host H7].
+- **Steinberg's validator** from the pinned 3.8.1 SDK therefore runs separately, through `tools\validator.ps1`, with `-e`.
 - **A known false alarm.** State-restore tests at level 8 and above flag JUCE boolean parameters. Every two-state parameter is a two-step choice parameter (6.14) [R-host 7.3].
 - **The real-synth matrix** runs each VST3 instrument on this PC **in a child process with a 60 s time-out**:
   - load it into the Host through the fake host, prepare, and play A4;
@@ -2528,3 +2561,21 @@ Totals: 81 findings (21 DSP, 27 host engineering, 33 product).
 - **80 accepted.** Two of them, PU13 and PU30, were adapted to a different remedy.
 - **1 counted as rejected: PU2.** Its proposed mechanism was rejected, and its problem was fixed another way.
 - **One option rejected inside an accepted finding:** PU18's RESULT lock.
+
+## Appendix E. Corrections after MS1 (2026-12-10)
+
+MS1 was built, verified and committed on 2026-12-10. Its checks raised open points, and a follow-up pass fixed them before the first FL session with the user: in the code, each with a test, and in the documents. These are the changes that pass made to this document, to PLAN.md and to the FL session runbook (`docs/measurements/fl-session-runbook.md`). Nothing was renumbered.
+
+| Section | What changed | Why |
+|---|---|---|
+| 6.12, 7.1 | The 128-tap print kernel has a table of its own: 4000 points per zero crossing, 256,000 floats (about 1 MB), built on the print worker by the first print. 7.1 keeps the print figure of about -136 dB and lists beside it the ratios and tones measured short of it, each the exact kernel's own shortfall. The 64-tap kernel's figures are unchanged | Through the shared 512-point table the print kernel reached only about -120 dB at 15 to 20 kHz (T1.05, T1.08). 4000 rather than 4096, which ran 1.6 times slower through cache-set aliasing |
+| 7.2 | The output bandwidth at -16 % reads 19.6 kHz (was 20.2 kHz) | `r * s * fs / 2` with 7.1's cutoff scale, which is 0.97 at r = 0.84; 20.2 kHz left the scale out |
+| 7.3 | Three rules the code follows are written in: the glide also snaps when double precision stalls a slow glide; knot values are clamped to the rate range before the glide; on the Deck a transport start, a confirmed seek and a host reset or gap step the speed | T1.06 added the first two. T1.07's verifier found that the Deck did not step at those events, so a speed that arrived with one acted `D - L + 1` samples late (41 ms in the core test); the follow-up fixed it |
+| 7.8 | A bullet on the assertion lines of dev builds: queued on the audio thread for the message thread's timer to write; `OutputDebugStringA` is still called there, so DebugView is not run while FL plays | T1.09's verifier found the dev build writing JUCE's audio-thread assertions to the log file on that thread. The follow-up queues them; its verifier noted the system call that remains |
+| 8.3, 8.5 | The CDJ +/-16 % semitones read +2.569 / -3.018 (were +2.570 / -3.019); the 16 % fader span reads +256.9 / -301.8 c (was +257.0 / -301.9) | The old cells rounded the two-decimal cents a second time. The exact values, 12 log2(1.16) = +2.5694977 and 12 log2(0.84) = -3.0184652, round to +2.569 / -3.018. T1.04's tests already used them |
+| 8.8 | The "no host tempo" mock: the note "the host sends no tempo" stands in the "FL is at" row, not on the BPM row | The follow-up moved it there, so the hint after a tempo step keeps the BPM row's width and is no longer cut off (T1.10's second check) |
+| 12.3 | The release preset keeps its PDBs beside the build too; PDBs are never installed. A release module names its PDB by file name alone (`/PDBALTPATH:%_PDB%`) | WER collects crash dumps of every program on this PC, and a dump of a release module could not be symbolised without its PDB. With the full path, every release module would carry the build folder and the Windows user name in it (the MS1 follow-up's gate) |
+| 13.4 #13 | The fake-host file-print scenario compares the print with the exact band-limited signal; libsamplerate is compared in the core tests. Accepted | The fake host links neither libsamplerate nor `spool_core` (T1.08) |
+| 13.7 | pluginval runs its own built-in copy of Steinberg's validator, version 3.7.14, and has no `--vst3validator` option; the pinned SDK 3.8.1 validator runs separately, through `tools\validator.ps1` | Found by T1.12 |
+| PLAN.md 2.3 and every task block; `docs/measurements/fl-session-runbook.md` | Every PowerShell script runs as `powershell -NoProfile -ExecutionPolicy Bypass -File tools\...` | Windows PowerShell's execution policy here is Restricted, so `powershell -File` refuses to run scripts, and the policy must not be changed (T1.11, T1.12) |
+| PLAN.md 3, the MS1 checklist's item 3; 13.6 ("Lag and Return"); `docs/measurements/fl-session-runbook.md` | "BEHIND grows 4.0 s per minute" is checked in song mode, playing straight through | FL sends loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again. MS3's loop tracker (T3.01) removes this (T1.07's verifier) |
