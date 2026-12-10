@@ -1,0 +1,336 @@
+// In-process tests of the Deck's processor and its parts (PLAN T1.09), label "deck": the render detectors (6.8.4),
+// the settings and state formats (11.2, 11.4), the speed parameter (6.14), and the processor's parameters, latency and
+// state without a host. The fake host's scenarios (tests/fakehost/scenarios/deck_*.cpp) cover the processor in a
+// real VST3 host.
+
+#include "DeckSettings.h"
+#include "DeckState.h"
+#include "Parameters.h"
+#include "Processor.h"
+#include "RenderDetection.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
+
+using namespace spool::deck;
+
+namespace
+{
+    constexpr double kRate = 48000.0;
+
+    RenderDetection::Call call(int samples, double wall, bool playing = true, bool flag = false, bool messageThread = false)
+    {
+        RenderDetection::Call c;
+        c.samples = samples;
+        c.sampleRate = kRate;
+        c.offlineFlag = flag;
+        c.onMessageThread = messageThread;
+        c.playing = playing;
+        c.wallSeconds = wall;
+        return c;
+    }
+
+    juce::MemoryBlock block(const char* text)
+    {
+        return juce::MemoryBlock(text, std::strlen(text));
+    }
+
+    // The processor's log goes to the build tree when ctest did not say where.
+    void logToTestFolder()
+    {
+        if (juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}).isEmpty())
+            _wputenv_s(L"SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName().toWideCharPointer());
+    }
+}
+
+//==================================================================================================
+// Render detection (6.8.4)
+
+TEST_CASE("render detection: the offline flag at once and while it lasts", "[deck][render]")
+{
+    RenderDetection d;
+    auto r = d.update(call(512, 0.0, true, true));
+    CHECK(r.started);
+    CHECK(r.detector == RenderDetector::OfflineFlag);
+    r = d.update(call(512, 0.01, true, true));
+    CHECK(!r.started);
+    CHECK(r.rendering);
+    r = d.update(call(512, 0.02, true, false));
+    CHECK(r.ended);
+    CHECK(r.endedDetector == RenderDetector::OfflineFlag);
+    CHECK(!r.rendering);
+}
+
+TEST_CASE("render detection: the message thread at once while playing and until the stop", "[deck][render]")
+{
+    RenderDetection d;
+    auto r = d.update(call(512, 0.0, false, false, true));
+    CHECK(!r.rendering);  // stopped: whatever the thread, not a render
+    r = d.update(call(512, 0.01, true, false, true));
+    CHECK(r.started);
+    CHECK(r.detector == RenderDetector::MessageThread);
+    r = d.update(call(512, 0.02, true, false, false));
+    CHECK(r.rendering);   // a call from another thread does not end it
+    r = d.update(call(512, 0.03, false, false, false));
+    CHECK(r.ended);
+    CHECK(!r.rendering);
+}
+
+TEST_CASE("render detection: calls faster than real time after 2 s of audio", "[deck][render]")
+{
+    // 10 times real time: 512 samples every 1.07 ms.
+    RenderDetection d;
+    double wall = 0.0;
+    std::int64_t audio = 0;
+    std::int64_t foundAt = -1;
+    for (int i = 0; i < 400 && foundAt < 0; ++i)
+    {
+        if (d.update(call(512, wall)).started)
+            foundAt = audio;
+        audio += 512;
+        wall += 512.0 / kRate / 10.0;
+    }
+    CHECK(d.detector() == RenderDetector::FastCalls);
+    CHECK(foundAt >= 96000);
+    CHECK(foundAt < 96000 + 512);
+
+    // Just under 1.5x, never.
+    RenderDetection slower;
+    wall = 0.0;
+    for (int i = 0; i < 10000; ++i)
+    {
+        CHECK_FALSE(slower.update(call(512, wall)).rendering);
+        wall += 512.0 / kRate / 1.45;
+    }
+}
+
+TEST_CASE("render detection: real-time playback in bursts is never a render", "[deck][render]")
+{
+    // FL's way: each 512-sample buffer as three blocks back to back, the buffers in real time, for 60 s.
+    RenderDetection d;
+    double wall = 0.0;
+    bool rendering = false;
+    for (int buffer = 0; buffer < 60 * 48000 / 512; ++buffer)
+    {
+        for (const int part : {214, 214, 84})
+            rendering = d.update(call(part, wall)).rendering || rendering;
+        wall += 512.0 / kRate;
+    }
+    CHECK_FALSE(rendering);
+}
+
+TEST_CASE("render detection: a pause inside a fast render does not end it; reset does", "[deck][render]")
+{
+    RenderDetection d;
+    double wall = 0.0;
+    for (int i = 0; i < 300; ++i)
+    {
+        d.update(call(512, wall));
+        wall += 0.0005;
+    }
+    REQUIRE(d.rendering());
+    wall += 3.0; // a slow plugin elsewhere
+    CHECK(d.update(call(512, wall)).rendering);
+    CHECK(d.update(call(512, wall + 0.0005)).rendering);
+    CHECK(d.reset() == RenderDetector::FastCalls);
+    CHECK_FALSE(d.rendering());
+}
+
+//==================================================================================================
+// Settings and state (11.2, 11.4)
+
+TEST_CASE("settings: the JSON round trip gives the same bytes and keeps unknown keys", "[deck][state]")
+{
+    DeckSettings s;
+    s.mode = DeckMode::Tape;
+    s.speedCents = 1200.0 * std::log2(150.0 / 140.0);
+    s.key = "A min";
+    s.projectName = "beat \"one\" \\ two\n";
+    s.printSpeeds = {-119.44280, 196.2};
+    s.sourceBpm = 128.25;
+    s.loopBars = 4;
+    s.bend = -0.25;
+    s.unknown.set("futureKey", juce::var(42));
+    const juce::String json = s.toJson();
+
+    const auto back = DeckSettings::fromJson(json);
+    REQUIRE(back.has_value());
+    CHECK(back->toJson() == json);
+    CHECK(back->speedCents == s.speedCents); // the exact double
+    CHECK(back->projectName == s.projectName);
+    CHECK(back->unknown["futureKey"] == juce::var(42));
+    CHECK(back->sourceBpm == s.sourceBpm);
+
+    // A newer build's settings: unknown keys, nested values included, survive in their order.
+    const juce::String newer = R"({"mode":"THRU","zeta":{"a":[1,2.5,"x",true]},"glideMs":20,"alpha":null})";
+    const auto n = DeckSettings::fromJson(newer);
+    REQUIRE(n.has_value());
+    const juce::String written = n->toJson();
+    CHECK(written.contains(R"("zeta":{"a":[1,2.5,"x",true]})"));
+    CHECK(written.indexOf("\"zeta\"") < written.indexOf("\"alpha\""));
+    CHECK(DeckSettings::fromJson(written)->toJson() == written);
+}
+
+TEST_CASE("settings: wrong values take the nearest valid one and are reported", "[deck][state]")
+{
+    juce::StringArray problems;
+    const auto s = DeckSettings::fromJson(
+        R"({"glideMs":1,"ringSec":1000,"mode":"FAST","monitorTrimDb":-2,"key":"H# major","speedCents":"lots","sourceBpm":"host"})",
+        &problems);
+    REQUIRE(s.has_value());
+    CHECK(s->glideMs == 5.0);
+    CHECK(s->ringSec == 300.0);
+    CHECK(s->mode == DeckMode::Thru);
+    CHECK(s->monitorTrimDb == -1.0);
+    CHECK(s->key.isEmpty());
+    CHECK(s->speedCents == 0.0);
+    CHECK(!s->sourceBpm.has_value());
+    CHECK(problems.size() == 6);
+    CHECK_FALSE(DeckSettings::fromJson("not json").has_value());
+}
+
+TEST_CASE("state container: SETT, LINK and unknown chunks, in order", "[deck][state]")
+{
+    DeckStateData d;
+    d.settings = block("{\"mode\":\"THRU\"}");
+    d.link = defaultLinkChunk();
+    d.others.push_back({{'A', 'N', 'L', 'Y'}, block("analysis")});
+    d.others.push_back({{'Z', 'Z', 'Z', 'Z'}, block("")});
+    const juce::MemoryBlock bytes = writeDeckState(d);
+    CHECK(std::memcmp(bytes.getData(), "SPLD", 4) == 0);
+
+    juce::String problem;
+    const auto back = readDeckState(bytes.getData(), bytes.getSize(), problem);
+    REQUIRE(back.has_value());
+    REQUIRE(back->others.size() == 2);
+    CHECK(back->others[0].bytes == block("analysis"));
+    CHECK(writeDeckState(*back) == bytes);
+
+    CHECK_FALSE(readDeckState(bytes.getData(), bytes.getSize() - 1, problem).has_value());
+    CHECK_FALSE(readDeckState("JUNKJUNK", 8, problem).has_value());
+}
+
+//==================================================================================================
+// The speed parameter (6.14)
+
+TEST_CASE("speed parameter: the taper and the typed double", "[deck][parameters]")
+{
+    SpeedParameter p;
+    CHECK(p.getDefaultValue() == 0.5f);
+    CHECK(p.cents() == 0.0);
+    CHECK(SpeedParameter::centsFor(1.0f) == 2400.0);
+    CHECK(SpeedParameter::centsFor(0.0f) == -2400.0);
+
+    const double typed = 1200.0 * std::log2(150.0 / 140.0);
+    p.setCents(typed);
+    CHECK(p.cents() == typed);
+    CHECK(p.holdsTypedValue());
+    p.setValue(p.getValue()); // a host sends the same value back: still the typed double
+    CHECK(p.cents() == typed);
+    p.setValue(std::nextafter(p.getValue(), 1.0f)); // a host moved it, however little
+    CHECK_FALSE(p.holdsTypedValue());
+    CHECK(p.cents() != typed);
+    CHECK(std::abs(p.cents() - typed) < 0.001);
+
+    CHECK(p.getText(SpeedParameter::normalisedFor(typed), 0) == "+119.44");
+    CHECK(std::abs(SpeedParameter::centsFor(p.getValueForText("+119.44 c")) - 119.44) < 1e-3);
+    CHECK(std::abs(SpeedParameter::centsFor(p.getValueForText("7.143 %")) - 119.4472) < 1e-2);
+    CHECK(std::abs(SpeedParameter::centsFor(p.getValueForText("1 st")) - 100.0) < 1e-3);
+}
+
+TEST_CASE("linear parameter: the plain value round-trips through the state exactly", "[deck][parameters]")
+{
+    LinearParameter p(juce::ParameterID{"bend", 1}, "Bend", -1.0, 1.0, 0.0, 2);
+    CHECK(p.getDefaultValue() == 0.5f);
+    CHECK(p.plain() == 0.0);
+    for (const float x : {0.1f, 0.55f, 0.123456f, 1.0f, 0.0f})
+    {
+        p.setValue(x);
+        const double plain = p.plain();
+        LinearParameter q(juce::ParameterID{"bend", 1}, "Bend", -1.0, 1.0, 0.0, 2);
+        q.setPlain(plain);
+        CHECK(q.getValue() == x);
+    }
+}
+
+//==================================================================================================
+// The processor without a host
+
+TEST_CASE("processor: parameters, latency and the state", "[deck][processor]")
+{
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    logToTestFolder();
+    std::unique_ptr<juce::AudioProcessor> created(createPluginFilter());
+    auto* p = dynamic_cast<Processor*>(created.get());
+    REQUIRE(p != nullptr);
+
+    // The six parameters of 6.14, in their fixed order; two-state ones are two-step choices.
+    const auto& parameters = p->getParameters();
+    REQUIRE(parameters.size() == 6);
+    const char* ids[] = {"amount", "stop", "dip", "bend", "return", "bypass"};
+    for (int i = 0; i < 6; ++i)
+    {
+        auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameters[i]);
+        REQUIRE(withId != nullptr);
+        CHECK(withId->getParameterID() == ids[i]);
+    }
+    for (const int i : {1, 2, 4, 5})
+    {
+        CHECK(parameters[i]->getNumSteps() == 2);
+        CHECK(parameters[i]->isDiscrete());
+    }
+    CHECK(p->getBypassParameter() == parameters[5]);
+    CHECK(p->getLatencySamples() == 66);
+
+    // A fresh instance's state, and the same bytes after a round trip (11.4 rules 1 and 5).
+    juce::MemoryBlock fresh;
+    p->getStateInformation(fresh);
+    p->setStateInformation(fresh.getData(), static_cast<int>(fresh.getSize()));
+    juce::MemoryBlock again;
+    p->getStateInformation(again);
+    CHECK(again == fresh);
+
+    // Saved in TAPE with a typed speed: another instance reopens it in THRU with the resume, and saves the same bytes.
+    const double typed = 1200.0 * std::log2(150.0 / 140.0);
+    p->setMode(DeckMode::Tape);
+    p->setSpeedCents(typed);
+    juce::MemoryBlock tape;
+    p->getStateInformation(tape);
+
+    std::unique_ptr<juce::AudioProcessor> createdOther(createPluginFilter());
+    auto* q = dynamic_cast<Processor*>(createdOther.get());
+    REQUIRE(q != nullptr);
+    q->setStateInformation(tape.getData(), static_cast<int>(tape.getSize()));
+    DeckStatus s = q->status();
+    CHECK(s.mode == static_cast<int>(DeckMode::Tape));
+    CHECK(s.resumePending == 1);
+    CHECK(s.tapeEffective == 0);
+    CHECK(s.speedCents == typed);
+    juce::MemoryBlock reopened;
+    q->getStateInformation(reopened);
+    CHECK(reopened == tape);
+    q->resumeTape();
+    s = q->status();
+    CHECK(s.tapeEffective == 1);
+    CHECK(s.resumePending == 0);
+
+    // A chunk from a newer build survives the round trip.
+    juce::MemoryOutputStream withChunk;
+    withChunk.write(tape.getData(), tape.getSize());
+    withChunk.write("ANLY", 4);
+    withChunk.writeInt64(3);
+    withChunk.write("abc", 3);
+    q->setStateInformation(withChunk.getData(), static_cast<int>(withChunk.getDataSize()));
+    juce::MemoryBlock kept;
+    q->getStateInformation(kept);
+    CHECK(kept == withChunk.getMemoryBlock());
+
+    // Garbage is ignored: the settings stay.
+    q->setStateInformation("garbage", 7);
+    CHECK(q->status().speedCents == typed);
+}
