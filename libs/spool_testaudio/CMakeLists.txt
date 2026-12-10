@@ -35,6 +35,10 @@ file(GLOB SPOOL_TESTAUDIO_TEST_FILES CONFIGURE_DEPENDS
 
 add_executable(spool_testaudio_tests ${SPOOL_TESTAUDIO_TEST_FILES})
 target_link_libraries(spool_testaudio_tests PRIVATE spool_testaudio Catch2::Catch2WithMain)
+# The file-writing tests' scratch directory (tests\TestHelpers.h), in this build tree, so running
+# the test executable by hand from any directory writes nothing there.
+target_compile_definitions(spool_testaudio_tests PRIVATE
+  "SPOOL_TESTAUDIO_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}/testaudio-scratch\"")
 if(MSVC)
   target_compile_options(spool_testaudio_tests PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)
 endif()

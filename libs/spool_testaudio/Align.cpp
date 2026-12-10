@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 
 namespace spool::testaudio
@@ -16,21 +18,90 @@ namespace spool::testaudio
         // A lag this close to a whole number is that number.
         constexpr double kSnap = 1e-9;
 
-        // The cross-spectrum C[k] = sum over channels of conj(X[k]) Y[k], k = 0 .. size / 2, where X
-        // and Y are the size-point transforms of a reference and a test channel, zero-padded. Each
-        // pair shares one complex transform (reference in the real part, test in the imaginary).
-        // Its inverse is r[m] = sum_n reference[n] test[n + m], lag m at index m mod size.
-        std::vector<Complex> crossSpectrum(std::span<const std::span<const double>> reference,
-                                           std::span<const std::span<const double>> test, std::size_t size,
-                                           std::vector<Complex>& work)
+        // Step 3's window (Align.h). Every test frame it reads, for every lag it tries, lies at least
+        // kEdgeMargin frames inside the test. It tries lags up to kWalkLimit + 1 frames from the
+        // whole-sample peak. Each taper is kTaperFraction of the interior. An interior shorter than
+        // kMinInterior frames is refined on the full correlation instead, and so is one whose
+        // windowed reference holds less than kMinInteriorEnergy of the reference's energy (-60 dB):
+        // the material is at the edges, and the interior holds only silence or a noise floor.
+        constexpr std::ptrdiff_t kEdgeMargin = 64;
+        constexpr std::ptrdiff_t kWalkLimit = 32;
+        constexpr std::ptrdiff_t kMinInterior = 256;
+        constexpr double kTaperFraction = 0.25;
+        constexpr double kMinInteriorEnergy = 1e-6;
+
+        // A value and its first two derivatives.
+        struct Derivatives
         {
-            const FftPlan plan(size);
-            std::vector<Complex> c(size / 2 + 1, Complex(0.0, 0.0));
+            double value = 0.0;
+            double first = 0.0;
+            double second = 0.0;
+        };
+
+        // The window of step 3, over reference frames t: 0 up to `begin`, rising to 1 over the next
+        // `taper` frames, 1 until `taper` frames before `end`, then falling to 0 at `end`. The tapers
+        // are the smootherstep s(u) = 6u^5 - 15u^4 + 10u^3, so the window and its first two
+        // derivatives are continuous. taper is at most half of end - begin: the tapers never overlap.
+        struct Window
+        {
+            double begin = 0.0;
+            double end = 0.0;
+            double taper = 1.0;
+
+            [[nodiscard]] static double smootherstep(double u) noexcept
+            {
+                return u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+            }
+
+            [[nodiscard]] double gain(double t) const noexcept
+            {
+                if (!(t > begin && t < end))
+                    return 0.0;
+                const double edge = std::min(t - begin, end - t);
+                return edge >= taper ? 1.0 : smootherstep(edge / taper);
+            }
+
+            [[nodiscard]] Derivatives at(double t) const noexcept
+            {
+                Derivatives w;
+                if (!(t > begin && t < end))
+                    return w;
+                const double fromStart = t - begin;
+                const double toEnd = end - t;
+                if (fromStart >= taper && toEnd >= taper)
+                {
+                    w.value = 1.0;
+                    return w;
+                }
+                const bool rising = fromStart < taper;
+                const double u = (rising ? fromStart : toEnd) / taper;
+                w.value = smootherstep(u);
+                const double slope = 30.0 * u * u * (u - 1.0) * (u - 1.0) / taper;
+                w.first = rising ? slope : -slope;
+                w.second = 60.0 * u * (u * (2.0 * u - 3.0) + 1.0) / (taper * taper);
+                return w;
+            }
+        };
+
+        // The cross-spectrum C[k] = sum over channels of conj(X[k]) Y[k], k = 0 .. size / 2, where X
+        // and Y are the size-point transforms of a reference and a test channel, zero-padded; with a
+        // window, X is the transform of the reference multiplied by it. Each pair shares one complex
+        // transform (reference in the real part, test in the imaginary). The inverse of C is
+        // r[m] = sum_n reference[n] test[n + m], lag m at index m mod size.
+        void crossSpectrum(std::span<const std::span<const double>> reference,
+                           std::span<const std::span<const double>> test, const FftPlan& plan,
+                           const Window* window, std::vector<Complex>& work, std::vector<Complex>& c)
+        {
+            const std::size_t size = plan.size();
+            c.assign(size / 2 + 1, Complex(0.0, 0.0));
             for (std::size_t ch = 0; ch < reference.size(); ++ch)
             {
                 std::fill(work.begin(), work.end(), Complex(0.0, 0.0));
                 for (std::size_t i = 0; i < reference[ch].size(); ++i)
-                    work[i] = Complex(reference[ch][i], 0.0);
+                {
+                    const double gain = window != nullptr ? window->gain(static_cast<double>(i)) : 1.0;
+                    work[i] = Complex(reference[ch][i] * gain, 0.0);
+                }
                 for (std::size_t i = 0; i < test[ch].size(); ++i)
                     work[i] = Complex(work[i].real(), test[ch][i]);
                 plan.forward(work.data());
@@ -43,12 +114,12 @@ namespace spool::testaudio
                     c[k] += std::conj(x) * y;
                 }
             }
-            return c;
         }
 
         // r[m] for every lag, from the cross-spectrum: the inverse of the Hermitian full spectrum.
-        void correlation(const std::vector<Complex>& c, std::size_t size, std::vector<Complex>& work)
+        void correlation(const std::vector<Complex>& c, const FftPlan& plan, std::vector<Complex>& work)
         {
+            const std::size_t size = plan.size();
             const std::size_t half = size / 2;
             work[0] = Complex(c[0].real(), 0.0);
             for (std::size_t k = 1; k < half; ++k)
@@ -58,61 +129,84 @@ namespace spool::testaudio
             }
             if (half > 0)
                 work[half] = Complex(c[half].real(), 0.0);
-            FftPlan(size).inverseUnscaled(work.data());
+            plan.inverseUnscaled(work.data());
         }
 
-        struct Slope
+        // exp(2 pi i k tau / size), where tau = whole + fraction. The whole part of k tau is reduced
+        // modulo size in integers first, so the phase stays exact for lags of millions of frames.
+        Complex phasor(std::size_t k, std::int64_t whole, double fraction, std::size_t size)
         {
-            double first = 0.0;  // R'(tau)
-            double second = 0.0; // R''(tau)
-        };
+            const auto n = static_cast<std::int64_t>(size);
+            std::int64_t cycles = (static_cast<std::int64_t>(k) % n) * (whole % n) % n;
+            if (cycles < 0)
+                cycles += n;
+            const double turns =
+                (static_cast<double>(cycles) + static_cast<double>(k) * fraction) / static_cast<double>(size);
+            const double phase = kTwoPi * (turns - std::round(turns));
+            return {std::cos(phase), std::sin(phase)};
+        }
 
-        // The first and second derivatives at tau of the band-limited (trigonometric) interpolation
-        // of r, up to the common factor 1 / size:
+        // R(tau) and its first two derivatives, R being the band-limited (trigonometric)
+        // interpolation of r, up to the common factor 1 / size:
         //   R(tau) = C[0] + 2 sum_{k=1}^{size/2-1} Re(C[k] e^{i w_k tau}) + C[size/2] cos(pi tau),
         //   w_k = 2 pi k / size.
-        // e^{i w_k tau} is advanced by rotation and recomputed exactly every 256 bins.
-        Slope slopeAt(const std::vector<Complex>& c, std::size_t size, double tau)
+        // e^{i w_k tau} is advanced by rotation and recomputed exactly every 256 bins; each block of
+        // 256 bins is summed on its own before it is added, which keeps the rounding small.
+        Derivatives correlationAt(const std::vector<Complex>& c, std::size_t size, double tau)
         {
             const std::size_t half = size / 2;
             const double unit = kTwoPi / static_cast<double>(size);
-            const Complex rotation(std::cos(unit * tau), std::sin(unit * tau));
-            Slope s;
-            Complex e(1.0, 0.0);
-            for (std::size_t k = 1; k < half; ++k)
+            const double whole = std::floor(tau);
+            const auto tauWhole = static_cast<std::int64_t>(whole);
+            const double tauFraction = tau - whole;
+            const Complex rotation = phasor(1, tauWhole, tauFraction, size);
+            Derivatives r;
+            r.value = c[0].real();
+            constexpr std::size_t kBlock = 256;
+            for (std::size_t start = 1; start < half; start += kBlock)
             {
-                if ((k & 255) == 1)
+                const std::size_t stop = std::min(half, start + kBlock);
+                Complex e = phasor(start, tauWhole, tauFraction, size);
+                Derivatives block;
+                for (std::size_t k = start; k < stop; ++k)
                 {
-                    const double phase = std::remainder(unit * static_cast<double>(k) * tau, kTwoPi);
-                    e = Complex(std::cos(phase), std::sin(phase));
+                    if (k != start)
+                        e *= rotation;
+                    const double w = unit * static_cast<double>(k);
+                    const Complex v = c[k] * e;
+                    block.value += v.real();
+                    block.first -= w * v.imag();
+                    block.second -= w * w * v.real();
                 }
-                else
-                {
-                    e *= rotation;
-                }
-                const double w = unit * static_cast<double>(k);
-                const Complex v = c[k] * e;
-                s.first -= 2.0 * w * v.imag();
-                s.second -= 2.0 * w * w * v.real();
+                r.value += 2.0 * block.value;
+                r.first += 2.0 * block.first;
+                r.second += 2.0 * block.second;
             }
             if (half > 0)
             {
+                // cos(pi tau) and sin(pi tau) from the fraction, with the sign of the whole part.
                 const double nyquist = c[half].real();
-                s.first -= std::numbers::pi * nyquist * std::sin(std::numbers::pi * tau);
-                s.second -= std::numbers::pi * std::numbers::pi * nyquist * std::cos(std::numbers::pi * tau);
+                const double pi = std::numbers::pi;
+                const double sign = tauWhole % 2 == 0 ? 1.0 : -1.0;
+                const double cosine = sign * std::cos(pi * tauFraction);
+                const double sine = sign * std::sin(pi * tauFraction);
+                r.value += nyquist * cosine;
+                r.first -= pi * nyquist * sine;
+                r.second -= pi * pi * nyquist * cosine;
             }
-            return s;
+            return r;
         }
 
         // The maximum of R within (lo, hi), where R'(lo) > 0 > R'(hi): Newton steps, falling back to
-        // bisection whenever a step would leave the bracket.
-        double refinePeak(const std::vector<Complex>& c, std::size_t size, double start, double lo, double hi,
+        // bisection whenever a step would leave the bracket. Step 3 on the full correlation, used
+        // when the interior is too short for the window.
+        double refineFull(const std::vector<Complex>& c, std::size_t size, double start, double lo, double hi,
                           int& steps)
         {
             double tau = std::clamp(start, lo, hi);
             for (steps = 1; steps <= 60; ++steps)
             {
-                const Slope s = slopeAt(c, size, tau);
+                const Derivatives s = correlationAt(c, size, tau);
                 if (s.first > 0.0)
                     lo = tau;
                 else
@@ -125,6 +219,160 @@ namespace spool::testaudio
                 if (done)
                     break;
             }
+            return tau;
+        }
+
+        // G(tau) = R(tau) / sqrt(P(tau)) on the window: R from the windowed cross-spectrum, and
+        // P(tau) = sum_m w(m - tau) e[m], e[m] the test's energy at frame m over all channels, which
+        // is sum_n w(n) test(n + tau)^2 with the window moved instead of the band-limited test.
+        class Objective
+        {
+        public:
+            struct Point
+            {
+                bool valid = false;
+                double value = 0.0;     // G
+                double slope = 0.0;     // G' sqrt(P): the sign of G'
+                double curvature = 0.0; // G'' sqrt(P): slope / curvature is the Newton step
+            };
+
+            Objective(const std::vector<Complex>& c, std::size_t size, std::span<const std::span<const double>> test,
+                      const Window& window)
+                : c_(c), size_(size), test_(test), window_(window)
+            {
+            }
+
+            [[nodiscard]] Point at(double tau) const
+            {
+                const Derivatives r = correlationAt(c_, size_, tau);
+                const Derivatives p = energy(tau);
+                Point point;
+                if (!(p.value > 0.0))
+                    return point;
+                const double q1 = p.first / p.value;
+                const double q2 = p.second / p.value;
+                point.valid = true;
+                point.value = r.value / std::sqrt(p.value);
+                point.slope = r.first - 0.5 * r.value * q1;
+                point.curvature = r.second - r.first * q1 + 0.75 * r.value * q1 * q1 - 0.5 * r.value * q2;
+                return point;
+            }
+
+        private:
+            // P(tau), P'(tau) = -sum w'(m - tau) e[m] and P''(tau) = sum w''(m - tau) e[m].
+            [[nodiscard]] Derivatives energy(double tau) const
+            {
+                const auto frames = static_cast<std::ptrdiff_t>(test_.front().size());
+                const auto from = static_cast<std::ptrdiff_t>(std::floor(window_.begin + tau));
+                const auto to = static_cast<std::ptrdiff_t>(std::ceil(window_.end + tau));
+                const std::ptrdiff_t first = std::max<std::ptrdiff_t>(0, from);
+                const std::ptrdiff_t last = std::min<std::ptrdiff_t>(frames - 1, to);
+                Derivatives p;
+                for (std::ptrdiff_t m = first; m <= last; ++m)
+                {
+                    const Derivatives w = window_.at(static_cast<double>(m) - tau);
+                    if (w.value == 0.0)
+                        continue;
+                    double e = 0.0;
+                    for (const auto& channel : test_)
+                    {
+                        const double v = channel[static_cast<std::size_t>(m)];
+                        e += v * v;
+                    }
+                    p.value += w.value * e;
+                    p.first -= w.first * e;
+                    p.second += w.second * e;
+                }
+                return p;
+            }
+
+            const std::vector<Complex>& c_;
+            std::size_t size_;
+            std::span<const std::span<const double>> test_;
+            Window window_;
+        };
+
+        // Step 3 on the window. From the whole-sample peak `start`, walk to the whole sample where G
+        // is largest (at most kWalkLimit frames, within [lo, hi]); bracket its maximum by the sign of
+        // G' within a sample; then safeguarded Newton steps. nullopt if no bracket is found.
+        std::optional<double> refineWindowed(const Objective& g, std::ptrdiff_t start, std::ptrdiff_t lo,
+                                             std::ptrdiff_t hi, int& steps)
+        {
+            steps = 0;
+            std::ptrdiff_t centre = start;
+            Objective::Point here = g.at(static_cast<double>(centre));
+            if (!here.valid)
+                return std::nullopt;
+
+            // The walk: the direction in which G rises, then on while it keeps rising.
+            for (const std::ptrdiff_t direction : {std::ptrdiff_t{1}, std::ptrdiff_t{-1}})
+            {
+                bool moved = false;
+                while (std::abs(centre + direction - start) <= kWalkLimit && centre + direction >= lo
+                       && centre + direction <= hi)
+                {
+                    const Objective::Point next = g.at(static_cast<double>(centre + direction));
+                    if (!(next.valid && next.value > here.value))
+                        break;
+                    centre += direction;
+                    here = next;
+                    moved = true;
+                }
+                if (moved)
+                    break;
+            }
+
+            // The bracket: centre on one side, and on the side G' points to, the farthest of
+            // 1, 1/2, 1/4, ... sample(s) away where G' has turned.
+            if (here.slope == 0.0)
+                return static_cast<double>(centre);
+            const double side = here.slope > 0.0 ? 1.0 : -1.0;
+            std::optional<double> other;
+            for (double reach = 1.0; reach > 1e-3; reach *= 0.5)
+            {
+                const double tau = static_cast<double>(centre) + side * reach;
+                const Objective::Point there = g.at(tau);
+                if (there.valid && there.slope * side < 0.0)
+                {
+                    other = tau;
+                    break;
+                }
+            }
+            if (!other)
+                return std::nullopt;
+            double lower = side > 0.0 ? static_cast<double>(centre) : *other;
+            double upper = side > 0.0 ? *other : static_cast<double>(centre);
+
+            // Newton steps on G', bisection whenever a step would leave the bracket.
+            double tau = static_cast<double>(centre);
+            Objective::Point point = here;
+            for (steps = 1; steps <= 60; ++steps)
+            {
+                if (point.slope > 0.0)
+                    lower = tau;
+                else if (point.slope < 0.0)
+                    upper = tau;
+                else
+                    break;
+                const bool concave = point.curvature < 0.0;
+                const double newton = concave ? tau - point.slope / point.curvature : tau;
+                if (concave && std::abs(newton - tau) < 1e-12)
+                {
+                    tau = std::clamp(newton, lower, upper);
+                    break;
+                }
+                const double next = concave && newton > lower && newton < upper ? newton : 0.5 * (lower + upper);
+                if (upper - lower < 1e-12 || next == tau)
+                {
+                    tau = next;
+                    break;
+                }
+                tau = next;
+                point = g.at(tau);
+                if (!point.valid)
+                    return std::nullopt;
+            }
+            steps = std::min(steps, 60);
             return tau;
         }
     }
@@ -173,6 +421,8 @@ namespace spool::testaudio
                 throw std::invalid_argument("align: the test channels have different lengths");
         if (nr == 0 || nt == 0)
             throw std::invalid_argument("align: a signal is empty");
+        if (options.maxLag < 0 && options.expectedLag != 0)
+            throw std::invalid_argument("align: expectedLag needs maxLag, the half width of the search around it");
 
         double referenceEnergy = 0.0;
         double testEnergy = 0.0;
@@ -188,9 +438,11 @@ namespace spool::testaudio
         // 1. The full linear cross-correlation, every lag from -(nr - 1) to nt - 1, with at least one
         // zero between the largest positive and negative lags, so a neighbour of either never wraps.
         const std::size_t size = std::max<std::size_t>(nextPowerOfTwo(nr + nt), 2);
+        const FftPlan plan(size);
         std::vector<Complex> work(size);
-        const std::vector<Complex> c = crossSpectrum(reference, test, size, work);
-        correlation(c, size, work);
+        std::vector<Complex> c;
+        crossSpectrum(reference, test, plan, nullptr, work, c);
+        correlation(c, plan, work);
         const double scale = 1.0 / static_cast<double>(size);
         auto r = [&](std::ptrdiff_t m) {
             const auto index = static_cast<std::size_t>(m < 0 ? m + static_cast<std::ptrdiff_t>(size) : m);
@@ -201,11 +453,11 @@ namespace spool::testaudio
         std::ptrdiff_t hi = static_cast<std::ptrdiff_t>(nt - 1);
         if (options.maxLag >= 0)
         {
-            lo = std::max(lo, -options.maxLag);
-            hi = std::min(hi, options.maxLag);
+            lo = std::max(lo, options.expectedLag - options.maxLag);
+            hi = std::min(hi, options.expectedLag + options.maxLag);
         }
         if (lo > hi)
-            throw std::invalid_argument("align: maxLag leaves no lag at which the signals overlap");
+            throw std::invalid_argument("align: the lag range leaves no lag at which the signals overlap");
         std::ptrdiff_t best = lo;
         for (std::ptrdiff_t m = lo; m <= hi; ++m)
             if (r(m) > r(best))
@@ -224,21 +476,52 @@ namespace spool::testaudio
         if (options.mode == AlignMode::Integer)
         {
             result.lag = static_cast<double>(best);
+            result.refinedLag = result.lag;
             return result;
         }
 
-        // 3. Newton steps on the band-limited correlation, inside the whole samples either side.
+        // 3a. Newton steps on the band-limited full correlation, inside the whole samples either side
+        // (the method before 3b): the answer when 3b cannot be used, for an interior that is too
+        // short or (nearly) silent, or a maximum it cannot bracket.
         const auto bestValue = static_cast<double>(best);
-        const double lower = bestValue - 1.0;
-        const double upper = bestValue + 1.0;
         double lag = result.parabolicLag;
-        if (slopeAt(c, size, lower).first > 0.0 && slopeAt(c, size, upper).first < 0.0)
-            lag = refinePeak(c, size, result.parabolicLag, lower, upper, result.newtonSteps);
+        if (correlationAt(c, size, bestValue - 1.0).first > 0.0 && correlationAt(c, size, bestValue + 1.0).first < 0.0)
+            lag = refineFull(c, size, result.parabolicLag, bestValue - 1.0, bestValue + 1.0, result.newtonSteps);
 
+        // 3b. The normalised correlation on the tapered interior of the reference: the reference
+        // frames whose test frames, for every lag step 3 tries, lie kEdgeMargin inside the test.
+        const std::ptrdiff_t reach = kEdgeMargin + kWalkLimit + 1;
+        const std::ptrdiff_t first = std::max<std::ptrdiff_t>(0, reach - best);
+        const std::ptrdiff_t last =
+            std::min<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(nr) - 1, static_cast<std::ptrdiff_t>(nt) - 1 - reach - best);
+        const double length = static_cast<double>(last - first);
+        const Window window{static_cast<double>(first), static_cast<double>(last), kTaperFraction * length};
+        double windowedEnergy = 0.0;
+        if (last - first >= kMinInterior)
+            for (const auto& ch : reference)
+                for (std::ptrdiff_t n = first; n <= last; ++n)
+                {
+                    const double v = window.gain(static_cast<double>(n)) * ch[static_cast<std::size_t>(n)];
+                    windowedEnergy += v * v;
+                }
+        if (windowedEnergy > kMinInteriorEnergy * referenceEnergy) // long enough, and not (nearly) silent
+        {
+            crossSpectrum(reference, test, plan, &window, work, c);
+            const Objective g(c, size, test, window);
+            int steps = 0;
+            if (const auto windowed = refineWindowed(g, best, lo, hi, steps))
+            {
+                lag = *windowed;
+                result.newtonSteps = steps;
+                result.windowed = true;
+            }
+        }
+
+        result.refinedLag = lag == 0.0 ? 0.0 : lag; // not -0.0, which a report would print as "-0"
         const double whole = std::round(lag);
         result.lag = std::abs(lag - whole) < kSnap ? whole : lag;
         if (result.lag == 0.0)
-            result.lag = 0.0; // not -0.0, which a report would print as "-0"
+            result.lag = 0.0;
         return result;
     }
 }

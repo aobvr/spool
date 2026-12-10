@@ -19,6 +19,59 @@ namespace spool::testaudio
             return {channels.begin(), channels.end()};
         }
 
+        // The test moved by a lag: aligned[n] = test(n + lag), a band-limited shift by -lag. The
+        // shifted channels are kept in `storage`; a lag of 0 needs none.
+        std::vector<std::span<const double>> shiftedBy(std::span<const std::span<const double>> test, double lag,
+                                                       std::vector<std::vector<double>>& storage)
+        {
+            storage.clear();
+            if (lag == 0.0)
+                return {test.begin(), test.end()};
+            for (const auto& ch : test)
+                storage.push_back(delaySignal(ch, -lag, kShiftHalfWidth));
+            return spansOf(storage);
+        }
+
+        // The frames where both are valid for a lag, before the skips. The reference is valid where
+        // the low-pass reached only real samples: [half, nr - half). The aligned test sample n reads
+        // the filtered test at n - shift - Z .. n - shift + Z - 1 for a fractional lag (shift =
+        // floor(-lag), Z the kernel's half width), or at n - shift for a whole one. Empty when
+        // end <= begin.
+        struct FrameRange
+        {
+            std::ptrdiff_t begin = 0;
+            std::ptrdiff_t end = 0;
+        };
+
+        FrameRange validFrames(double lag, std::ptrdiff_t nr, std::ptrdiff_t nt, std::ptrdiff_t half,
+                               const CompareOptions& options)
+        {
+            const auto shift = static_cast<std::ptrdiff_t>(std::floor(-lag));
+            const bool fractional = lag != std::floor(lag);
+            const std::ptrdiff_t reach = fractional ? kShiftHalfWidth : 0;
+            const std::ptrdiff_t testBegin = half + reach + shift;
+            const std::ptrdiff_t testEnd = fractional ? nt - half - reach + shift + 1 : nt - half + shift;
+            FrameRange range;
+            range.begin = std::max({half, testBegin, std::ptrdiff_t{0}}) + static_cast<std::ptrdiff_t>(options.skipStart);
+            range.end = std::min(nr - half, testEnd) - static_cast<std::ptrdiff_t>(options.skipEnd);
+            return range;
+        }
+
+        // The sum over channels and frames [begin, end) of (aligned - reference)^2.
+        double squaredResidual(std::span<const std::span<const double>> reference,
+                               std::span<const std::span<const double>> aligned, std::ptrdiff_t begin, std::ptrdiff_t end)
+        {
+            double sum = 0.0;
+            for (std::size_t ch = 0; ch < reference.size(); ++ch)
+                for (std::ptrdiff_t n = begin; n < end; ++n)
+                {
+                    const auto i = static_cast<std::size_t>(n);
+                    const double d = aligned[ch][i] - reference[ch][i];
+                    sum += d * d;
+                }
+            return sum;
+        }
+
         Comparison compareChannels(std::span<const std::span<const double>> reference,
                                    std::span<const std::span<const double>> test, double sampleRate,
                                    const CompareOptions& options)
@@ -59,34 +112,42 @@ namespace spool::testaudio
 
             // 2. The alignment, on the filtered signals.
             if (options.align != AlignMode::None)
-                result.alignment = alignChannels(ref, tst, {options.align, options.maxLag});
+                result.alignment = alignChannels(ref, tst, {options.align, options.maxLag, options.expectedLag});
             const double lag = result.alignment.lag;
 
-            // 3. The test moved by the lag: aligned[n] = test(n + lag), a band-limited shift by -lag.
-            std::vector<std::vector<double>> shifted;
-            std::vector<std::span<const double>> aligned = tst;
-            if (lag != 0.0)
-            {
-                for (const auto& ch : tst)
-                    shifted.push_back(delaySignal(ch, -lag, kShiftHalfWidth));
-                aligned = spansOf(shifted);
-            }
-
-            // 4. The frames where both are valid. The reference is valid where the low-pass reached
-            // only real samples: [half, nr - half). The aligned test sample n reads the filtered test
-            // at n - shift - Z .. n - shift + Z - 1 for a fractional lag (shift = floor(-lag), Z the
-            // kernel's half width), or at n - shift for a whole one.
+            // 3. The test moved by the lag, and 4. the frames where both are valid.
             const auto nr = static_cast<std::ptrdiff_t>(result.referenceFrames);
             const auto nt = static_cast<std::ptrdiff_t>(result.testFrames);
-            const auto shift = static_cast<std::ptrdiff_t>(std::floor(-lag));
-            const bool fractional = lag != std::floor(lag);
-            const std::ptrdiff_t reach = fractional ? kShiftHalfWidth : 0;
-            const std::ptrdiff_t testBegin = half + reach + shift;
-            const std::ptrdiff_t testEnd = fractional ? nt - half - reach + shift + 1 : nt - half + shift;
-            const std::ptrdiff_t begin =
-                std::max({half, testBegin, std::ptrdiff_t{0}}) + static_cast<std::ptrdiff_t>(options.skipStart);
-            const std::ptrdiff_t end =
-                std::min(nr - half, testEnd) - static_cast<std::ptrdiff_t>(options.skipEnd);
+            std::vector<std::vector<double>> shifted;
+            std::vector<std::span<const double>> aligned = shiftedBy(tst, lag, shifted);
+            FrameRange frames = validFrames(lag, nr, nt, half, options);
+
+            // 4b. A subsample lag next to a whole number: the whole-sample shift is kept instead if its
+            // residual, over the frames both shifts leave valid, is no larger. A refined lag can be a
+            // hair off a true whole-sample delay (material up to Nyquist); the whole shift then nulls.
+            const double whole = std::round(lag);
+            if (options.align == AlignMode::Subsample && whole != lag
+                && std::abs(lag - whole) < options.wholeSampleTolerance)
+            {
+                std::vector<std::vector<double>> wholeShifted;
+                std::vector<std::span<const double>> wholeAligned = shiftedBy(tst, whole, wholeShifted);
+                const FrameRange wholeFrames = validFrames(whole, nr, nt, half, options);
+                const std::ptrdiff_t commonBegin = std::max(frames.begin, wholeFrames.begin);
+                const std::ptrdiff_t commonEnd = std::min(frames.end, wholeFrames.end);
+                if (commonEnd > commonBegin
+                    && squaredResidual(ref, wholeAligned, commonBegin, commonEnd)
+                           <= squaredResidual(ref, aligned, commonBegin, commonEnd))
+                {
+                    shifted = std::move(wholeShifted);
+                    aligned = whole == 0.0 ? std::vector<std::span<const double>>(tst.begin(), tst.end()) : spansOf(shifted);
+                    frames = wholeFrames;
+                    result.alignment.lag = whole == 0.0 ? 0.0 : whole; // not -0.0
+                    result.wholeSampleShift = true;
+                }
+            }
+
+            const std::ptrdiff_t begin = frames.begin;
+            const std::ptrdiff_t end = frames.end;
             if (end <= begin)
                 throw std::invalid_argument("compare: nothing is left to compare once the edges are excluded");
             result.range = {static_cast<std::size_t>(begin), static_cast<std::size_t>(end)};
@@ -185,11 +246,15 @@ namespace spool::testaudio
             json.null();
         else
             json.value(static_cast<std::int64_t>(options.maxLag));
+        json.member("expected_lag", static_cast<std::int64_t>(options.expectedLag));
         json.member("lag", c.alignment.lag);
+        json.member("refined_lag", c.alignment.refinedLag);
+        json.member("whole_sample_shift", c.wholeSampleShift);
         json.member("integer_lag", static_cast<std::int64_t>(c.alignment.integerLag));
         json.member("parabolic_lag", c.alignment.parabolicLag);
         json.member("correlation", c.alignment.correlation);
         json.member("newton_steps", c.alignment.newtonSteps);
+        json.member("windowed", c.alignment.windowed);
         json.endObject();
 
         json.key("compared");

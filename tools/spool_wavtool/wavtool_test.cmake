@@ -111,6 +111,35 @@ read_json(none none.json)
 string(JSON count GET "${none}" count)
 expect_equal("clicks on a clean tone: count" "${count}" "0")
 
+# T1.02 #1 and #2: material running through both file edges (no --fade). The 440 Hz tone again, 66
+# samples late with its earlier content before the start, as a plugin with 66 samples of latency
+# writes it. Its half period is 54.5 samples, so the search is centred on 66 with --expect-lag.
+wavtool(0 generate --out late.wav --rate 48000 --seconds 1 --sine 440:0.5 --delay 66 --format float32)
+wavtool(0 compare --ref tone.wav --test late.wav --align subsample --expect-lag 66 --max-lag 50 --json late.json)
+read_json(late late.json)
+string(JSON lag GET "${late}" alignment lag)
+expect_equal("latency 66, centred: lag" "${lag}" "66")
+string(JSON exact GET "${late}" residual exact)
+expect_equal("latency 66, centred: residual exact" "${exact}" "ON")
+string(JSON expected GET "${late}" alignment expected_lag)
+expect_equal("latency 66, centred: expected_lag" "${expected}" "66")
+# Searched around 0 instead, the tone aligns one period (109.09 samples) early.
+wavtool(0 compare --ref tone.wav --test late.wav --align subsample --max-lag 86 --json early.json)
+read_json(early early.json)
+string(JSON lag GET "${early}" alignment lag)
+expect_between("latency 66, searched around 0: lag" "${lag}" -43.2 -43.0)
+# --expect-lag is the centre of a --max-lag search.
+wavtool(2 compare --ref tone.wav --test late.wav --align subsample --expect-lag 66)
+
+# A 0.37-sample shift of a 100 Hz tone through both edges: it came out 0.018 off before the fix.
+wavtool(0 generate --out low.wav --rate 48000 --seconds 1 --sine 100:0.5 --format float32)
+wavtool(0 generate --out low-late.wav --rate 48000 --seconds 1 --sine 100:0.5 --delay 0.37 --format float32)
+wavtool(0 compare --ref low.wav --test low-late.wav --align subsample --json low.json)
+read_json(low low.json)
+string(JSON lag GET "${low}" alignment lag)
+expect_between("100 Hz through the edges, 0.37 late: lag" "${lag}" 0.36 0.38)
+expect_between("100 Hz through the edges, 0.37 late: lag (fine)" "${lag}" 0.369999 0.370001)
+
 wavtool(0 info click.wav --json info.json)
 read_json(info info.json)
 string(JSON complete GET "${info}" file header_complete)

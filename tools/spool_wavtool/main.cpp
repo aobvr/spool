@@ -48,6 +48,8 @@ namespace
         --attenuation <db>      its stopband attenuation (140)
         --align <mode>          none, integer or subsample (none)
         --max-lag <frames>      search lags within +/- this many frames only
+        --expect-lag <frames>   centre that search on this lag instead of 0 (needs --max-lag);
+                                a steady tone delayed by more than half its period needs it
         --skip-start <frames>   leave this many more frames out at the start
         --skip-end <frames>     and at the end
         --max-rms-db <db>       fail (exit 1) if the rms residual is above this (dBFS)
@@ -314,6 +316,12 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
                 throw UsageError("--max-lag cannot be negative");
             options.maxLag = static_cast<std::ptrdiff_t>(*maxLag);
         }
+        if (const auto expectedLag = args.integer("expect-lag"))
+        {
+            if (options.maxLag < 0)
+                throw UsageError("--expect-lag needs --max-lag, the half width of the search around it");
+            options.expectedLag = static_cast<std::ptrdiff_t>(*expectedLag);
+        }
         options.skipStart = args.count("skip-start", 0);
         options.skipEnd = args.count("skip-end", 0);
         const auto maxRms = args.number("max-rms-db");
@@ -344,6 +352,9 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
             std::printf("alignment  %s: the test is %.9f samples late (whole %td, parabola %.6f, correlation %.9f)\n",
                         std::string(ta::alignModeName(options.align)).c_str(), c.alignment.lag,
                         c.alignment.integerLag, c.alignment.parabolicLag, c.alignment.correlation);
+        if (c.wholeSampleShift)
+            std::printf("           the whole-sample shift nulls at least as well as the refined %.9f\n",
+                        c.alignment.refinedLag);
         std::printf("compared   frames %zu .. %zu (%zu)\n", c.range.begin, c.range.end, c.range.size());
         if (c.overall.exact())
             std::printf("residual   exact: every compared sample is equal (-inf dB)\n");

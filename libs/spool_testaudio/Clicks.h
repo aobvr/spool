@@ -4,10 +4,17 @@
 // program's band, and every sample-to-sample step of the result at or above a threshold is a
 // detection. Detections closer together than the merge distance are one click.
 //
-// A single-sample click of amplitude a under a 16 to 18 kHz high-pass at 48 kHz steps by about
-// 0.55 a; a step of a in the waveform steps by about 0.29 a. The defaults therefore find a -60 dBFS
-// click of either kind with more than 10 dB to spare, and see nothing of program content below
-// 16 kHz (it is 140 dB down).
+// Under the default 16 to 18 kHz high-pass, a single-sample click of amplitude a steps by 0.54 a at
+// 48 kHz (0.44 a at 44.1 kHz, 0.93 a at 96 kHz), and a step of a in the waveform by 0.29 a (0.23 a,
+// 0.65 a). Against the default -80 dBFS threshold, a -60 dBFS fault is therefore found with these
+// margins (measured; tests/clicks_test.cpp checks them):
+//
+//                          44.1 kHz    48 kHz    96 kHz
+//   single-sample click     12.8 dB   14.7 dB   19.4 dB
+//   step in the waveform     7.2 dB    9.3 dB   16.2 dB
+//
+// The step is the harder case: a -67 dBFS step at 44.1 kHz is about where the defaults stop seeing
+// it. Program content below 16 kHz is not seen (it is 140 dB down).
 
 #include "spool_testaudio/Samples.h"
 

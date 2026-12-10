@@ -59,6 +59,35 @@ TEST_CASE("T1.02 check: a planted click of -60 dBFS is found", "[clicks]")
     }
 }
 
+TEST_CASE("T1.02 #3: the defaults find a -60 dBFS click and step with the margins Clicks.h states", "[clicks]")
+{
+    // How far above the default -80 dBFS threshold each kind of -60 dBFS fault lands, as Clicks.h
+    // gives them (to 0.1 dB). The step has the smaller margin, and it shrinks at 44.1 kHz.
+    struct Expected
+    {
+        double fs;
+        double clickMarginDb;
+        double stepMarginDb;
+    };
+    const Expected expected =
+        GENERATE(Expected{48000.0, 14.7, 9.3}, Expected{44100.0, 12.8, 7.2}, Expected{96000.0, 19.4, 16.2});
+    CAPTURE(expected.fs);
+    const double threshold = ta::ClickOptions{}.thresholdDb;
+
+    auto click = program(96000, expected.fs);
+    click[30000] += kMinus60;
+    const auto clicks = ta::detectClicks(click, expected.fs);
+    REQUIRE(clicks.size() == 1);
+    CHECK(std::abs(clicks[0].stepDb() - threshold - expected.clickMarginDb) < 0.1);
+
+    auto step = program(96000, expected.fs);
+    for (std::size_t n = 40000; n < step.size(); ++n)
+        step[n] += kMinus60;
+    const auto steps = ta::detectClicks(step, expected.fs);
+    REQUIRE(steps.size() == 1);
+    CHECK(std::abs(steps[0].stepDb() - threshold - expected.stepMarginDb) < 0.1);
+}
+
 TEST_CASE("clean program material has no clicks", "[clicks]")
 {
     const auto x = program(96000, 48000.0);

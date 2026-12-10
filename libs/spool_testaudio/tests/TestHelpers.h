@@ -11,13 +11,19 @@
 #include <system_error>
 #include <vector>
 
+// libs/spool_testaudio/CMakeLists.txt defines it as <build>/libs/spool_testaudio/testaudio-scratch.
+#ifndef SPOOL_TESTAUDIO_SCRATCH
+#error "SPOOL_TESTAUDIO_SCRATCH must name the tests' scratch directory in the build tree"
+#endif
+
 namespace spool::testaudio::test
 {
-    // A scratch directory for tests that write files: <working directory>/testaudio-scratch/<name>,
-    // emptied first. ctest runs the tests in the build tree, so the files stay there.
+    // A scratch directory for tests that write files: SPOOL_TESTAUDIO_SCRATCH/<name>, emptied first.
+    // The root is in the build tree, so the files stay there wherever the tests are run from (the
+    // working directory plays no part).
     inline std::filesystem::path scratchDirectory(std::string_view name)
     {
-        const auto dir = std::filesystem::current_path() / "testaudio-scratch" / std::filesystem::path(name);
+        const auto dir = std::filesystem::path(SPOOL_TESTAUDIO_SCRATCH) / std::filesystem::path(name);
         std::error_code ignored;
         std::filesystem::remove_all(dir, ignored);
         std::filesystem::create_directories(dir);

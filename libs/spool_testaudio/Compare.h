@@ -34,6 +34,14 @@ namespace spool::testaudio
         // need (the low-pass's half length at each edge, and the fractional shift's reach).
         std::size_t skipStart = 0;
         std::size_t skipEnd = 0;
+
+        std::ptrdiff_t expectedLag = 0; // as AlignOptions::expectedLag: the centre of a maxLag search
+
+        // With subsample alignment, a lag within this of a whole number is also tried as that whole
+        // number, which is kept (Comparison::wholeSampleShift) if its residual over the frames both
+        // leave valid is no larger. The refined lag of a whole-sample delay can be a hair off on
+        // material up to Nyquist; the whole shift then gives the exact null. 0 turns this off.
+        double wholeSampleTolerance = 1e-3;
     };
 
     struct ChannelComparison
@@ -55,6 +63,9 @@ namespace spool::testaudio
         Range range;
         std::vector<ChannelComparison> channels;
         Residual overall; // the channels together (combineResiduals)
+        // compare() replaced the refined lag (alignment.refinedLag) by the whole number next to it
+        // (alignment.lag), per CompareOptions::wholeSampleTolerance.
+        bool wholeSampleShift = false;
     };
 
     // Throws std::invalid_argument when the sample rates or the channel counts differ, when either
@@ -68,6 +79,8 @@ namespace spool::testaudio
     // Writes the measurement part of the `spool_wavtool compare` report as JSON object members (the
     // caller opens and closes the object): "sample_rate", "frames", "lowpass", "alignment",
     // "compared", "residual" and "channels". dB values of an exact null are written as null, since
-    // JSON has no -inf; "exact" says so explicitly.
+    // JSON has no -inf; "exact" says so explicitly. "alignment" holds "mode", "max_lag",
+    // "expected_lag", "lag", "refined_lag", "whole_sample_shift", "integer_lag", "parabolic_lag",
+    // "correlation", "newton_steps" and "windowed".
     void writeComparisonJson(JsonWriter& json, const Comparison& comparison, const CompareOptions& options);
 }
