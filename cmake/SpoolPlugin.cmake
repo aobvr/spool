@@ -6,13 +6,14 @@
 #   release  "Spool Deck", code Sdck, "Spool Host", code Shst. Installed only by a milestone's
 #            release task. Release codes, class IDs and parameter IDs never change once released.
 #
-#   spool_add_plugin(<target> KIND <kind>)
+#   spool_add_plugin(<target> KIND <kind> [NO_CORE])
 #
 # adds a JUCE VST3 plugin target with the identity of <kind> under SPOOL_IDENTITY: names, the four-
 # letter codes, bundle ID, VST3 categories, and instrument or effect. The plugin links spool_core and
 # juce_audio_processors; the component adds its own sources and further JUCE modules with
-# target_sources() and target_link_libraries(). The bus layout is the processor's own code. The
-# bundle is built at
+# target_sources() and target_link_libraries(). NO_CORE leaves spool_core out: the probe measures
+# the host, not Spool, so it builds whatever state spool_core is in. The bus layout is the
+# processor's own code. The bundle is built at
 #   <build>/<component>/<target>_artefacts/<config>/VST3/<product name>.vst3
 # with its PDB beside it, and nothing is copied anywhere else: COPY_PLUGIN_AFTER_BUILD stays FALSE,
 # and installing is tools\install.ps1's job. VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7
@@ -71,7 +72,7 @@ set(_SPOOL_KIND_CrashSynth      "-;Scrs;Spool CrashSynth;fixture.crashsynth;inst
 set(_SPOOL_KIND_LoopSampler     "-;Slps;Spool LoopSampler;fixture.loopsampler;sampler")
 
 function(spool_add_plugin target)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "" "KIND" "")
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_CORE" "KIND" "")
   if(ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "spool_add_plugin(${target}): unexpected arguments ${ARG_UNPARSED_ARGUMENTS}")
   endif()
@@ -153,9 +154,11 @@ function(spool_add_plugin target)
     target_compile_definitions(${target} PUBLIC JUCE_PLUGINHOST_VST3=1)
   endif()
 
+  if(NOT ARG_NO_CORE)
+    target_link_libraries(${target} PRIVATE spool_core)
+  endif()
   target_link_libraries(${target}
     PRIVATE
-      spool_core
       juce::juce_audio_processors
     PUBLIC
       juce::juce_recommended_config_flags
