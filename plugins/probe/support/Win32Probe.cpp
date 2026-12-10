@@ -136,7 +136,8 @@ namespace spool::probe::win32
                 return TRUE;
 
             // InternalGetWindowText reads the stored title and sends no WM_GETTEXT, so it cannot
-            // block on a busy main thread. GetWindowText from the owning thread reads the same text.
+            // block on a busy main thread. Whether GetWindowText on the owning thread gives the
+            // same text is measured by ownTopLevelWindowTitles() (M28).
             wchar_t title[512] {};
             const auto titleLength = ::InternalGetWindowText (window, title, (int) std::size (title));
 
@@ -152,6 +153,43 @@ namespace spool::probe::win32
             info.title = toUtf8 (std::wstring (title, (std::size_t) titleLength));
             info.className = toUtf8 (std::wstring (className, (std::size_t) (classLength > 0 ? classLength : 0)));
             info.visible = true;
+            search.found.push_back (std::move (info));
+
+            return search.found.size() < search.maxCount ? TRUE : FALSE;
+        }
+
+        struct OwnWindowSearch
+        {
+            std::size_t maxCount = 0;
+            std::vector<WindowTitles> found;
+        };
+
+        BOOL CALLBACK collectOwnWindow (HWND window, LPARAM parameter)
+        {
+            auto& search = *reinterpret_cast<OwnWindowSearch*> (parameter);
+
+            if (! ::IsWindowVisible (window))
+                return TRUE;
+
+            wchar_t stored[512] {};
+            const auto storedLength = ::InternalGetWindowText (window, stored, (int) std::size (stored));
+
+            // The window belongs to this thread (EnumThreadWindows), so WM_GETTEXT goes straight to
+            // its window procedure, here: nothing waits on another thread.
+            wchar_t answered[512] {};
+            const auto answeredLength = ::GetWindowTextW (window, answered, (int) std::size (answered));
+
+            if (storedLength <= 0 && answeredLength <= 0)
+                return TRUE;
+
+            wchar_t className[256] {};
+            const auto classLength = ::GetClassNameW (window, className, (int) std::size (className));
+
+            WindowTitles info;
+            info.handle = (std::uint64_t) reinterpret_cast<std::uintptr_t> (window);
+            info.className = toUtf8 (std::wstring (className, (std::size_t) (classLength > 0 ? classLength : 0)));
+            info.stored = toUtf8 (std::wstring (stored, (std::size_t) (storedLength > 0 ? storedLength : 0)));
+            info.answered = toUtf8 (std::wstring (answered, (std::size_t) (answeredLength > 0 ? answeredLength : 0)));
             search.found.push_back (std::move (info));
 
             return search.found.size() < search.maxCount ? TRUE : FALSE;
@@ -176,6 +214,17 @@ namespace spool::probe::win32
 
         if (maxCount > 0)
             ::EnumWindows (collectWindow, reinterpret_cast<LPARAM> (&search));
+
+        return std::move (search.found);
+    }
+
+    std::vector<WindowTitles> ownTopLevelWindowTitles (std::size_t maxCount)
+    {
+        OwnWindowSearch search;
+        search.maxCount = maxCount;
+
+        if (maxCount > 0)
+            ::EnumThreadWindows (::GetCurrentThreadId(), collectOwnWindow, reinterpret_cast<LPARAM> (&search));
 
         return std::move (search.found);
     }

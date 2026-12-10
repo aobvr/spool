@@ -722,6 +722,57 @@ namespace spool::probe
     {
         if (latencyDirty.load (std::memory_order_relaxed))
             applyLatency (latencyMoved.exchange (false, std::memory_order_relaxed) ? 1 : 2);
+
+        logMessageThreadWindows();
+    }
+
+    // M28 (PLAN T1.13 step 7): can FL's main window title be read with GetWindowText? On the
+    // message thread, which owns FL's main window in FL (M1) and is where the Deck would ask, the
+    // titles of the windows this thread owns, read with GetWindowText (it sends WM_GETTEXT, which a
+    // window may answer itself) and with InternalGetWindowText (the stored text, which the
+    // writer's snapshots read). Logged from the first timer call after the log has opened (an
+    // instance a scanner only creates writes nothing, DESIGN 11.4 rule 8), then whenever the list
+    // changes, looked at every 5 s.
+    void Processor::logMessageThreadWindows()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+
+        if (windowTitlesChecked && now - lastWindowTitlesCheck < 5000)
+            return;
+
+        if (writer->linesWritten() == 0)
+            return; // the log is not open yet
+
+        windowTitlesChecked = true;
+        lastWindowTitlesCheck = now;
+
+        std::string list = "[";
+
+        for (const auto& w : win32::ownTopLevelWindowTitles (24))
+        {
+            if (list.size() > 1)
+                list += ',';
+
+            list += "{\"h\":";
+            ProbeWriter::appendInteger (list, (std::int64_t) w.handle);
+            list += ",\"cls\":";
+            ProbeWriter::appendJsonString (list, w.className);
+            list += ",\"get\":";
+            ProbeWriter::appendJsonString (list, w.answered);
+            list += ",\"internal\":";
+            ProbeWriter::appendJsonString (list, w.stored);
+            list += ",\"same\":";
+            list += w.answered == w.stored ? '1' : '0';
+            list += '}';
+        }
+
+        list += ']';
+
+        if (list == lastWindowTitles)
+            return;
+
+        lastWindowTitles = list;
+        writer->pushText ("msgWindows", "\"list\":" + list, onMessageThread());
     }
 
     void Processor::parameterValueChanged (int parameterIndex, float newValue)

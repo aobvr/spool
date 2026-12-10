@@ -64,6 +64,16 @@ namespace
         return count;
     }
 
+    // The index of the first line containing needle, or -1.
+    int firstLine (const std::vector<std::string>& lines, const std::string& needle)
+    {
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            if (lines[i].find (needle) != std::string::npos)
+                return (int) i;
+
+        return -1;
+    }
+
     ProbeIdentity testIdentity()
     {
         ProbeIdentity identity;
@@ -380,6 +390,95 @@ TEST_CASE ("writer drops JUCE's per-block setNonRealtime calls and keeps setupPr
     REQUIRE (countLines (lines, "\"seq\":3,\"pb\":1") == 1);
     REQUIRE (countLines (lines, "\"perBlockNonrt\":2") == 1);
     REQUIRE (countLines (lines, "\"e\":\"close\"") == 1);
+}
+
+TEST_CASE ("writer keeps a per-block setNonRealtime call with its block when a pass stops at its budget far behind", "[probe]")
+{
+    // A per-block call is held until its block claims it; calls no block claims (setupProcessing)
+    // are written alone once they are 200 ms old. When the writer runs more than 200 ms behind and
+    // a pass stops at its budget between a per-block call and its block, the call must stay held:
+    // written alone, it would read as a setupProcessing call (pb 0) in M1, M25 and M26.
+    const auto dir = freshDirectory ("nonrealtime-backlog");
+
+    {
+        ProbeWriter writer (testIdentity(), dir, ProbeWriter::WithoutThread {});
+        const auto behind = nowNs() - std::int64_t { 10'000'000'000 };   // records 10 s old
+
+        // drainBudget records, the last of which is a per-block call; its block waits behind it.
+        REQUIRE (writer.push (makeEvent (EventType::construct, true)));
+        int pushed = 0;
+
+        for (int i = 1; i < ProbeWriter::drainBudget - 1; ++i)
+        {
+            auto filler = makeEvent (EventType::program, true);
+            filler.u.program.index = i;
+            pushed += writer.push (filler) ? 1 : 0;
+        }
+
+        REQUIRE (pushed == ProbeWriter::drainBudget - 2);
+
+        auto call = nonRealtimeEvent (2, 1, false, false);
+        call.t = behind;
+        REQUIRE (writer.push (call));
+
+        auto block = blockEvent (2, 0, 512, 1);
+        block.t = behind;
+        REQUIRE (writer.push (block));
+
+        REQUIRE (writer.drainOnce());         // stopped at the budget: the block is still waiting
+        REQUIRE_FALSE (writer.drainOnce());   // the block claims its call, which is dropped
+
+        // A setupProcessing call that is old enough is still written once a pass empties the
+        // queue, before whatever comes after it (not only by the last drain).
+        auto setup = nonRealtimeEvent (1, 2, true, false);
+        setup.t = behind;
+        REQUIRE (writer.push (setup));
+        REQUIRE_FALSE (writer.drainOnce());
+        REQUIRE (writer.push (makeEvent (EventType::reset, true)));
+    }
+
+    const auto files = filesWithExtension (dir, ".jsonl");
+    REQUIRE (files.size() == 1);
+
+    const auto lines = readLines (files[0]);
+    REQUIRE (countLines (lines, "\"e\":\"program\"") == ProbeWriter::drainBudget - 2);
+    REQUIRE (countLines (lines, "\"e\":\"block\"") == 1);
+    REQUIRE (countLines (lines, "\"e\":\"nonrt\"") == 1);
+    REQUIRE (countLines (lines, "\"seq\":2,\"pb\":0") == 1);
+    REQUIRE (countLines (lines, "\"perBlockNonrt\":1") == 1);
+    REQUIRE (firstLine (lines, "\"seq\":2,\"pb\":0") >= 0);
+    REQUIRE (firstLine (lines, "\"seq\":2,\"pb\":0") < firstLine (lines, "\"e\":\"reset\""));
+}
+
+TEST_CASE ("writer's log can be read while the probe is still writing it", "[probe]")
+{
+    // probe-report.py summarises the logs during the FL session, while FL still has the probes
+    // loaded (runbook step 2), and the log can be opened in an editor at any time.
+    const auto dir = freshDirectory ("read-while-open");
+
+    ProbeWriter writer (testIdentity(), dir, ProbeWriter::WithoutThread {});
+    REQUIRE (writer.push (makeEvent (EventType::construct, true)));
+    int pushed = 0;
+
+    for (int b = 0; b < 1000; ++b)   // well over the 64 KB the writer buffers before writing
+        pushed += writer.push (blockEvent (2, b * 512, 512)) ? 1 : 0;
+
+    REQUIRE (pushed == 1000);
+    REQUIRE_FALSE (writer.drainOnce());
+
+    const auto files = filesWithExtension (dir, ".jsonl");
+    REQUIRE (files.size() == 1);
+
+    std::ifstream reader (files[0]);
+    REQUIRE (reader.is_open());
+
+    int blocks = 0;
+
+    for (std::string line; std::getline (reader, line);)
+        if (line.find ("\"e\":\"block\"") != std::string::npos)
+            ++blocks;
+
+    REQUIRE (blocks > 0);
 }
 
 TEST_CASE ("writer streams a capture to a stereo float WAV, frames in step with the blocks", "[probe]")

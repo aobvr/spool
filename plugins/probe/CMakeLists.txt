@@ -18,7 +18,10 @@
 #   probe.validator.<kind>       Steinberg's validator (-e) loads each probe and drives it through
 #                                every VST3 call, logging to <build>/plugins/probe/validator-logs
 #   probe.report.validator-logs  tools\probe-report.py reads those logs and checks them
-#   probe.report.selftest        tools\probe-report.py's self-test on synthetic logs
+#   probe.report.selftest        tools\probe-report.py's self-test on synthetic logs and WAVs, which it
+#                                writes to a temporary folder inside <build>/plugins/probe/report-selftest
+# Python runs with -I (isolated from the user's environment) and -B (no bytecode is written, so no
+# __pycache__ appears beside the tool; -I would ignore PYTHONDONTWRITEBYTECODE).
 #
 # The plugins log to %LOCALAPPDATA%\Spool\probe, or to %SPOOL_PROBE_DIR% when it is set.
 
@@ -108,12 +111,13 @@ if(Python3_Interpreter_FOUND)
   set(SPOOL_PROBE_REPORT "${PROJECT_SOURCE_DIR}/tools/probe-report.py")
 
   add_test(NAME probe.report.selftest
-    COMMAND "${Python3_EXECUTABLE}" -I "${SPOOL_PROBE_REPORT}" selftest)
+    COMMAND "${Python3_EXECUTABLE}" -I -B "${SPOOL_PROBE_REPORT}" selftest
+            --dir "${CMAKE_CURRENT_BINARY_DIR}/report-selftest")
   set_tests_properties(probe.report.selftest PROPERTIES LABELS probe)
 
   if(TARGET validator)
     add_test(NAME probe.report.validator-logs
-      COMMAND "${Python3_EXECUTABLE}" -I "${SPOOL_PROBE_REPORT}" check "${SPOOL_PROBE_VALIDATOR_LOGS}"
+      COMMAND "${Python3_EXECUTABLE}" -I -B "${SPOOL_PROBE_REPORT}" check "${SPOOL_PROBE_VALIDATOR_LOGS}"
               --kinds instrument,effect
               --events construct,prepare,release,reset,nonrt,block,getState,setState,param,layout,hostName,destruct)
     set_tests_properties(probe.report.validator-logs PROPERTIES

@@ -58,12 +58,26 @@ namespace spool::probe
         // 65536 records (about 8 MB): a burst of 20,000 tiny blocks from Steinberg's validator, far
         // faster than any FL render, fits even while the writer is busy.
         static constexpr std::size_t queueCapacity = std::size_t { 1 } << 16;
-        static constexpr std::size_t captureFifoFloats = std::size_t { 1 } << 21; // 10.9 s of stereo at 48 kHz
+        static constexpr std::size_t captureFifoFloats = std::size_t { 1 } << 21; // 21.8 s of stereo at 48 kHz (10.9 s at 96 kHz)
         static constexpr std::uint64_t rotateBytes = std::uint64_t { 256 } << 20;
         static constexpr int formatVersion = 1;
 
+        // The records one pass of the writer handles before it does its periodic work (flushes,
+        // header updates), so that work goes on during a flood.
+        static constexpr int drainBudget = 20000;
+
         ProbeWriter (ProbeIdentity identity, std::filesystem::path directory);
         ~ProbeWriter();
+
+        // For the tests: a writer without a thread of its own. Each drainOnce() is one pass of the
+        // writer thread's loop over the queue, so a test decides exactly which records a pass
+        // finds; the destructor finishes the log on the calling thread.
+        struct WithoutThread {};
+        ProbeWriter (ProbeIdentity identity, std::filesystem::path directory, WithoutThread);
+
+        // Without a thread only (it does nothing for a writer that has one): true if the pass
+        // stopped at drainBudget with records still waiting.
+        bool drainOnce();
 
         ProbeWriter (const ProbeWriter&) = delete;
         ProbeWriter& operator= (const ProbeWriter&) = delete;

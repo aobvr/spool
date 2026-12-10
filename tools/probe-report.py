@@ -20,8 +20,13 @@ Commands:
         the looping test clip for tests\fl\probe_master.flp
   check PATH --kinds K[,K] --events E[,E]
         assertions on a folder of logs; exit 1 on a problem (ctest: probe.report.validator-logs)
-  selftest
-        this tool's own test, on synthetic logs and WAVs (ctest: probe.report.selftest)
+  selftest [--dir D]
+        this tool's own test, on synthetic logs and WAVs written to a temporary folder inside D
+        (default: the system's temporary folder) and removed afterwards (ctest: probe.report.selftest,
+        with D in the build tree)
+
+The logs can be read while the probes still write them (during the FL session): a last line that
+is still being written is left out.
 """
 
 from __future__ import annotations
@@ -140,22 +145,40 @@ class Instance:
         return (self.threads.get(tid) or {}).get("name", "")
 
 
+def is_fl_main_window(cls: str, title: str) -> bool:
+    return "FL Studio" in title or cls.startswith("TFruityLoops")
+
+
 class Session:
-    def __init__(self, instances: list[Instance], unreadable: dict[str, int] | None = None):
+    def __init__(self, instances: list[Instance], unreadable: dict[str, int] | None = None,
+                 unopened: dict[str, str] | None = None):
         self.unreadable = unreadable or {}   # files with no readable line: stem -> malformed lines
+        self.unopened = unopened or {}       # files that could not be read: name -> why
         self.instances = sorted(instances, key=lambda i: (i.events[0]["t"] if i.events else 0, i.stem))
         starts = [i.events[0]["t"] for i in self.instances if i.events]
         self.t0 = min(starts) if starts else 0
         # FL's main window and the thread that owns it, per process (M1, M28)
         self.main_threads: dict[int, set[int]] = collections.defaultdict(set)
         self.window_titles: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
+        # M28: the titles of the windows the message thread owns, read on that thread both ways
+        # (msgWindows lines): pid -> (thread, class, GetWindowText, InternalGetWindowText) -> lines
+        self.message_titles: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
+        # ... and the threads that logged them, from every msgWindows line, an empty list included
+        # (a message thread that owns no visible titled window): pid -> threads
+        self.message_threads: dict[int, set[int]] = collections.defaultdict(set)
         for inst in self.instances:
             for e in inst.by_type.get("windows", []):
                 for w in e.get("list", []):
                     title, cls = w.get("title", ""), w.get("cls", "")
                     self.window_titles[inst.pid][(cls, title)] += 1
-                    if "FL Studio" in title or cls.startswith("TFruityLoops"):
+                    if is_fl_main_window(cls, title):
                         self.main_threads[inst.pid].add(w.get("of"))
+            for e in inst.by_type.get("msgWindows", []):
+                if isinstance(e.get("tid"), int):
+                    self.message_threads[inst.pid].add(e["tid"])
+                for w in e.get("list", []):
+                    key = (e.get("tid"), w.get("cls", ""), w.get("get", ""), w.get("internal", ""))
+                    self.message_titles[inst.pid][key] += 1
 
     def rel(self, t: int) -> str:
         return f"{(t - self.t0) / 1e9:.3f}"
@@ -202,36 +225,48 @@ def parse_when(text: str, day: dt.date) -> dt.datetime:
 
 def load(paths, since: str | None = None, until: str | None = None) -> Session:
     instances: dict[str, Instance] = {}
+    unopened: dict[str, str] = {}
     for f in find_logs(paths):
+        events, malformed = [], 0
+        try:
+            with open(f, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    # A probe that is still loaded may be writing its last line; the writer writes
+                    # whole lines, so a line without its newline is left out.
+                    if not line.endswith("\n"):
+                        continue
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except json.JSONDecodeError:
+                        malformed += 1
+                        continue
+                    if not isinstance(e, dict) or "e" not in e or not isinstance(e.get("t"), int):
+                        malformed += 1
+                        continue
+                    events.append(e)
+        except OSError as error:
+            unopened[f.name] = error.strerror or str(error)
+            continue
         m = STEM_RE.match(f.name)
         stem = m.group("stem") if m else f.stem
         inst = instances.setdefault(stem, Instance(stem))
         inst.files.append(f)
-        with open(f, encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    inst.malformed += 1
-                    continue
-                if not isinstance(e, dict) or "e" not in e or not isinstance(e.get("t"), int):
-                    inst.malformed += 1
-                    continue
-                inst.events.append(e)
+        inst.events += events
+        inst.malformed += malformed
     for inst in instances.values():
         inst.index()
         if (since or until) and inst.anchor_local is not None:
             day = inst.anchor_local.date()
             lo = inst.t_of(parse_when(since, day)) if since else -(1 << 62)
             hi = inst.t_of(parse_when(until, day)) if until else (1 << 62)
-            keep = {"open", "ptab", "thread", "windows"}
+            keep = {"open", "ptab", "thread", "windows", "msgWindows"}
             inst.events = [e for e in inst.events if lo <= e["t"] <= hi or e["e"] in keep]
             inst.index()
     return Session([i for i in instances.values() if i.events],
-                   {i.stem: i.malformed for i in instances.values() if not i.events})
+                   {i.stem: i.malformed for i in instances.values() if not i.events}, unopened)
 
 
 # =================================================================================================
@@ -536,7 +571,9 @@ def section_files(session: Session) -> list[str]:
          "blocks before any prepare"], rows) + [""]
     for stem, malformed in session.unreadable.items():
         out.append(f"- {stem}: no readable line ({malformed} malformed)")
-    return out + ([""] if session.unreadable else [])
+    for name, why in session.unopened.items():
+        out.append(f"- {name}: could not be read ({why})")
+    return out + ([""] if session.unreadable or session.unopened else [])
 
 
 def section_m1(session: Session) -> list[str]:
@@ -833,7 +870,56 @@ def section_m28(session: Session) -> list[str]:
     out += table(["time", "instance", "name", "colour ARGB", "thread"], rows) + ["", "Window titles seen:", ""]
     rows = [[pid, cls, title, n] for pid, titles in session.window_titles.items()
             for (cls, title), n in titles.most_common(12)]
-    return out + table(["pid", "class", "title", "snapshots"], rows) + [""]
+    out += table(["pid", "class", "title", "snapshots"], rows)
+    out += ["", "Titles of the windows the message thread owns, read there both ways: GetWindowText sends "
+            "WM_GETTEXT to the window (what the Deck would call on that thread); InternalGetWindowText reads "
+            "the text Windows stores (the snapshots above):", ""]
+    rows = []
+    for pid, titles in session.message_titles.items():
+        for (tid, cls, get, internal), n in titles.most_common(12):
+            owner = f"{tid} [FL main window]" if tid in session.main_threads.get(pid, set()) else tid
+            rows.append([pid, owner, cls, get, internal, "yes" if get == internal else "NO", n])
+    out += table(["pid", "thread", "class", "GetWindowText", "InternalGetWindowText", "same", "snapshots"], rows)
+    return out + [""] + main_window_titles(session) + [""]
+
+
+def main_window_titles(session: Session) -> list[str]:
+    """M28's answer for each FL process: FL's main window title read with GetWindowText on the
+    message thread, against InternalGetWindowText."""
+    out = []
+    for pid in sorted(set(session.message_threads) | set(session.message_titles) | set(session.main_threads)):
+        titles = session.message_titles.get(pid) or collections.Counter()
+        message = sorted(t for t in session.message_threads.get(pid, set()) | {tid for (tid, *_rest) in titles}
+                         if isinstance(t, int))
+        if not message:
+            out.append(f"- pid {pid}: no window titles from the message thread in these logs (they are logged "
+                       f"once a probe's log is open, then when they change).")
+            continue
+        main = sorted({(get, internal) for (tid, cls, get, internal) in titles
+                       if is_fl_main_window(cls, internal or get)})
+        if not main:
+            # Not in the message thread's lists, which may be empty: the window snapshots say whose it is.
+            owners = sorted(t for t in session.main_threads.get(pid, set()) if isinstance(t, int))
+            elsewhere = [tid for tid in owners if tid not in message]
+            unlisted = [tid for tid in owners if tid in message]
+            if elsewhere:
+                out.append(f"- pid {pid}: FL's main window belongs to thread {elsewhere}, not to the message thread "
+                           f"{message}: GetWindowText there would have to wait for that thread.")
+            if unlisted:
+                out.append(f"- pid {pid}: FL's main window belongs to the message thread {unlisted}, but it is not in "
+                           f"that thread's logged window lists (more than 24 windows, or not visible then).")
+            if not owners:
+                out.append(f"- pid {pid}: no FL main window in this process's window lists (message thread "
+                           f"{message}).")
+            continue
+        for get, internal in main:
+            if get == internal:
+                out.append(f"- pid {pid}: FL's main window, read on the message thread: GetWindowText and "
+                           f"InternalGetWindowText both give '{get}'.")
+            else:
+                out.append(f"- pid {pid}: FL's main window, read on the message thread: GetWindowText gives "
+                           f"'{get}', InternalGetWindowText '{internal}'.")
+    return out
 
 
 def section_m16(session: Session) -> list[str]:
@@ -1111,6 +1197,8 @@ def check(paths, kinds: list[str], events: list[str]) -> list[str]:
     session = load(paths)
     for stem, malformed in session.unreadable.items():
         problems.append(f"{stem}: no readable line ({malformed} malformed)")
+    for name, why in session.unopened.items():
+        problems.append(f"{name}: could not be read ({why})")
     if not session.instances:
         return problems + [f"no probe logs in {[str(p) for p in paths]}"]
     for kind in kinds:
@@ -1171,7 +1259,9 @@ class FakeProbe:
         self.handle.close()
 
 
-def selftest() -> int:
+def selftest(directory: str | None = None) -> int:
+    """Runs on synthetic logs and WAVs in a temporary folder made inside `directory` (ctest gives
+    one in the build tree) or, without it, in the system's temporary folder; removed afterwards."""
     failures = []
 
     def expect(condition: bool, what: str):
@@ -1184,8 +1274,15 @@ def selftest() -> int:
     sec = 1_000_000_000
     main, audio_a, audio_b, saver = 1000, 2000, 2004, 3000
 
-    with tempfile.TemporaryDirectory() as tmp:
+    work = None
+    if directory:
+        work = Path(directory)
+        work.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="selftest-", dir=work) as tmp:
         folder = Path(tmp)
+        if work is not None:
+            expect(folder.resolve().parent == work.resolve(), f"the work folder {folder} is inside {work}")
         t0 = 10 * sec
         fx = FakeProbe(folder, 100, "effect", 1, t0, "2026-12-10T14:00:00.000")
         ins = FakeProbe(folder, 100, "instrument", 1, t0, "2026-12-10T14:00:00.000")
@@ -1202,6 +1299,11 @@ def selftest() -> int:
             p.emit("prepare", t0 + 5000, main, 1, sr=rate, max=1024, lat=0, tail=0, off=0, **{"in": 2, "out": 2})
             p.emit("getTail", t0 + 6000, main, 1, sec="inf")
         fx.emit("track", t0 + 7000, main, 1, name="Master", argb=4278190080)
+        # M28: the message thread's own windows, titles read with GetWindowText and InternalGetWindowText
+        fx.emit("msgWindows", t0 + 7500, main, 1, list=[
+            {"h": 1, "cls": "TFruityLoopsMainForm", "get": "probe_master.flp - FL Studio 2026",
+             "internal": "probe_master.flp - FL Studio 2026", "same": 1},
+            {"h": 7, "cls": "TPluginForm", "get": "Answered", "internal": "Stored", "same": 0}])
         fx.emit("presLatency", t0 + 8000, main, 1, dir=1, bus=0, smp=512)
         ins.emit("latency", t0 + 9000, main, 1, smp=1024, choice=2, sr=rate, why="param")
         ins.emit("release", t0 + 9000 + 50_000_000, main, 1)
@@ -1381,10 +1483,83 @@ def selftest() -> int:
             expect(heading in text, f"the summary has a section {heading.strip()}")
         expect("[FL main window]" in text, "the summary names FL's main thread")
         expect("Master" in text, "the summary shows the track name")
+        expect("| 100 | 1000 [FL main window] | TPluginForm | Answered | Stored | NO | 1 |" in text,
+               "M28 shows a window whose two titles differ")
+        expect("- pid 100: FL's main window, read on the message thread: GetWindowText and InternalGetWindowText "
+               "both give 'probe_master.flp - FL Studio 2026'." in text, "M28 answers for FL's main window")
 
         problems = check([folder], ["effect", "instrument"], ["prepare", "block"])
         expect(any("lost" in p for p in problems), "check reports lost events")
         expect(any("malformed" in p for p in problems), "check reports the malformed file")
+
+        # --since and --until keep the lines logged once or on change (msgWindows among them), so M28
+        # still answers for a log opened before the --since time; this one opened at 14:00:00.
+        trimmed = summary(load([folder], since="14:00:01"))
+        expect("| 100 | 1000 [FL main window] | TPluginForm | Answered | Stored | NO | 1 |" in trimmed,
+               "M28's table keeps a msgWindows line logged before --since")
+        expect("- pid 100: FL's main window, read on the message thread: GetWindowText and InternalGetWindowText "
+               "both give 'probe_master.flp - FL Studio 2026'." in trimmed,
+               "M28 answers from a msgWindows line logged before --since")
+
+        # M28's answer in six other processes: the titles agree, they differ, FL's main window
+        # belongs to another thread than the message thread (whose list holds other windows, or none
+        # at all), there is no FL main window at all, or the snapshots put FL's main window on the
+        # message thread but its logged list lacks it (more than 24 windows, or not visible then).
+        m28 = folder / "m28"
+        m28.mkdir()
+        plugin_window = [{"cls": "TPluginForm", "get": "Spool Probe Effect (dev)",
+                          "internal": "Spool Probe Effect (dev)", "same": 1}]
+        for pid, owner, listed in (
+                (300, 1, [{"cls": "TFruityLoopsMainForm", "get": "a.flp - FL Studio 2026",
+                           "internal": "a.flp - FL Studio 2026", "same": 1}]),
+                (301, 1, [{"cls": "TFruityLoopsMainForm", "get": "b.flp - FL Studio 2026",
+                           "internal": "FL Studio 2026", "same": 0}]),
+                (302, 5, plugin_window),
+                (303, None, plugin_window),
+                (304, 5, []),
+                (305, 1, plugin_window)):
+            probe = FakeProbe(m28, pid, "effect", 1, t0, "2026-12-10T14:00:00.000")
+            if owner is not None:
+                probe.emit("windows", t0, 999, 0, list=[{"h": 1, "of": owner, "cls": "TFruityLoopsMainForm",
+                                                          "title": "x.flp - FL Studio 2026"}])
+            probe.emit("msgWindows", t0 + 1, 1, 1, list=listed)
+            probe.close(t0 + 2)
+        answers = main_window_titles(load([m28]))
+        expect(any(a.startswith("- pid 300:") and "both give 'a.flp - FL Studio 2026'" in a for a in answers),
+               f"M28: the titles agree in pid 300: {answers}")
+        expect(any(a.startswith("- pid 301:") and "GetWindowText gives 'b.flp - FL Studio 2026', "
+                   "InternalGetWindowText 'FL Studio 2026'" in a for a in answers),
+               f"M28: the titles differ in pid 301: {answers}")
+        expect(any(a.startswith("- pid 302:") and "belongs to thread [5], not to the message thread [1]" in a
+                   for a in answers), f"M28: FL's main window is on another thread in pid 302: {answers}")
+        expect(any(a.startswith("- pid 303:") and "no FL main window" in a for a in answers),
+               f"M28: no FL main window in pid 303: {answers}")
+        expect(any(a.startswith("- pid 304:") and "belongs to thread [5], not to the message thread [1]" in a
+                   for a in answers), f"M28: FL's main window is on another thread in pid 304, whose message "
+                                      f"thread lists no window: {answers}")
+        expect([a for a in answers if a.startswith("- pid 305:")] == [
+                   "- pid 305: FL's main window belongs to the message thread [1], but it is not in that thread's "
+                   "logged window lists (more than 24 windows, or not visible then)."],
+               f"M28: FL's main window is on the message thread but not in its list in pid 305: {answers}")
+
+        # Logs read while the probes still write them: a last line still being written is left
+        # out, not counted as malformed; a file that cannot be read is reported, not a crash.
+        live = folder / "live"
+        live.mkdir()
+        probe = FakeProbe(live, 400, "effect", 1, t0, "2026-12-10T14:00:00.000")
+        probe.emit("prepare", t0 + 1, main, 1, sr=rate, max=512, lat=0, tail=0, off=0, **{"in": 2, "out": 2})
+        probe.handle.write('{"t": 10000000002, "e": "blo')
+        probe.handle.close()
+        (live / "20261210-140000-p401-effect-1.jsonl").mkdir()   # opening a folder fails like a locked file
+        session = load([live])
+        written = next((i for i in session.instances if i.pid == 400), None)
+        expect(written is not None and written.malformed == 0 and len(written.events) == 2,
+               "a log still being written is read up to its last whole line")
+        expect(list(session.unopened) == ["20261210-140000-p401-effect-1.jsonl"],
+               f"a log that cannot be opened is reported: {session.unopened}")
+        expect("could not be read" in summary(session), "the summary names the log it could not read")
+        expect(any("could not be read" in problem for problem in check([live], ["effect"], ["prepare"])),
+               "check reports the log it could not read")
 
         # WAV: clicks on a 140 BPM grid after 0.5 s of silence, read back in every format
         clip = make_clicks(140.0, 2, 48000)
@@ -1489,7 +1664,8 @@ def main(argv=None) -> int:
     p.add_argument("--kinds", default="instrument,effect")
     p.add_argument("--events", default="construct,prepare,block")
 
-    sub.add_parser("selftest", help="this tool's own test")
+    p = sub.add_parser("selftest", help="this tool's own test")
+    p.add_argument("--dir", help="where its temporary folder goes (default: the system's temporary folder)")
 
     args = parser.parse_args(argv)
     command = args.command or "summary"
@@ -1547,7 +1723,7 @@ def main(argv=None) -> int:
         return 0
 
     if command == "selftest":
-        return selftest()
+        return selftest(args.dir)
 
     parser.print_help()
     return 2

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <share.h>
 #include <system_error>
 
 namespace spool::probe
@@ -17,12 +18,11 @@ namespace spool::probe
         constexpr std::int64_t msNs = 1'000'000;
         constexpr std::size_t outFlushBytes = 1 << 16;
 
+        // Others may read the log while the probe writes it (probe-report.py during the FL session,
+        // an editor); only writing is denied to them. _wfopen_s would deny reading too.
         std::FILE* openNewFile (const std::filesystem::path& path) noexcept
         {
-            std::FILE* f = nullptr;
-            if (_wfopen_s (&f, path.c_str(), L"wb") != 0)
-                return nullptr;
-            return f;
+            return _wfsopen (path.c_str(), L"wb", _SH_DENYWR);
         }
 
         // "20261210-140305" from "2026-12-10T14:03:05.123"
@@ -402,23 +402,52 @@ namespace spool::probe
     // Producers
 
     ProbeWriter::ProbeWriter (ProbeIdentity id, std::filesystem::path directory)
+        : ProbeWriter (std::move (id), std::move (directory), WithoutThread {})
+    {
+        thread = std::thread ([this] { run(); });
+    }
+
+    ProbeWriter::ProbeWriter (ProbeIdentity id, std::filesystem::path directory, WithoutThread)
         : identity (std::move (id)), dir (std::move (directory))
     {
         heldNonRealtime.reserve (16);
-        thread = std::thread ([this] { run(); });
     }
 
     ProbeWriter::~ProbeWriter()
     {
+        if (thread.joinable())
         {
-            const std::lock_guard<std::mutex> lock (wakeMutex);
-            stopRequested = true;
+            {
+                const std::lock_guard<std::mutex> lock (wakeMutex);
+                stopRequested = true;
+            }
+
+            wake.notify_one();
+            thread.join();
+            return;
         }
 
-        wake.notify_one();
+        // Without a thread (the tests): the thread's last steps, on this thread.
+        try
+        {
+            while (drain())
+            {
+            }
 
+            finish();
+        }
+        catch (...)
+        {
+        }
+    }
+
+    bool ProbeWriter::drainOnce()
+    {
+        // The writer's own thread is the queue's only consumer; a second one would break it.
         if (thread.joinable())
-            thread.join();
+            return false;
+
+        return drain();
     }
 
     bool ProbeWriter::push (const Event& event) noexcept
@@ -518,7 +547,7 @@ namespace spool::probe
         bool backlog = false;
 
         // A budget keeps the periodic work (flushes, header updates) going during a flood.
-        for (int budget = 20000; queue.pop (e);)
+        for (int budget = drainBudget; queue.pop (e);)
         {
             handle (e);
 
@@ -558,7 +587,13 @@ namespace spool::probe
             reportedLost = lostNow;
         }
 
-        releaseHeldNonRealtime (nowNs() - 200 * msNs);
+        // Held setNonRealtime calls that no block has claimed after 200 ms are setupProcessing
+        // calls, written alone. Not after a pass that stopped at its budget: then the writer is
+        // behind, and a held per-block call's block may still be waiting in the queue; written
+        // now, the call would read as a setupProcessing call (pb 0) in M1, M25 and M26.
+        if (! backlog)
+            releaseHeldNonRealtime (nowNs() - 200 * msNs);
+
         return backlog;
     }
 

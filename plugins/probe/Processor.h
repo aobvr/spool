@@ -23,7 +23,9 @@ namespace spool::probe
     // It logs, from its writer thread, everything the host does to it: every block's size, flags,
     // PPQ, tempo, process mode and wall-clock time; the thread of every lifecycle and state call;
     // every getTailSamples and setProcessing(false) call; the track name; parameter changes; MIDI;
-    // and the presentation latency. The audio thread only writes records to a lock-free queue.
+    // and the presentation latency. The audio thread only writes records to a lock-free queue. Its
+    // message thread also logs the titles of the windows it owns, read with GetWindowText and with
+    // InternalGetWindowText (M28).
     //
     // Its test controls (ProbeParams.h): a reported latency that the probe also applies as a real
     // delay, a reported tail, clicks on bars or beats of its own PPQ or a tone, a capture of its
@@ -108,6 +110,7 @@ namespace spool::probe
         void timerCallback() override;
 
         void applyLatency (std::uint8_t reason); // 0 prepare, 1 parameter moved, 2 state restored
+        void logMessageThreadWindows();          // the timer, every 5 s (M28)
         void push (const Event& e) noexcept
         {
             if (writer != nullptr)
@@ -160,6 +163,11 @@ namespace spool::probe
         std::uint32_t captureId = 0;
         std::int64_t captureRetryAt = 0;
         std::int64_t captureFramesPushed = 0;
+
+        // The message thread's window titles (logMessageThreadWindows; the timer only).
+        juce::uint32 lastWindowTitlesCheck = 0;
+        bool windowTitlesChecked = false;
+        std::string lastWindowTitles;
 
         static constexpr int maxMidiRecordsPerBlock = 256;
 
