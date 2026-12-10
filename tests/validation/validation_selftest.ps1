@@ -8,20 +8,26 @@
   By hand, start it the way ctest does (Windows PowerShell's execution policy on this PC is the
   default Restricted):
     powershell -NoProfile -ExecutionPolicy Bypass -File tests\validation\validation_selftest.ps1
-               -WorkDir <folder> [-Validator <build>\bin\validator.exe] [-Only <regex>]
+               -WorkDir <folder> [-Validator <build>\bin\validator.exe]
+               [-FakePluginval <build>\tests\validation\spool_fake_pluginval.exe] [-Only <regex>]
 
-  -WorkDir    a folder for the synthetic build trees and files. It is deleted at the start (only if
-              an earlier run of this script made it) and after a run in which every case passed
-  -Validator  Steinberg's validator.exe; without it the validator end-to-end case is skipped
-  -Only       runs only the cases whose names match
+  -WorkDir        a folder for the synthetic build trees and files. It is deleted at the start (only
+                  if an earlier run of this script made it) and after a run in which every case passed
+  -Validator      Steinberg's validator.exe; without it the validator end-to-end case is skipped
+  -FakePluginval  the stand-in for pluginval.exe (the target spool_fake_pluginval, fake_pluginval.cpp);
+                  without it the cases that run tools\pluginval.ps1 end to end on it are skipped
+  -Only           runs only the cases whose names match
 
   The pluginval end-to-end case runs the pinned pluginval in .tools\pluginval; it is skipped if
-  that has not been fetched. Nothing here writes outside -WorkDir, and nothing loads a real plugin.
+  that has not been fetched. The stand-in runs inside a copy of the scripts whose tools.lock pins
+  it, never in place of the real pluginval. Nothing here writes outside -WorkDir, and nothing loads
+  a real plugin.
   Exit code: 0 every case passed (skipped cases are listed), 1 a case failed.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$WorkDir,
   [string]$Validator,
+  [string]$FakePluginval,
   [string]$Only
 )
 $ErrorActionPreference = 'Stop'
@@ -190,6 +196,65 @@ function New-NotAPluginTree {
   return $dir
 }
 
+# A copy of tools\pluginval.ps1 and the files it uses, beside a .tools\pluginval of its own that
+# holds $Exe as pluginval.exe, with the copied tools.lock pinning that file's SHA-256. The scripts
+# are copied byte for byte when the case runs, so the copy is the script under test, and the real
+# .tools\pluginval is never touched. Returns the copied pluginval.ps1.
+function New-PluginvalKit {
+  param([string]$Name, [string]$Exe)
+  $kit = Join-Path $script:Work $Name
+  foreach ($f in @('common.ps1', 'validation-common.ps1', 'pluginval.ps1', 'tools.lock')) {
+    [void][System.IO.Directory]::CreateDirectory((Join-Path $kit 'tools'))
+    [System.IO.File]::Copy((Join-Path $script:Repo "tools\$f"), (Join-Path $kit "tools\$f"), $true)
+  }
+  $pinned = Join-Path $kit '.tools\pluginval\pluginval.exe'
+  [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $pinned))
+  [System.IO.File]::Copy($Exe, $pinned, $true)
+  $sha = (Get-FileHash -LiteralPath $pinned -Algorithm SHA256).Hash.ToLowerInvariant()
+  $lockPath = Join-Path $kit 'tools\tools.lock'
+  $text = [System.IO.File]::ReadAllText($lockPath)
+  $pinnedText = [regex]::Replace($text, '(?m)^exe_sha256 *=[^\r\n]*', "exe_sha256 = $sha")
+  Assert-That ($pinnedText -ne $text) "the copied tools.lock has no exe_sha256 line to pin $Exe with"
+  [System.IO.File]::WriteAllText($lockPath, $pinnedText)
+  return (Join-Path $kit 'tools\pluginval.ps1')
+}
+
+# The option variables pluginval 2.0 would read that the cases below set in this process, with the
+# values the T1.12 review used: each would change what a run tests if it reached pluginval.
+$script:PluginvalStrayVariables = [ordered]@{ SKIP_GUI_TESTS = '1'; DISABLED_TESTS = 'Fuzz parameters'; STRICTNESS_LEVEL = '3' }
+
+# Sets the stray option variables in this process (children inherit them), runs $Body, and puts
+# back whatever the variables were before, even if $Body throws.
+function Invoke-WithStrayPluginvalVariables {
+  param([scriptblock]$Body)
+  $saved = @{}
+  foreach ($name in @($script:PluginvalStrayVariables.Keys)) {
+    $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+  }
+  try {
+    foreach ($name in @($script:PluginvalStrayVariables.Keys)) {
+      [Environment]::SetEnvironmentVariable($name, $script:PluginvalStrayVariables[$name], 'Process')
+    }
+    & $Body
+  } finally {
+    foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+  }
+}
+
+# A pluginval JSON report at strictness 10 whose tests all passed, except those named in $Failed.
+function New-PluginvalReport {
+  param([string[]]$Tests, [string[]]$Failed = @())
+  $entries = foreach ($t in $Tests) {
+    [pscustomobject]@{ name = $t; status = $(if ($Failed -contains $t) { 'failed' } else { 'passed' }); messages = @() }
+  }
+  $failedCount = @($Tests | Where-Object { $Failed -contains $_ }).Count
+  return [pscustomobject]@{
+    properties = [pscustomobject]@{ strictness_level = '10' }
+    summary    = [pscustomobject]@{ tests = $Tests.Count; passed = $Tests.Count - $failedCount; failed = $failedCount; errors = 0 }
+    tests      = @($entries)
+  }
+}
+
 # ------------------------------------------------------------------------------------------------
 # Command lines: CommandLineToArgvW, to read a command line back as Windows programs do
 
@@ -316,17 +381,22 @@ Invoke-Case 'runner: exit code, output, standard error and environment' {
 }
 
 Invoke-Case 'runner: a time-out ends the program and what it started' {
-  # cmd starts ping, which would run for a minute; the marker in cmd's command line finds it again.
+  # cmd starts ping, which would run for a minute. Both are found again by what is unique to this
+  # run: the marker in cmd's command line, and the loopback address ping is given (any 127.x.y.z
+  # answers). Another run of this self-test at the same moment (another build tree)
+  # pings another address, so its ping is never taken for one this run left behind.
   $tag = 'spool-selftest-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $address = '127.{0}.{1}.{2}' -f (Get-Random -Minimum 1 -Maximum 255), (Get-Random -Minimum 0 -Maximum 256), (Get-Random -Minimum 1 -Maximum 255)
+  $ours = '(^|[\s"])' + [regex]::Escape($address) + '($|[\s"&])'
   $log = Join-Path $script:Work 'timeout.log'
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  $run = Invoke-SpoolTool -FilePath $script:Cmd -Arguments @('/d', '/c', "ping -n 61 127.0.0.61 & rem $tag") -LogPath $log `
+  $run = Invoke-SpoolTool -FilePath $script:Cmd -Arguments @('/d', '/c', "ping -n 61 $address & rem $tag") -LogPath $log `
                           -WorkingDirectory $script:Work -TimeoutSeconds 2 -Quiet
   Assert-That $run.TimedOut 'the run did not time out'
   Assert-That ($null -eq $run.ExitCode) "a timed-out run reports exit code $($run.ExitCode)"
   Assert-That ($clock.Elapsed.TotalSeconds -lt 30) "the time-out took $([int]$clock.Elapsed.TotalSeconds) s"
   Start-Sleep -Milliseconds 500
-  $left = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine -like "*$tag*" -or $_.CommandLine -like '*-n 61 127.0.0.61*') })
+  $left = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine -like "*$tag*" -or $_.CommandLine -match $ours) })
   Assert-That ($left.Count -eq 0) ("still running after the time-out: " + (($left | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }) -join '; '))
   $verdict = Get-SpoolValidatorVerdict -Run $run -TimeoutMinutes 1
   Assert-Match $verdict.Problems 'did not finish within 1 min' 'the verdict on a timed-out run'
@@ -401,6 +471,42 @@ Invoke-Case 'pluginval verdict: failures in the report or the exit code fail' {
   Assert-Match $v.Problems 'lists no test' 'a report without tests'
   $v = Get-SpoolPluginvalVerdict -Run (New-Run -TimedOut) -Json $clean -Strictness 10 -TimeoutMinutes 30
   Assert-Match $v.Problems 'did not finish within 30 min' 'a timed-out run'
+}
+
+Invoke-Case 'pluginval verdict: a GUI run must list the editor tests, each passed' {
+  # The names are spelt out here, as pluginval 2.0.0-beta3's JSON report gives them, rather than
+  # taken from tools\validation-common.ps1, so dropping one there fails this case.
+  $editorTests = @('Editor', 'Open editor whilst processing', 'Background thread state')
+  $headlessTests = @('Plugin info', 'Plugin state', 'Fuzz parameters')
+  $headless = New-PluginvalReport -Tests $headlessTests
+  $v = Get-SpoolPluginvalVerdict -Run (New-Run) -Json $headless -Strictness 10 -TimeoutMinutes 30
+  Assert-That ($v.Problems.Count -eq 0) ("a headless run asks for the editor tests: " + ($v.Problems -join '; '))
+
+  # A run with -WithGui whose report has only the headless tests: the GUI tests did not run.
+  $v = Get-SpoolPluginvalVerdict -Run (New-Run) -Json $headless -Strictness 10 -TimeoutMinutes 30 -WithGui
+  foreach ($t in $editorTests) { Assert-Match $v.Problems ("does not list the GUI test '" + [regex]::Escape($t) + "'") "the GUI verdict on a report without $t" }
+
+  $gui = New-PluginvalReport -Tests ($headlessTests + $editorTests)
+  $v = Get-SpoolPluginvalVerdict -Run (New-Run) -Json $gui -Strictness 10 -TimeoutMinutes 30 -WithGui
+  Assert-That ($v.Problems.Count -eq 0) ("problems on a clean GUI report: " + ($v.Problems -join '; '))
+
+  # Each one is needed: a report that lacks only one of them fails, naming that one.
+  foreach ($missing in $editorTests) {
+    $v = Get-SpoolPluginvalVerdict -Run (New-Run) -Json (New-PluginvalReport -Tests ($headlessTests + @($editorTests | Where-Object { $_ -ne $missing }))) `
+                                   -Strictness 10 -TimeoutMinutes 30 -WithGui
+    Assert-That ($v.Problems.Count -eq 1) ("a GUI report without '$missing' gives: " + ($v.Problems -join '; '))
+    Assert-Match $v.Problems ("does not list the GUI test '" + [regex]::Escape($missing) + "'") "the GUI verdict on a report without $missing"
+  }
+
+  # Listed is not enough: one that failed fails the run, and so does one that skipped itself.
+  $failed = New-PluginvalReport -Tests ($headlessTests + $editorTests) -Failed @('Background thread state')
+  $v = Get-SpoolPluginvalVerdict -Run (New-Run) -Json $failed -Strictness 10 -TimeoutMinutes 30 -WithGui
+  Assert-Match $v.Problems 'failed: Background thread state' 'a GUI report whose background-thread test failed'
+  $lines = @('Random seed: 0x1', 'Starting tests in: pluginval / Editor...', 'INFO: Skipping editor test.', 'Completed tests in pluginval / Editor',
+             'Starting tests in: pluginval / Open editor whilst processing...', 'Completed tests in pluginval / Open editor whilst processing')
+  $v = Get-SpoolPluginvalVerdict -Run (New-Run -Lines $lines) -Json $gui -Strictness 10 -TimeoutMinutes 30 -WithGui
+  Assert-That ($v.Problems.Count -eq 1) ("a GUI run whose Editor test skipped itself gives: " + ($v.Problems -join '; '))
+  Assert-Match $v.Problems "the GUI test 'Editor' skipped itself" 'a GUI run whose Editor test skipped itself'
 }
 
 # ------------------------------------------------------------------------------------------------
@@ -487,6 +593,72 @@ Invoke-Case 'scripts: pluginval.ps1 refuses a pluginval that is missing or not t
   $r = Invoke-Script $copyScript @('-BuildDir', $tree, '-DryRun')
   Assert-Exit $r 3 'a lock without the exe hash'
   Assert-Match $r.Lines 'no exe_sha256' 'the refusal while the exe hash is pending'
+}
+
+Invoke-Case 'scripts: pluginval.ps1 clears the option variables pluginval would read' {
+  # pluginval 2.0 reads each option from an environment variable too: a stray SKIP_GUI_TESTS would
+  # make the desktop run headless, DISABLED_TESTS would drop tests. A dry run never starts
+  # pluginval, so any file will do as the pinned one here.
+  $kit = New-PluginvalKit -Name 'kit-env' -Exe $script:SystemDll
+  $tree = New-NotAPluginTree -Name 'tree-env'
+  $before = @{}
+  foreach ($name in @($script:PluginvalStrayVariables.Keys)) { $before[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+  Invoke-WithStrayPluginvalVariables {
+    foreach ($gui in @($false, $true)) {
+      $callArgs = @('-BuildDir', $tree, '-DryRun')
+      if ($gui) { $callArgs += '-WithGui' }
+      $what = 'a dry run' + $(if ($gui) { ' with -WithGui' } else { '' }) + ' with the stray variables set'
+      $r = Invoke-Script $kit $callArgs
+      Assert-Exit $r 0 $what
+      $line = @($r.Lines | Where-Object { $_ -match '^\s*env\s+cleared for the run: ' })
+      Assert-That ($line.Count -eq 1) "${what}: no 'env cleared for the run:' line. Output:`n$($r.Lines -join "`n")"
+      $cleared = @(($line[0] -replace '^\s*env\s+cleared for the run: ', '').Split(',') | ForEach-Object { $_.Trim() })
+      foreach ($name in @($script:PluginvalStrayVariables.Keys)) {
+        Assert-That ($cleared -ccontains $name) "${what}: '$($line[0].Trim())' does not name $name"
+      }
+    }
+  }
+  foreach ($name in @($script:PluginvalStrayVariables.Keys)) {
+    Assert-That ([Environment]::GetEnvironmentVariable($name, 'Process') -ceq $before[$name]) "$name was not put back after the case"
+  }
+}
+
+Invoke-Case 'scripts: pluginval.ps1 end to end on a stand-in pluginval: its environment, and the GUI verdict' {
+  if (-not $FakePluginval) { return 'SKIP: no -FakePluginval given' }
+  if (-not (Test-Path -LiteralPath $FakePluginval -PathType Leaf)) { throw "the stand-in $FakePluginval does not exist" }
+  $kit = New-PluginvalKit -Name 'kit-fake' -Exe $FakePluginval
+  $tree = New-NotAPluginTree -Name 'tree-fake'
+  $noGui = 'SPOOL_FAKE_PLUGINVAL_NO_GUI_TESTS'
+  Invoke-WithStrayPluginvalVariables {
+    try {
+      # What the program pluginval.ps1 starts sees: none of the stray variables.
+      foreach ($gui in @($false, $true)) {
+        $callArgs = @('-BuildDir', $tree, '-Quiet')
+        if ($gui) { $callArgs += '-WithGui' }
+        $what = 'a run on the stand-in' + $(if ($gui) { ' with -WithGui' } else { ' (headless)' })
+        $r = Invoke-Script $kit $callArgs
+        Assert-Exit $r 0 $what
+        $log = [System.IO.File]::ReadAllLines((Join-Path $tree ('validation\pluginval-Deck' + $(if ($gui) { '-gui' } else { '' }) + '\pluginval.log')))
+        foreach ($name in @($script:PluginvalStrayVariables.Keys)) {
+          Assert-Match $log ("(?m)^fake pluginval: env $name=<unset>\r?$") "what the stand-in saw of $name in $what"
+        }
+        Assert-Match $r.Lines ('(?m)^PASSED: pluginval .* ' + $(if ($gui) { 'with GUI tests' } else { 'headless' })) "the summary of $what"
+      }
+      # A -WithGui run whose report lacks the editor tests fails and says which; a headless run with
+      # the same report passes.
+      [Environment]::SetEnvironmentVariable($noGui, '1', 'Process')
+      $r = Invoke-Script $kit @('-BuildDir', $tree, '-WithGui', '-Quiet')
+      Assert-Exit $r 4 'a run with -WithGui whose report lacks the editor tests'
+      Assert-Match $r.Lines '(?m)^FAILED: pluginval .* with GUI tests' 'the summary of a GUI run without the editor tests'
+      foreach ($t in @('Editor', 'Open editor whilst processing', 'Background thread state')) {
+        Assert-Match $r.Lines ("does not list the GUI test '" + [regex]::Escape($t) + "'") "the summary of a GUI run without $t"
+      }
+      $r = Invoke-Script $kit @('-BuildDir', $tree, '-Quiet')
+      Assert-Exit $r 0 'a headless run whose report has no editor tests'
+    } finally {
+      [Environment]::SetEnvironmentVariable($noGui, $null, 'Process')
+    }
+  }
 }
 
 Invoke-Case 'scripts: validator.ps1 fails on a module that is not a VST3' {

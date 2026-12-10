@@ -4,18 +4,22 @@
   does: powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\install_tests.ps1 ...
   (Windows PowerShell's execution policy on this PC is the default Restricted).
 
-  powershell -File install_tests.ps1 -WorkDir <folder>
+  powershell -NoProfile -ExecutionPolicy Bypass -File install_tests.ps1 -WorkDir <folder>
       The self-test. Builds small synthetic build trees in <folder> (each with its own
       CMakeCache.txt, so a real install never finds their bundles; the modules are copies of a
       system DLL) and checks, through install.ps1's command line: the usage errors, the dry run,
       dev installs and reinstalls, the probe, removal, leftovers of an interrupted run, the build
       tree refusals, release archives and installs, rollbacks, and the refusal while a dummy
       process holds a copy of the installed module loaded, directly and through a junction (the
-      way FL loads through C:\Program Files\Common Files\VST3).
+      way FL loads through C:\Program Files\Common Files\VST3), or maps it where the module scan
+      cannot see it (as an elevated FL would). No build-only file (PDB, .ilk, .exp, .lib) ever
+      reaches an install or an archive's bundles, checked against this file's own list.
 
-  powershell -File install_tests.ps1 -WorkDir <folder> -BuildDir <build tree> [-Identity <id>] [-Version <x.y.z>]
+  powershell -NoProfile -ExecutionPolicy Bypass -File install_tests.ps1 -WorkDir <folder>
+             -BuildDir <build tree> [-Identity <id>] [-Version <x.y.z>]
       Installs that build tree's own bundles into <folder> (a release tree is also archived
-      there), checks every byte and that the PDB stayed beside the build, reinstalls over it, and
+      there), checks every byte, that each bundle has the PDB of its module beside it and that the
+      PDB stayed there (a release archive keeps a copy in symbols\), reinstalls over it, and
       refuses while a dummy process holds the installed module (mapped without running any of its
       code).
 
@@ -59,6 +63,11 @@ $script:Passed = 0
 $script:Failed = New-Object System.Collections.Generic.List[string]
 $script:Holders = New-Object System.Collections.Generic.List[psobject]
 $script:Links = New-Object System.Collections.Generic.List[string]
+
+# The files that stay beside the build and must never reach the VST3 folder or an archive's bundles
+# (DESIGN 12.3, H10), spelt out here rather than taken from tools\common.ps1's
+# $SpoolBuildOnlyExtensions: dropping one there makes these tests fail.
+$script:BuildOnlyExtensions = @('.pdb', '.ilk', '.exp', '.lib')
 
 # ------------------------------------------------------------------------------------------------
 # Running cases
@@ -118,14 +127,17 @@ function Invoke-Installer {
 # ------------------------------------------------------------------------------------------------
 # Dummy processes holding a module
 
+# Starts a dummy that holds $Module (hold_module.ps1) and waits until it does. -ImageResource maps
+# the module where no module list shows it; otherwise the dummy must list it exactly once.
 function Start-Holder {
-  param([Parameter(Mandatory = $true)][string]$Module, [switch]$NoCode)
+  param([Parameter(Mandatory = $true)][string]$Module, [switch]$NoCode, [switch]$ImageResource)
   $n = $script:Holders.Count
   $ready = Join-Path $script:Work "holder-$n.ready"
   $release = Join-Path $script:Work "holder-$n.release"
   $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$($script:HoldScript)`"",
                  '-Path', "`"$Module`"", '-Ready', "`"$ready`"", '-Release', "`"$release`"", '-Seconds', '300')
   if ($NoCode) { $arguments += '-NoCode' }
+  if ($ImageResource) { $arguments += '-ImageResource' }
   $process = Start-Process -FilePath $script:PowerShellExe -ArgumentList $arguments -WindowStyle Hidden -PassThru
   $holder = [pscustomobject]@{ Process = $process; Ready = $ready; Release = $release; Module = $Module }
   $script:Holders.Add($holder)
@@ -138,7 +150,11 @@ function Start-Holder {
   $state = [System.IO.File]::ReadAllText($ready)
   if ($state -notmatch '^loaded (\d+)$') { throw "the dummy process could not load ${Module}: $state" }
   $listed = @($process.get_Modules() | Where-Object { [string]::Equals($_.FileName, $Module, [System.StringComparison]::OrdinalIgnoreCase) })
-  Assert-That ($listed.Count -eq 1) "the dummy process does not list $Module among its modules"
+  if ($ImageResource) {
+    Assert-That ($listed.Count -eq 0) "the dummy process lists $Module among its modules, though it mapped it as an image resource"
+  } else {
+    Assert-That ($listed.Count -eq 1) "the dummy process does not list $Module among its modules"
+  }
   return $holder
 }
 
@@ -263,8 +279,10 @@ $script:ModuleInfoTemplate = @'
 '@
 
 # A bundle shaped like JUCE's: the module (a copy of a system DLL with a tag appended, so variants
-# differ) and moduleinfo.json, with the PDB, .exp and .lib beside it as the build leaves them, and
-# an .ilk inside it that must never travel. Returns the bundle folder.
+# differ) and moduleinfo.json, with the PDB, .exp and .lib beside it as the build leaves them. Inside
+# it, beside the module, is one stray file of each build-only kind (an .ilk as an incremental link
+# leaves it, and a PDB, .exp and .lib, two with capitals), none of which may ever travel. Returns the
+# bundle folder.
 function New-FakeBundle {
   param([string]$VstDir, [string]$KindName, [string]$Identity, [string]$Version, [string]$Variant = 'a', [string]$Code)
   $kind = Get-SpoolKind -Name $KindName
@@ -281,7 +299,11 @@ function New-FakeBundle {
   Write-TextFile -Path (Join-Path $VstDir "$name.pdb") -Text "fake pdb of $name $Version $Variant"
   Write-TextFile -Path (Join-Path $VstDir "$name.exp") -Text 'fake exp'
   Write-TextFile -Path (Join-Path $VstDir "$name.lib") -Text 'fake lib'
-  Write-TextFile -Path (Join-Path (Split-Path -Parent $module) "$name.ilk") -Text 'fake ilk inside the bundle; never installed'
+  $binDir = Split-Path -Parent $module
+  Write-TextFile -Path (Join-Path $binDir "$name.ilk") -Text 'fake ilk inside the bundle; never installed'
+  Write-TextFile -Path (Join-Path $binDir "$name.pdb") -Text 'fake pdb inside the bundle; never installed'
+  Write-TextFile -Path (Join-Path $binDir "$name.EXP") -Text 'fake exp inside the bundle; never installed'
+  Write-TextFile -Path (Join-Path $binDir "$name.Lib") -Text 'fake lib inside the bundle; never installed'
   return $bundle
 }
 
@@ -322,18 +344,90 @@ function Get-ModulePath {
   return (Join-Path $Bundle (Get-SpoolBinaryRelPath -Name $leaf.Substring(0, $leaf.Length - 5)))
 }
 
+# The installed bundle holds exactly the source bundle's files, byte for byte, less the build-only
+# ones (this file's own list).
 function Assert-SameBundle {
   param([string]$Installed, [string]$Source)
   Assert-That (Test-Path -LiteralPath $Installed -PathType Container) "$Installed is not there"
-  $diff = @(Compare-SpoolManifest -Expected @(Get-SpoolTreeManifest -Path $Source -ExcludeExtensions $SpoolBuildOnlyExtensions) `
+  $diff = @(Compare-SpoolManifest -Expected @(Get-SpoolTreeManifest -Path $Source -ExcludeExtensions $script:BuildOnlyExtensions) `
                                   -Actual @(Get-SpoolTreeManifest -Path $Installed))
   Assert-That ($diff.Count -eq 0) ("$Installed differs from ${Source}: " + ($diff -join '; '))
 }
 
 function Assert-NoBuildOnlyFiles {
   param([string]$Path)
-  $bad = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force | Where-Object { $SpoolBuildOnlyExtensions -contains $_.Extension.ToLowerInvariant() })
+  $bad = @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force | Where-Object { $script:BuildOnlyExtensions -contains $_.Extension.ToLowerInvariant() })
   Assert-That ($bad.Count -eq 0) ('build-only files were copied: ' + (@($bad | ForEach-Object { $_.FullName }) -join '; '))
+}
+
+# What a module's CodeView debug record (RSDS) says of its PDB: the PDB's GUID as 32 hex digits, its
+# age and the path the linker wrote, or $null when the module was linked without /DEBUG.
+function Get-ModulePdbRecord {
+  param([string]$Path)
+  $bytes = [System.IO.File]::ReadAllBytes($Path)
+  $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+  if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x00004550) { throw "$Path is not a PE image" }
+  $sectionCount = [BitConverter]::ToUInt16($bytes, $pe + 6)
+  $optionalSize = [BitConverter]::ToUInt16($bytes, $pe + 20)
+  $optional = $pe + 24
+  $directories = if ([BitConverter]::ToUInt16($bytes, $optional) -eq 0x20B) { $optional + 112 } else { $optional + 96 }
+  $debugRva = [int64][BitConverter]::ToUInt32($bytes, $directories + 6 * 8)     # IMAGE_DIRECTORY_ENTRY_DEBUG
+  $debugSize = [int64][BitConverter]::ToUInt32($bytes, $directories + 6 * 8 + 4)
+  if ($debugRva -eq 0) { return $null }
+  $debugAt = -1
+  for ($i = 0; $i -lt $sectionCount; $i++) {
+    $s = $optional + $optionalSize + 40 * $i
+    $va = [int64][BitConverter]::ToUInt32($bytes, $s + 12)
+    $span = [Math]::Max([int64][BitConverter]::ToUInt32($bytes, $s + 8), [int64][BitConverter]::ToUInt32($bytes, $s + 16))
+    if ($debugRva -ge $va -and $debugRva -lt $va + $span) { $debugAt = [int64][BitConverter]::ToUInt32($bytes, $s + 20) + ($debugRva - $va) }
+  }
+  if ($debugAt -lt 0) { return $null }
+  for ($d = $debugAt; $d -lt $debugAt + $debugSize; $d += 28) {
+    if ([BitConverter]::ToUInt32($bytes, [int]($d + 12)) -ne 2) { continue }      # IMAGE_DEBUG_TYPE_CODEVIEW
+    $at = [int][BitConverter]::ToUInt32($bytes, [int]($d + 24))
+    if ([BitConverter]::ToUInt32($bytes, $at) -ne 0x53445352) { continue }        # 'RSDS'
+    $end = [Array]::IndexOf($bytes, [byte]0, $at + 24)
+    return [pscustomobject]@{
+      Guid = (-join ($bytes[($at + 4)..($at + 19)] | ForEach-Object { '{0:x2}' -f $_ }))
+      Age  = [BitConverter]::ToUInt32($bytes, $at + 20)
+      Path = [System.Text.Encoding]::UTF8.GetString($bytes, $at + 24, $end - $at - 24)
+    }
+  }
+  return $null
+}
+
+# The GUID of a PDB as 32 hex digits (in the byte order of Get-ModulePdbRecord), read from its
+# information stream (stream 1 of the MSF 7.0 container), or $null if it is not such a file. A
+# debugger takes a PDB for a module only if the two GUIDs agree.
+function Get-PdbGuid {
+  param([string]$Path)
+  $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]'ReadWrite, Delete')
+  try {
+    $br = New-Object System.IO.BinaryReader $fs
+    if ([System.Text.Encoding]::ASCII.GetString($br.ReadBytes(32)) -notlike 'Microsoft C/C++ MSF 7.00*') { return $null }
+    $blockSize = [int64]$br.ReadUInt32()
+    [void]$br.ReadUInt32(); [void]$br.ReadUInt32()                               # free block map, block count
+    $directoryBytes = [int64]$br.ReadUInt32()
+    [void]$br.ReadUInt32()
+    $blockMap = [int64]$br.ReadUInt32()
+    $fs.Position = $blockMap * $blockSize
+    $directoryBlocks = @(for ($i = 0; $i -lt [Math]::Ceiling($directoryBytes / $blockSize); $i++) { [int64]$br.ReadUInt32() })
+    $directory = New-Object System.IO.MemoryStream
+    foreach ($b in $directoryBlocks) {
+      $fs.Position = $b * $blockSize
+      $chunk = $br.ReadBytes([int]$blockSize)
+      $directory.Write($chunk, 0, $chunk.Length)
+    }
+    $dir = $directory.ToArray()
+    $streamCount = [BitConverter]::ToUInt32($dir, 0)
+    if ($streamCount -lt 2) { return $null }
+    $size0 = [int64][BitConverter]::ToUInt32($dir, 4)
+    if ($size0 -eq 0xFFFFFFFFL) { $size0 = 0 }
+    # The block lists follow the sizes, stream by stream: stream 1's comes after stream 0's.
+    $stream1 = [int64][BitConverter]::ToUInt32($dir, [int](4 + 4 * $streamCount + 4 * [Math]::Ceiling($size0 / $blockSize)))
+    $fs.Position = $stream1 * $blockSize + 12                                     # version, signature, age
+    return (-join ($br.ReadBytes(16) | ForEach-Object { '{0:x2}' -f $_ }))
+  } finally { $fs.Dispose() }
 }
 
 function Assert-NoLeftovers {
@@ -376,6 +470,12 @@ function Invoke-SyntheticSuite {
     Assert-That ($text -match 'set\(SPOOL_MANUFACTURER_CODE "Spol"\)' -and $SpoolManufacturerCode -ceq 'Spol') 'the manufacturer code differs'
     Assert-That ($text -match 'set\(SPOOL_COMPANY_NAME "Spool"\)' -and $SpoolVendor -ceq 'Spool') 'the company name differs'
     Assert-That ($text -match 'set\(product "\$\{base_name\} \(dev\)"\)') 'cmake\SpoolPlugin.cmake no longer names dev products "<name> (dev)"'
+  }
+
+  Invoke-Case 'build_only_extensions_cover_the_known_list' {
+    foreach ($e in $script:BuildOnlyExtensions) {
+      Assert-That ($SpoolBuildOnlyExtensions -ccontains $e) "tools\common.ps1's `$SpoolBuildOnlyExtensions no longer lists $e, so install.ps1 would install such files"
+    }
   }
 
   Invoke-Case 'usage_errors' {
@@ -499,6 +599,34 @@ function Invoke-SyntheticSuite {
       Stop-Holders
       Remove-Links
     }
+  }
+
+  Invoke-Case 'refuses_while_held_unseen_by_the_module_scan' {
+    # FL Studio run elevated: install.ps1 cannot read its module list, so only the write probe finds
+    # the module it holds. The dummy maps the installed module as an image resource, which locks the
+    # file as a load does but leaves it out of the dummy's module list.
+    $module = Get-ModulePath -Bundle (Join-Path $script:DestDev 'Spool Deck (dev).vst3')
+    $before = Get-Snapshot -Path $script:Vst
+    $holder = Start-Holder -Module $module -ImageResource
+    $holderId = $holder.Process.Id
+    $seen = @(Find-SpoolModuleHolders -Paths @($module) | Where-Object { $_.Id -eq $holderId })
+    Assert-That ($seen.Count -eq 0) "the module scan sees the dummy (pid $holderId), so this case does not test the write probe"
+    $calls = @(
+      @{ A = $script:DevArgs; What = 'the install' }
+      @{ A = ($script:DevArgs + @('-DryRun')); What = 'the dry run' }
+      @{ A = @('-Identity', 'dev', '-Remove', '-Plugin', 'Deck', '-Destination', $script:DestDev); What = 'the removal' }
+    )
+    foreach ($c in $calls) {
+      $res = Invoke-Installer -Arguments $c.A
+      Assert-Exit $res 3 "$($c.What) while a holder the module scan cannot see maps the module"
+      Assert-Output $res ([regex]::Escape($module) + ' cannot be opened for writing: \S')
+      Assert-Output $res 'Nothing was changed'
+      Assert-That ($res.Text -notmatch "\(pid $holderId\)") "$($c.What) names the dummy (pid $holderId), which the module scan cannot see. Output:`n$($res.Text)"
+    }
+    Assert-That ((Get-Snapshot -Path $script:Vst) -eq $before) 'a refused run changed the destination'
+    Stop-Holder -Holder $holder
+    $res = Invoke-Installer -Arguments $script:DevArgs
+    Assert-Exit $res 0 'the install once the dummy let go'
   }
 
   Invoke-Case 'a_second_run_in_the_same_folder_refuses' {
@@ -817,10 +945,34 @@ function Invoke-BuildTreeSuite {
   $treeSymbols = @($treeBundles | ForEach-Object { $_.Symbols } | Where-Object { $_ })
   Write-Host ("build tree {0}: {1} identity, bundles {2}" -f $tree, $treeId, (@($treeBundles | ForEach-Object { $_.Name }) -join ', '))
 
+  Invoke-Case 'build_tree_keeps_the_pdb_of_each_module_beside_it' {
+    # Crash dumps of this build (WER LocalDumps are on for every program on this PC) can be
+    # symbolised only with the PDB its module was linked with. Every build type keeps it beside the
+    # bundle: RelWithDebInfo by CMake's default, Release through cmake\SpoolPlugin.cmake.
+    foreach ($b in $treeBundles) {
+      $pdb = Join-Path (Split-Path -Parent $b.Path) "$($b.Name).pdb"
+      $record = Get-ModulePdbRecord -Path $b.Binary
+      Assert-That ($null -ne $record) "$($b.Binary) has no CodeView record: this $($treeInfo.BuildType) build linked it without /DEBUG, so no PDB matches it"
+      Assert-That ((Split-Path -Leaf $record.Path) -eq "$($b.Name).pdb") "$($b.Binary) names the PDB $($record.Path), not $($b.Name).pdb"
+      if ($treeInfo.BuildType -eq 'Release') {
+        # A release module records its PDB by file name alone (/PDBALTPATH:%_PDB%), so the build path and the
+        # Windows user name in it do not travel with the module; a debugger finds the PDB through its symbol path.
+        Assert-That ($record.Path -ceq "$($b.Name).pdb") "$($b.Binary) records its PDB as $($record.Path): a release module names it by its file name alone (/PDBALTPATH:%_PDB% in cmake\SpoolPlugin.cmake)"
+      }
+      Assert-That (Test-Path -LiteralPath $pdb -PathType Leaf) "there is no $pdb beside the bundle"
+      $pdbGuid = Get-PdbGuid -Path $pdb
+      Assert-That ($pdbGuid -eq $record.Guid) "$pdb has GUID $pdbGuid, but $($b.Binary) was linked with the PDB of GUID $($record.Guid); a debugger would not take it"
+      Assert-That ($b.Symbols -contains $pdb) "tools\common.ps1 does not report $pdb as the symbols of $($b.Name)"
+    }
+  }
+
   Invoke-Case 'build_tree_dry_run' {
     $res = Invoke-Installer -Arguments ($treeArgs + @('-DryRun'))
     Assert-Exit $res 0 'the dry run'
     Assert-Output $res 'DRY RUN: every check passed'
+    if ($treeId -eq 'release' -and $treeSymbols.Count -gt 0) {
+      Assert-Output $res ('would archive .*symbols\\ with ' + $treeSymbols.Count + ' PDB')
+    }
     Assert-That (-not (Test-Path -LiteralPath $treeVst)) 'the dry run created the destination'
   }
 
@@ -832,7 +984,18 @@ function Invoke-BuildTreeSuite {
     Assert-NoLeftovers -Dest $treeDest
     foreach ($s in $treeSymbols) { Assert-That (Test-Path -LiteralPath $s) "$s is no longer beside the build" }
     if ($treeId -eq 'release') {
-      foreach ($b in $treeBundles) { Assert-SameBundle -Installed (Join-Path $script:Work "releases\$treeVersion\$($b.Name).vst3") -Source $b.Path }
+      $archive = Join-Path $script:Work "releases\$treeVersion"
+      foreach ($b in $treeBundles) {
+        Assert-SameBundle -Installed (Join-Path $archive "$($b.Name).vst3") -Source $b.Path
+        Assert-NoBuildOnlyFiles -Path (Join-Path $archive "$($b.Name).vst3")
+      }
+      # The archive keeps a byte-for-byte copy of each PDB in symbols\, for dumps of this release.
+      foreach ($s in $treeSymbols) {
+        $kept = Join-Path $archive ('symbols\' + (Split-Path -Leaf $s))
+        Assert-That (Test-Path -LiteralPath $kept -PathType Leaf) "the archive has no $kept"
+        Assert-That ((Get-FileHash -LiteralPath $kept -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash) "$kept differs from $s"
+      }
+      if ($treeSymbols.Count -gt 0) { Assert-Output $res 'symbols\\ with the PDBs for crash dumps' }
     }
   }
 

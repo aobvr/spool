@@ -39,7 +39,10 @@
   writes to %LOCALAPPDATA%\Spool. pluginval 2.0 also reads every one of its options from an
   environment variable; those are cleared for the run, so only this command line decides.
 
-  It passes when pluginval exits with 0 and its own report says so.
+  It passes when pluginval exits with 0 and its own report says so. With -WithGui the report must
+  also list pluginval's editor tests Editor, Open editor whilst processing and Background thread
+  state, each passed and none skipped by itself; otherwise the GUI tests did not run and the run
+  fails.
 
   Files in the output folder: pluginval.log (everything pluginval wrote), results.json and
   results.xml (pluginval's reports), command.txt (the command and environment), summary.txt (the
@@ -301,7 +304,7 @@ $code = Invoke-SpoolMain {
   $run = Invoke-SpoolTool -FilePath $exe -Arguments $arguments.ToArray() -LogPath $logPath -WorkingDirectory $out `
                           -TimeoutSeconds ($TimeoutMinutes * 60) -Environment $environment -Quiet:$Quiet
   $json = Read-SpoolPluginvalJson -Path $jsonPath
-  $verdict = Get-SpoolPluginvalVerdict -Run $run -Json $json -Strictness $Strictness -TimeoutMinutes $TimeoutMinutes
+  $verdict = Get-SpoolPluginvalVerdict -Run $run -Json $json -Strictness $Strictness -TimeoutMinutes $TimeoutMinutes -WithGui:$WithGui
 
   $about = "pluginval $($pin.Version) at strictness $Strictness, $modeShort, on $($bundle.Name): $($verdict.Counts) ($($run.Seconds) s"
   if ($verdict.Seed) { $about += ", random seed $($verdict.Seed)" }

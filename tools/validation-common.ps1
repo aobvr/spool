@@ -351,25 +351,39 @@ function Read-SpoolPluginvalJson {
 }
 
 # What pluginval's console output says beyond the JSON report: the random seed of the run, and the
-# tests that skipped themselves ("INFO: Skipping ..."), which the report counts as passed.
+# tests that skipped themselves ("INFO: Skipping ..."), which the report counts as passed: Skips
+# (each as "<test> (<message>)") and SkippedTests (the test names alone).
 function Read-SpoolPluginvalLog {
   param([string[]]$Lines = @())
   $seed = $null
   $current = $null
   $skips = New-Object System.Collections.Generic.List[string]
+  $skippedTests = New-Object System.Collections.Generic.List[string]
   foreach ($line in $Lines) {
     if ($line -match '^Random seed: (\S+)') { $seed = $Matches[1]; continue }
     if ($line -match '^Starting tests in: pluginval / (.+?)\.\.\.$') { $current = $Matches[1]; continue }
-    if ($line -match '^INFO: (Skipping.*)$') { $skips.Add("$current ($($Matches[1].TrimEnd('.')))") }
+    if ($line -match '^INFO: (Skipping.*)$') {
+      $skips.Add("$current ($($Matches[1].TrimEnd('.')))")
+      if ($null -ne $current -and -not $skippedTests.Contains($current)) { $skippedTests.Add($current) }
+    }
   }
-  return [pscustomobject]@{ Seed = $seed; Skips = $skips.ToArray() }
+  return [pscustomobject]@{ Seed = $seed; Skips = $skips.ToArray(); SkippedTests = $skippedTests.ToArray() }
 }
+
+# Tests pluginval runs only when its GUI tests are on (no --skip-gui-tests), named as its JSON
+# report names them (2.0.0-beta3). A run with -WithGui is evidence for the editor (DESIGN 13.7: the
+# only way the background-thread state test runs) only if its report lists each of these, passed.
+# Without them the GUI tests did not run, for example because a stray SKIP_GUI_TESTS reached
+# pluginval. A GUI run also adds Editor Automation, Editor stress, Editor DPI Awareness and a locale
+# check; these three are the ones T1.10 and T1.12 rely on.
+$SpoolPluginvalGuiTests = @('Editor', 'Open editor whilst processing', 'Background thread state')
 
 # Passing: exit code 0, and, read independently of it, a JSON report whose summary counts at least
 # one test, all passed, none failed or in error, every listed test "passed", at the strictness
-# level asked for.
+# level asked for. With -WithGui the report must also list each of $SpoolPluginvalGuiTests, and
+# none of them may have skipped itself.
 function Get-SpoolPluginvalVerdict {
-  param([Parameter(Mandatory = $true)]$Run, $Json, [Parameter(Mandatory = $true)][int]$Strictness, [int]$TimeoutMinutes)
+  param([Parameter(Mandatory = $true)]$Run, $Json, [Parameter(Mandatory = $true)][int]$Strictness, [int]$TimeoutMinutes, [switch]$WithGui)
   $console = Read-SpoolPluginvalLog -Lines $Run.Lines
   $problems = Get-SpoolRunProblems -Run $Run -TimeoutMinutes $TimeoutMinutes
   $counts = 'no report'
@@ -388,6 +402,17 @@ function Get-SpoolPluginvalVerdict {
     }
     $level = [string]$Json.properties.strictness_level
     if ($level -ne [string]$Strictness) { $problems.Add("its report gives strictness level '$level', not $Strictness") }
+    if ($WithGui) {
+      # A listed test that did not pass is already a problem above.
+      $listed = @(@($Json.tests) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_.name })
+      foreach ($name in $SpoolPluginvalGuiTests) {
+        if ($listed -cnotcontains $name) {
+          $problems.Add("its report does not list the GUI test '$name', so pluginval's GUI tests did not run")
+        } elseif ($console.SkippedTests -ccontains $name) {
+          $problems.Add("the GUI test '$name' skipped itself, so it tested nothing")
+        }
+      }
+    }
   }
   return [pscustomobject]@{ Problems = $problems.ToArray(); Counts = $counts; Seed = $console.Seed; Skips = $console.Skips }
 }

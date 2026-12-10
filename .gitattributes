@@ -1,0 +1,6 @@
+# Patch files go to git apply byte for byte: no line-ending conversion when they are checked in or
+# out. This PC sets core.autocrlf=true for every repository, which would check a patch out with
+# CRLF line endings, and cmake\deps.cmake applies cmake\patches\juce-9.0.7-spool.patch to the LF
+# JUCE tree in .deps, where a CRLF copy does not apply. A patch keeps the endings of the files it
+# changes, so it is never normalised either.
+*.patch -text

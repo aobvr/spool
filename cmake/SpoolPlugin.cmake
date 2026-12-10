@@ -15,11 +15,12 @@
 # the host, not Spool, so it builds whatever state spool_core is in. The bus layout is the
 # processor's own code. The bundle is built at
 #   <build>/<component>/<target>_artefacts/<config>/VST3/<product name>.vst3
-# with its PDB beside it, and nothing is copied anywhere else: COPY_PLUGIN_AFTER_BUILD stays FALSE,
-# and installing is tools\install.ps1's job. VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7
-# writes Contents\Resources\moduleinfo.json with a helper compiled from the plugin's definitions
-# (it no longer loads the module). Hosts' scanners still create plugins only to read them, so no
-# plugin may write a file in its constructor (DESIGN 11.4 rule 8).
+# with its PDB beside it in every build type (see "PDBs" below), and nothing is copied anywhere
+# else: COPY_PLUGIN_AFTER_BUILD stays FALSE, and installing is tools\install.ps1's job.
+# VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7 writes Contents\Resources\moduleinfo.json
+# with a helper compiled from the plugin's definitions (it no longer loads the module). Hosts'
+# scanners still create plugins only to read them, so no plugin may write a file in its
+# constructor (DESIGN 11.4 rule 8).
 #
 # Kinds (DESIGN 12.3). Plugin codes have exactly one capital letter, the first.
 #   Kind              release name / code      dev name / code
@@ -58,6 +59,21 @@ endif()
 
 set(SPOOL_COMPANY_NAME "Spool")
 set(SPOOL_MANUFACTURER_CODE "Spol")
+
+# PDBs. WER LocalDumps are on for every program on this PC, so a crash of a host with a Spool plugin
+# leaves a dump, and a dump can be symbolised only with the PDB of the module it names (rev-host
+# H10). RelWithDebInfo (the dev preset) compiles with /Zi and links with /DEBUG by CMake's default.
+# Release keeps its PDBs the same way: everything is compiled with /Zi too (debug information only;
+# the code is the same), and each plugin module is linked with /DEBUG:FULL (a self-contained PDB,
+# never a FASTLINK one) beside its bundle, with /OPT:REF /OPT:ICF /INCREMENTAL:NO restated because
+# /DEBUG would otherwise turn them off. The shipped module stays as optimised as without a PDB and
+# only gains a debug directory naming its PDB, by its file name alone (/PDBALTPATH:%_PDB%), so the
+# build path and the Windows user name in it do not travel with a release module; a debugger finds
+# the PDB through its symbol path (the GUID in the record still has to match). tools\install.ps1
+# never installs a PDB; a release archive keeps them in releases\<version>\symbols.
+if(MSVC)
+  add_compile_options("$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/Zi>")
+endif()
 
 # <kind>: <release code> <dev code> <base product name> <bundle id suffix> <role>
 #   A release code of "-" marks a kind that exists only for the dev identity.
@@ -165,8 +181,11 @@ function(spool_add_plugin target)
       juce::juce_recommended_warning_flags)
 
   # RelWithDebInfo links incrementally by default, and the linker's .ilk file (about 90 MB) would
-  # sit inside the bundle, which tools\install.ps1 copies whole. The PDB stays beside the bundle.
+  # sit inside the bundle, which tools\install.ps1 copies whole. The PDB stays beside the bundle
+  # (JUCE's PDB_OUTPUT_DIRECTORY), in Release too ("PDBs" above).
   if(MSVC)
-    target_link_options(${target}_VST3 PRIVATE /INCREMENTAL:NO)
+    target_link_options(${target}_VST3 PRIVATE /INCREMENTAL:NO
+      $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>
+      $<$<CONFIG:Release>:/PDBALTPATH:%_PDB%>)
   endif()
 endfunction()

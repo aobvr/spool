@@ -6,7 +6,9 @@
 #                        headless (--skip-gui-tests)                                     label pluginval
 #   validation.selftest  validation_selftest.ps1: the scripts' verdicts on failed runs,
 #                        their runner and refusals, and both validators run end to end
-#                        on a DLL that is not a VST3                                     labels validator and pluginval
+#                        on a DLL that is not a VST3; pluginval.ps1 also end to end on
+#                        spool_fake_pluginval, a stand-in for pluginval.exe
+#                        (fake_pluginval.cpp)                                            labels validator and pluginval
 #
 # <plugin> is each plugin this tree builds: deck (SpoolDeck_VST3), and host (SpoolHost_VST3) once
 # that target exists. A run writes into <build>/validation/<tool>-<Kind>, the scripts' default
@@ -32,9 +34,15 @@ set(_spool_validation_run "${_spool_validation_powershell}" -NoProfile -NonInter
 # the probe add the SDK too; this is the same one. Built with everything else, so the label runs
 # after a plain build.
 spool_add_vst3sdk()
+
+# The self-test's stand-in for pluginval.exe: what tools\pluginval.ps1 starts in the self-test's
+# copy of the scripts, so the script is tested end to end without pluginval or a plugin.
+add_executable(spool_fake_pluginval fake_pluginval.cpp)
+target_compile_features(spool_fake_pluginval PRIVATE cxx_std_20)
+
 if(TARGET validator)
   add_custom_target(spool_validation_tools ALL)
-  add_dependencies(spool_validation_tools validator)
+  add_dependencies(spool_validation_tools validator spool_fake_pluginval)
 endif()
 
 # The plugins to validate: tools\common.ps1's kind name and the module target.
@@ -69,7 +77,8 @@ while(_pairs)
     ENVIRONMENT "SPOOL_LOG_DIR=${CMAKE_BINARY_DIR}/validation/pluginval-${_kind}/logs")
 endwhile()
 
-set(_spool_selftest_args -WorkDir "${CMAKE_CURRENT_BINARY_DIR}/selftest")
+set(_spool_selftest_args -WorkDir "${CMAKE_CURRENT_BINARY_DIR}/selftest"
+                         -FakePluginval "$<TARGET_FILE:spool_fake_pluginval>")
 if(TARGET validator)
   list(APPEND _spool_selftest_args -Validator "$<TARGET_FILE:validator>")
 endif()
