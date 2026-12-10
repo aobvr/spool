@@ -1,6 +1,6 @@
 # The fake host
 
-A scripted, headless, raw VST3 host for Spool's plugin tests (DESIGN 13.1 and 13.4, PLAN T1.03). It is built on the Steinberg VST3 SDK 3.8.1 hosting helpers and never links JUCE. It loads a built `.vst3` bundle the way FL does and controls every call:
+A scripted, headless, raw VST3 host for Spool's plugin tests (DESIGN 13.1 and 13.4, PLAN T1.03). It is built on the Steinberg VST3 SDK 3.8.1 hosting helpers and never links JUCE: the configure stops, naming the path, if any of the three programs, or anything they link or compile in, is a JUCE target. It loads a built `.vst3` bundle the way FL does and controls every call:
 
 - the `ProcessContext` and its flags;
 - block sizes, including 0 and 1, and the flush calls;
@@ -39,6 +39,10 @@ A scenario asks for a bundle by name (`scenario::requireBundle("deck")`). The na
 
 The defaults come from `SPOOL_FAKEHOST_BUNDLES` in `CMakeLists.txt`, which holds `deck` (SpoolDeck_VST3) and `host` (SpoolHost_VST3, once it exists). Add a pair there when a scenario needs a new plugin or fixture. A pair whose target does not exist is skipped.
 
+A bundle folder counts only with its module binary in it, `<bundle>\Contents\x86_64-win\<bundle file name>`, which is what the SDK loads (a module file on its own is accepted too). JUCE's configure makes the bundle folder long before a build puts the module there, so in a tree that has not built the plugin the scenario fails at `requireBundle` with the missing path and the hint, instead of at `load()` with a bare `false`.
+
+**Logs.** The development plugins log to `SPOOL_LOG_DIR`, else to `%LOCALAPPDATA%\Spool\logs` (plugins/common/Log.h). Before any scenario runs, the program sets `SPOOL_LOG_DIR` to `<out>\logs` when it is unset or empty, and makes a relative value absolute, since the plugins ignore a relative folder. `<out>` is `--out` (with `--scenario`) or `--out-dir`, made absolute, else `<build>\tests\fakehost\out`. An absolute value is kept: ctest sets its own, `<build>\tests\fakehost\logs`. So a run by hand keeps the logs in its output folder, never in `%LOCALAPPDATA%`.
+
 Building any of the three programs also builds Steinberg's `validator.exe` from the same SDK build, into `<build>\bin`.
 
 ## ctest
@@ -76,6 +80,7 @@ TEST_CASE("deck.example", "[fakehost-deck]")
     REQUIRE(host.load(scenario::requireBundle("deck")));
     const Setup setup{.sampleRate = 48000.0, .maxBlock = 512};
     REQUIRE(host.prepare(setup));
+    host.params().clear();  // load() has already made a values-changed notice and a read-back
 
     const auto transport = Transport(setup.sampleRate).tempo(150.0).loop(0.0, 16.0).play();
     const auto blocks = BlockPlan::flLike(transport, 10 * 48000).withRandomSplits(0.25, 7).flushEvery(64);
@@ -93,7 +98,9 @@ TEST_CASE("deck.example", "[fakehost-deck]")
 }
 ```
 
-`scenarios\smoke.cpp` is the working template. `smoke.threads` there uses all four builders in 25 lines.
+`scenarios\smoke.cpp` is the working template. `smoke.threads` there uses all four builders in under 30 lines.
+
+Clear the ParamRecorder (`host.params().clear()`) after `load()` and `prepare()` when a scenario checks what a run made the controller do. `load()` gives the controller the component's state, and a JUCE controller answers that with `restartComponent(kParamValuesChanged)`, followed by Live's read-back when that model is on. Left in the recorder, these satisfy `restarts(...) >= 1` and `!readBacks().empty()` whatever the run does.
 
 `INFO(host.report())` makes a failure print every call, error, debug line and parameter event. `scenario::saveOutput(run, rate, file)` and `scenario::saveReport(host, file)` write the output WAV and the report into `scenario::outputDir("<name>")`, which is `<out>\<program>\<name>`.
 
@@ -128,9 +135,11 @@ Every call is recorded in `calls()` with its thread, its result, and whether a `
 
 `run()` adds these to `errors()` as well:
 
-- a failed `process()`;
-- a non-finite output sample;
-- a block larger than `maxSamplesPerBlock`.
+- a failed `process()` (any call kind);
+- a non-finite output sample on the main output bus (`RunResult::nonFiniteSamples` counts them);
+- a block larger than `maxSamplesPerBlock`. The call is still made.
+
+Each of these detectors has a self-test in which the mock plugin misbehaves once and the run must report exactly one error.
 
 **Debug output.** `debugOutput()` holds this process's `OutputDebugString` lines, captured in-process by a vectored exception handler. The system-wide DBWIN buffer is not used, so no other process (FL included) is touched. Dev builds log JUCE's assertions this way (`JUCE_LOG_ASSERTIONS=1`), and `juceAssertions()` counts them. A plugin that installs its own JUCE logger (T1.09's file logger) must also pass the lines to `Logger::outputDebugString` for the fake host to see them.
 
@@ -245,15 +254,25 @@ With `HostOptions::readBackAfterValuesChanged` (Live's model), every `restartCom
 - hold a `process()` call until a `getState` has started;
 - make `getState` or `setActive` slow.
 
+Other switches make it misbehave on request, at a chosen `process()` call:
+
+- return `kResultFalse` (`failProcessAt`);
+- write a NaN or an infinity over the first sample of output channel 0 (`nonFiniteAt`, `nonFiniteValue`).
+
 `selftest\*.cpp` check the harness itself with it:
 
 - the Transport against the review's model;
 - FL-like plans against exact integer arithmetic;
 - contexts, flush calls, automation and notes, as delivered;
 - worker overlap, waited and repeated calls, rotating threads, the message thread and offline mode;
+- the run's error detectors: a failed call, a non-finite sample and a block above `maxSamplesPerBlock`;
 - the ParamRecorder and Live's read-back;
 - state, streams and the debug capture;
 - the watchdog, which the program checks by running itself on a hidden test case.
+
+`selftest\program_test.cpp` runs the program itself on hidden test cases too. It checks that a run by hand sets `SPOOL_LOG_DIR` as described under "Logs", for `--out` absolute, relative or absent, for `--out-dir`, and for an empty, relative or absolute value. It also checks that a scenario on a bundle without its module binary says so.
+
+The hidden child test cases skip unless their parent test runs them, since a wildcard such as `selftest.*` selects hidden test cases too.
 
 ## Known limits
 

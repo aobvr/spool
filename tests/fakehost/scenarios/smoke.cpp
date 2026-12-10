@@ -60,6 +60,7 @@ TEST_CASE("smoke.threads", "[fakehost-deck]")
     FakeHost host({.readBackAfterValuesChanged = true});
     REQUIRE(host.load(scenario::requireBundle("deck")));
     REQUIRE(host.prepare({}));
+    host.params().clear();  // load() has made a values-changed notice and a read-back already
 
     const auto transport = Transport(48000.0).tempo(150.0).loop(0.0, 4.0, LoopReport::AfterFirstWrap).play();
     const auto blocks = BlockPlan::flLike(transport, 5 * 48000).withRandomSplits(0.25, 7).flushEvery(50);
@@ -73,8 +74,11 @@ TEST_CASE("smoke.threads", "[fakehost-deck]")
     REQUIRE(run.scheduled.size() == 2);
     CHECK(run.scheduled[0].overlappedProcess);
     CHECK(run.scheduled[0].thread == "worker 0");
-    CHECK(host.params().restarts(Steinberg::Vst::kParamValuesChanged) >= 1);
-    CHECK(!host.params().readBacks().empty());
+    CHECK(run.scheduled[1].ok);
+    CHECK(run.scheduled[1].thread == "message");
+    CHECK(host.params().restarts(Steinberg::Vst::kParamValuesChanged) >= 1);  // the restore's notice
+    REQUIRE(!host.params().readBacks().empty());                               // and Live's read-back
+    CHECK(host.params().readBacks().front().onMessageThread);
 
     host.unload();
     CHECK(host.errors().empty());

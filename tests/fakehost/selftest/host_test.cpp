@@ -1,6 +1,6 @@
 // The fake host itself, against the in-process plugin of selftest/MockPlugin.h: the lifecycle calls,
-// the contexts, blocks and flush calls a run delivers, automation and notes, the thread plan, the
-// parameter recorder, state, streams, the debug output capture and the watchdog.
+// the contexts, blocks and flush calls a run delivers, automation and notes, the thread plan, the run's
+// error detectors, the parameter recorder, state, streams, the debug output capture and the watchdog.
 
 #include "Scenario.h"
 #include "selftest/MockPlugin.h"
@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -277,6 +279,74 @@ TEST_CASE("selftest.host.offline mode reaches process", "[fakehost-self]")
     CHECK(f.host.setup().offline);
 }
 
+// The run's own error detectors. Every scenario's "no errors" check relies on them, so each is shown to catch
+// exactly the one bad call the mock makes on request.
+
+TEST_CASE("selftest.host.a failed process call is an error", "[fakehost-self]")
+{
+    Fixture f;
+    f.log->failProcessAt = 3;
+    auto plan = BlockPlan::fixed(4096, 512);
+    plan.insert(6, {CallKind::Flush, 0});
+    const auto run = f.host.run({.blocks = plan, .input = InputSource::sine(440.0)});
+    INFO(f.host.report());
+    CHECK_FALSE(run.ok());
+    REQUIRE(run.errors.size() == 1);
+    CHECK(run.errors[0] == "process (call 3, audio, 512 samples) returned kResultFalse on the audio thread");
+    CHECK(f.host.errors() == run.errors);
+    REQUIRE(run.blocks.size() == 9);  // the run carries on, as a host does
+    CHECK(run.blocks[3].result == Steinberg::kResultFalse);
+    CHECK(run.nonFiniteSamples == 0);
+
+    // A flush call that fails is caught the same way.
+    Fixture g;
+    g.log->failProcessAt = 6;
+    const auto flushRun = g.host.run({.blocks = plan});
+    REQUIRE(flushRun.errors.size() == 1);
+    CHECK(flushRun.errors[0].find("process (call 6, flush, 0 samples) returned kResultFalse") == 0);
+}
+
+TEST_CASE("selftest.host.a non-finite output sample is an error", "[fakehost-self]")
+{
+    for (const float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity()})
+    {
+        INFO("the mock writes " << bad);
+        Fixture f;
+        f.log->nonFiniteAt = 5;
+        f.log->nonFiniteValue = bad;
+        const auto run = f.host.run({.blocks = BlockPlan::fixed(4096, 512), .input = InputSource::sine(440.0)});
+        INFO(f.host.report());
+        CHECK(run.nonFiniteSamples == 1);
+        REQUIRE(run.errors.size() == 1);
+        CHECK(run.errors[0] == "process (call 5) wrote 1 non-finite samples");
+        REQUIRE(run.output.size() == 2);
+        CHECK(std::isfinite(run.output[0][5 * 512 - 1]));
+        CHECK_FALSE(std::isfinite(run.output[0][5 * 512]));
+        CHECK(std::isfinite(run.output[0][5 * 512 + 1]));
+    }
+}
+
+TEST_CASE("selftest.host.a block above maxSamplesPerBlock is an error", "[fakehost-self]")
+{
+    Setup setup;
+    setup.maxBlock = 256;
+    Fixture f({}, setup);
+    const std::vector<std::size_t> sizes{256, 512, 256};
+    const auto run = f.host.run({.blocks = BlockPlan::fromSizes(sizes), .input = InputSource::sine(440.0)});
+    INFO(f.host.report());
+    REQUIRE(run.errors.size() == 1);
+    CHECK(run.errors[0] == "call 1: 512 samples, more than the maxSamplesPerBlock set up (256)");
+    CHECK(run.samples == 1024);  // the call is made all the same, as a careless host would make it
+    const auto calls = f.log->processCalls();
+    REQUIRE(calls.size() == 3);
+    CHECK(calls[1].numSamples == 512);
+
+    // A block of exactly maxSamplesPerBlock is fine.
+    const auto exact = f.host.run({.blocks = BlockPlan::fixed(1024, 256), .startSample = 1024});
+    CHECK(exact.ok());
+}
+
 TEST_CASE("selftest.host.parameter recorder and Live's read-back", "[fakehost-self]")
 {
     Fixture f({.readBackAfterValuesChanged = true});
@@ -422,8 +492,10 @@ TEST_CASE("selftest.host.the watchdog ends a hung process", "[fakehost-self]")
     startup.hStdOutput = file;
     startup.hStdError = file;
     PROCESS_INFORMATION process{};
+    SetEnvironmentVariableW(L"SPOOL_WATCHDOG_CHILD", L"1");  // the child inherits it
     const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
                                         nullptr, &startup, &process);
+    SetEnvironmentVariableW(L"SPOOL_WATCHDOG_CHILD", nullptr);
     CloseHandle(file);
     REQUIRE(started);
     const DWORD waited = WaitForSingleObject(process.hProcess, 60000);
@@ -443,8 +515,12 @@ TEST_CASE("selftest.host.the watchdog ends a hung process", "[fakehost-self]")
     CHECK(output.find("setActive(true) on the message thread") != std::string::npos);
 }
 
+// The child of the test above. A wildcard such as "selftest.*" selects hidden test cases too, so it hangs only when
+// its parent runs it.
 TEST_CASE("selftest.host.watchdog child", "[.fakehost-watchdog-child]")
 {
+    if (GetEnvironmentVariableW(L"SPOOL_WATCHDOG_CHILD", nullptr, 0) == 0)
+        SKIP("only the watchdog test runs this");
     auto log = std::make_shared<MockLog>();
     auto plugin = makeMockPlugin(log);
     FakeHost host({.hangTimeout = std::chrono::milliseconds(500)});

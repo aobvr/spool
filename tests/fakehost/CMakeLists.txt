@@ -3,7 +3,8 @@
 #
 #   spool_fakehost_lib    the host (alias spool::fakehost): FakeHost, Transport, BlockPlan, ThreadPlan,
 #                         ParamRecorder and the host-side objects, on the VST3 SDK 3.8.1 hosting
-#                         helpers. It never links JUCE; the configure stops if anything it links does.
+#                         helpers. It never links JUCE; the configure stops if anything the programs
+#                         below link or compile in does (_spool_fakehost_check_no_juce, at the end).
 #   spool_fakehost_cases  the scenarios (scenarios/*.cpp), the harness's own tests (selftest/*.cpp),
 #                         the scenario support and main(), as Catch2 test cases: add files, not CMake
 #                         lines
@@ -120,7 +121,7 @@ foreach(program IN ITEMS spool_fakehost spool_fakehost_tests FLFakeHost)
 endforeach()
 
 # SPOOL_LOG_DIR keeps the development plugins' logs (plugins/common/Log.h) in this build tree during ctest runs,
-# instead of %LOCALAPPDATA%\Spool\logs.
+# instead of %LOCALAPPDATA%\Spool\logs. Runs by hand set it to <out>\logs themselves (main.cpp).
 set(SPOOL_FAKEHOST_LOG_DIR "${CMAKE_CURRENT_BINARY_DIR}/logs")
 
 catch_discover_tests(spool_fakehost_tests
@@ -134,10 +135,16 @@ catch_discover_tests(FLFakeHost
   ADD_TAGS_AS_LABELS
   PROPERTIES TIMEOUT 600 ENVIRONMENT "SPOOL_LOG_DIR=${SPOOL_FAKEHOST_LOG_DIR}")
 
-# The fake host never links JUCE (PLAN T1.03): walk everything the programs link and stop the
-# configure if a JUCE target is among it.
+# The fake host never links JUCE (PLAN T1.03): walk everything the programs are made of and stop the
+# configure if a JUCE target is among it. The walk starts at the three programs themselves (their own
+# link lists, not only the libraries') and follows link libraries, aliases and the objects of other
+# targets compiled in ($<TARGET_OBJECTS:...> among the sources). The error names the path to JUCE.
+# It runs deferred to the end of the top-level directory, once the whole tree is configured, so a
+# link or source added to one of these targets by a directory configured later (tests/install,
+# tests/validation) is walked too.
 function(_spool_fakehost_check_no_juce)
-  set(queue spool_fakehost_lib spool_fakehost_cases)
+  set(queue spool_fakehost spool_fakehost_tests FLFakeHost
+            spool_fakehost_lib spool_fakehost_cases spool_fakehost_module)
   set(seen "")
   while(queue)
     list(POP_FRONT queue current)
@@ -147,37 +154,69 @@ function(_spool_fakehost_check_no_juce)
     list(APPEND seen "${current}")
     string(TOLOWER "${current}" lower)
     if(lower MATCHES "juce")
-      message(FATAL_ERROR "tests/fakehost: the fake host must never link JUCE, but it links '${current}'")
+      set(path "${current}")
+      set(step "${current}")
+      foreach(guard RANGE 64)
+        string(MAKE_C_IDENTIFIER "${step}" key)
+        if(NOT DEFINED _via_${key})
+          break()
+        endif()
+        set(step "${_via_${key}}")
+        string(PREPEND path "${step} -> ")
+      endforeach()
+      message(FATAL_ERROR "tests/fakehost: the fake host must never link JUCE, but it links '${current}' (${path})")
     endif()
     if(NOT TARGET "${current}")
       continue()
     endif()
+    set(found "")
     get_target_property(aliased "${current}" ALIASED_TARGET)
     if(aliased)
-      list(APPEND queue "${aliased}")
-      continue()
-    endif()
-    set(links "")
-    get_target_property(type "${current}" TYPE)
-    if(NOT type STREQUAL "INTERFACE_LIBRARY")
-      get_target_property(direct "${current}" LINK_LIBRARIES)
-      if(direct)
-        list(APPEND links ${direct})
+      list(APPEND found "${aliased}")
+    else()
+      set(links "")
+      set(sources "")
+      get_target_property(type "${current}" TYPE)
+      if(NOT type STREQUAL "INTERFACE_LIBRARY")
+        get_target_property(direct "${current}" LINK_LIBRARIES)
+        if(direct)
+          list(APPEND links ${direct})
+        endif()
       endif()
-    endif()
-    get_target_property(interface "${current}" INTERFACE_LINK_LIBRARIES)
-    if(interface)
-      list(APPEND links ${interface})
-    endif()
-    foreach(link IN LISTS links)
-      # Keep the target names inside generator expressions such as $<LINK_ONLY:name>.
-      string(REGEX MATCHALL "[A-Za-z0-9_.+-]+(::[A-Za-z0-9_.+-]+)?" names "${link}")
-      foreach(name IN LISTS names)
-        if(TARGET "${name}" OR name MATCHES "[Jj][Uu][Cc][Ee]")
-          list(APPEND queue "${name}")
+      get_target_property(interface "${current}" INTERFACE_LINK_LIBRARIES)
+      if(interface)
+        list(APPEND links ${interface})
+      endif()
+      foreach(link IN LISTS links)
+        # Keep the target names inside generator expressions such as $<LINK_ONLY:name>.
+        string(REGEX MATCHALL "[A-Za-z0-9_.+-]+(::[A-Za-z0-9_.+-]+)?" names "${link}")
+        foreach(name IN LISTS names)
+          if(TARGET "${name}" OR name MATCHES "[Jj][Uu][Cc][Ee]")
+            list(APPEND found "${name}")
+          endif()
+        endforeach()
+      endforeach()
+      foreach(property IN ITEMS SOURCES INTERFACE_SOURCES)
+        get_target_property(listed "${current}" ${property})
+        if(listed)
+          list(APPEND sources ${listed})
         endif()
       endforeach()
+      foreach(source IN LISTS sources)
+        string(REGEX MATCHALL "\\$<TARGET_OBJECTS:[^>]+>" objects "${source}")
+        foreach(object IN LISTS objects)
+          string(REGEX REPLACE "^\\$<TARGET_OBJECTS:([^>]+)>$" "\\1" name "${object}")
+          list(APPEND found "${name}")
+        endforeach()
+      endforeach()
+    endif()
+    foreach(name IN LISTS found)
+      string(MAKE_C_IDENTIFIER "${name}" key)
+      if(NOT name IN_LIST seen AND NOT DEFINED _via_${key})
+        set(_via_${key} "${current}")
+      endif()
+      list(APPEND queue "${name}")
     endforeach()
   endwhile()
 endfunction()
-_spool_fakehost_check_no_juce()
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _spool_fakehost_check_no_juce)

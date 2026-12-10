@@ -3,7 +3,8 @@
 // An in-process VST3 plugin for the fake host's own tests, built on the SDK's AudioEffect and
 // EditController: stereo in and out, one event input and one parameter. It records every call with
 // its thread, passes the audio through, and has a few switches that make threading tests
-// deterministic. No bundle is needed, so these tests check the harness itself.
+// deterministic, and others that make it misbehave on request, so the tests can show that the host's
+// error detectors catch what they are for. No bundle is needed, so these tests check the harness itself.
 
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
@@ -12,6 +13,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -58,6 +60,11 @@ namespace spool::fakehost::selftest
         std::atomic<bool> heldUntilGetState{false};   // and it saw one start
         std::atomic<int> getStateSleepMs{0};
         std::atomic<int> setActiveSleepMs{0};
+
+        // Misbehaviour on request (process() calls are counted from 0, flush calls included).
+        std::atomic<std::int64_t> failProcessAt{-1};  // this process() call returns kResultFalse
+        std::atomic<std::int64_t> nonFiniteAt{-1};    // this process() call writes nonFiniteValue over the first
+        std::atomic<float> nonFiniteValue{std::numeric_limits<float>::quiet_NaN()};  // sample of output channel 0
 
         void record(std::string call);
         [[nodiscard]] std::vector<CallLog> callsNamed(const std::string& call);

@@ -27,11 +27,27 @@ namespace spool::fakehost::scenario
     // environment variable SPOOL_FAKEHOST_<NAME>, else this build tree's own bundle. Empty if none.
     [[nodiscard]] std::filesystem::path bundle(std::string_view name);
 
-    // The same, or a failed test that says how to give one (and a failed test if it does not exist).
+    // The same, or a failed test that says what is missing and how to give one. A bundle folder counts only
+    // with its module binary in it (<bundle>\Contents\x86_64-win\<bundle file name>, what the SDK loads):
+    // JUCE's configure makes the folder long before a build puts the module there.
     [[nodiscard]] std::filesystem::path requireBundle(std::string_view name);
 
-    // <out>/<program name>/<scenario>, made if needed. <out> defaults to <build>/tests/fakehost/out.
+    // Why the SDK could not load a module from this path, or empty if it could try: a bundle folder with its
+    // module binary, or a module file on its own. A trailing separator is ignored.
+    [[nodiscard]] std::string bundleProblem(const std::filesystem::path& bundle);
+
+    // Where scenarios write their files, always absolute: --out (with --scenario) or --out-dir, made absolute
+    // against the current folder, else <build>/tests/fakehost/out.
+    [[nodiscard]] std::filesystem::path outRoot();
+
+    // <out>/<program name>/<scenario>, made if needed.
     [[nodiscard]] std::filesystem::path outputDir(std::string_view scenario);
+
+    // The development plugins log to %SPOOL_LOG_DIR%, else to %LOCALAPPDATA%\Spool\logs (plugins/common/Log.h).
+    // main() calls this before any scenario loads a plugin, so a run by hand keeps the logs in the build tree:
+    // an unset or empty SPOOL_LOG_DIR becomes <out>\logs, and a relative one is made absolute (the plugins
+    // ignore a relative folder). An absolute one, such as ctest's, is kept. Returns the folder in force.
+    std::filesystem::path setLogFolder();
 
     // This program's file name without its extension, and whether it starts with "FL": JUCE then takes
     // its FL Studio paths (DESIGN 13.1).

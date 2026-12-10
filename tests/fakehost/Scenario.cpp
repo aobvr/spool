@@ -33,6 +33,27 @@ namespace spool::fakehost::scenario
             return std::filesystem::path(std::u8string(text.begin(), text.end()));
         }
 
+        std::string toUtf8(const std::filesystem::path& path)
+        {
+            const std::u8string text = path.u8string();
+            return std::string(text.begin(), text.end());
+        }
+
+        // The folder under a bundle's Contents that holds this program's module binary: the SDK's
+        // architectureString for an x64 host (public.sdk/source/vst/hosting/module_win32.cpp).
+        constexpr const char* kModuleArchitecture = "x86_64-win";
+
+        // "C:/x/Deck.vst3/" as "C:\x\Deck.vst3": the SDK names the module binary after the bundle's file name.
+        std::filesystem::path withoutTrailingSeparator(std::filesystem::path path)
+        {
+            while (!path.has_filename() && path.has_relative_path())
+                path = path.parent_path();
+            return path.make_preferred();
+        }
+
+        // The development plugins' log folder (plugins/common/Log.h, Log::kFolderVariable).
+        constexpr const char* kLogFolderVariable = "SPOOL_LOG_DIR";
+
         std::string environmentName(std::string_view name)
         {
             std::string variable = "SPOOL_FAKEHOST_";
@@ -62,26 +83,64 @@ namespace spool::fakehost::scenario
         return {};
     }
 
+    std::string bundleProblem(const std::filesystem::path& bundle)
+    {
+        const std::filesystem::path path = withoutTrailingSeparator(bundle);
+        std::error_code ec;
+        const auto status = std::filesystem::status(path, ec);
+        if (!std::filesystem::exists(status))
+            return toUtf8(path) + " does not exist";
+        if (std::filesystem::is_regular_file(status))
+            return {};  // a module file without a bundle folder, which the SDK loads as it is
+        if (!std::filesystem::is_directory(status))
+            return toUtf8(path) + " is neither a bundle folder nor a module file";
+        const std::filesystem::path module = path / "Contents" / kModuleArchitecture / path.filename();
+        if (!std::filesystem::is_regular_file(module, ec))
+            return "the bundle folder " + toUtf8(path) + " has no module binary " + toUtf8(module)
+                   + " (a configure makes the folder; only a build of the plugin puts the module in it)";
+        return {};
+    }
+
     std::filesystem::path requireBundle(std::string_view name)
     {
-        const std::filesystem::path path = bundle(name);
+        const std::filesystem::path path = withoutTrailingSeparator(bundle(name));
         if (path.empty())
             FAIL("No '" << name << "' bundle is known. Pass --plugin <bundle> or --bundle " << name
                         << "=<bundle>, or set " << environmentName(name) << ".");
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec))
-            FAIL("The '" << name << "' bundle " << path.string()
-                         << " does not exist. Build its plugin target first, or pass --plugin <bundle>.");
+        if (const std::string problem = bundleProblem(path); !problem.empty())
+            FAIL("The '" << name << "' bundle cannot be loaded: " << problem
+                         << ". Build its plugin target first, or pass --plugin <bundle>.");
         return path;
+    }
+
+    std::filesystem::path outRoot()
+    {
+        const std::filesystem::path root = options().outDir.empty() ? fromUtf8(build::kOutDir) : options().outDir;
+        std::error_code ec;
+        const std::filesystem::path absolute = std::filesystem::absolute(root, ec);
+        return ec ? root : absolute.lexically_normal().make_preferred();
     }
 
     std::filesystem::path outputDir(std::string_view scenario)
     {
-        const std::filesystem::path root =
-            options().outDir.empty() ? fromUtf8(build::kOutDir) : options().outDir;
-        std::filesystem::path dir = root / programName() / fromUtf8(scenario);
+        std::filesystem::path dir = outRoot() / programName() / fromUtf8(scenario);
         std::filesystem::create_directories(dir);
         return dir;
+    }
+
+    std::filesystem::path setLogFolder()
+    {
+        std::filesystem::path folder = environmentPath(kLogFolderVariable);
+        if (!folder.empty() && folder.is_absolute())
+            return folder;  // ctest's own setting, or the caller's
+        if (folder.empty())
+            folder = outRoot() / "logs";
+        std::error_code ec;
+        if (const std::filesystem::path absolute = std::filesystem::absolute(folder, ec); !ec)
+            folder = absolute.lexically_normal().make_preferred();
+        const std::string variable(kLogFolderVariable);
+        SetEnvironmentVariableW(std::wstring(variable.begin(), variable.end()).c_str(), folder.c_str());
+        return folder;
     }
 
     std::string programName()

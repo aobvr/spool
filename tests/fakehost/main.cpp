@@ -32,6 +32,9 @@ namespace
         "  --list                     list the scenarios and their tags\n"
         "\n"
         "Without --scenario every other option is Catch2's, and --out is Catch2's report file.\n"
+        "The development plugins log to SPOOL_LOG_DIR. When it is unset or empty, it is set to <out>\\logs\n"
+        "(default <out>: <build>\\tests\\fakehost\\out) before a plugin loads; a relative value is made\n"
+        "absolute against the current folder, and an absolute one is kept.\n"
         "Example: spool_fakehost --plugin \"build\\dev\\...\\Spool Deck (dev).vst3\" --scenario smoke --out build\\dev\\fakehost-out\n"
         "\n";
 
@@ -118,6 +121,10 @@ int main(int argc, char* argv[])
 
     if (help)
         std::fputs(kUsage, stdout);
+
+    // The plugins' logs stay in the build tree on a run by hand, instead of going to %LOCALAPPDATA%\Spool\logs.
+    // Before any scenario loads a plugin; ctest sets its own folder, which is kept.
+    spool::fakehost::scenario::setLogFolder();
 
     // The main thread is a GUI host's main thread: a single-threaded apartment that pumps messages.
     const HRESULT ole = OleInitialize(nullptr);

@@ -159,13 +159,19 @@ namespace spool::fakehost::selftest
                     std::memcpy(out.channelBuffers32[c], in.channelBuffers32[c], sizeof(float) * static_cast<std::size_t>(data.numSamples));
         }
 
+        // Misbehaviour on request.
+        if (index == log_->nonFiniteAt.load() && data.numSamples > 0 && data.numOutputs > 0
+            && data.outputs[0].numChannels > 0)
+            data.outputs[0].channelBuffers32[0][0] = log_->nonFiniteValue.load();
+        const tresult result = index == log_->failProcessAt.load() ? kResultFalse : kResultOk;
+
         {
             std::scoped_lock lock(log_->mutex);
             log_->process.push_back(std::move(entry));
         }
         ++log_->processCount;
         --log_->inProcess;
-        return kResultOk;
+        return result;
     }
 
     tresult PLUGIN_API MockProcessor::getState(IBStream* state)
