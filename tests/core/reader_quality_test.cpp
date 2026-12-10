@@ -72,17 +72,36 @@ TEST_CASE("Reader: residual at or below -100 dB for tones up to 20 kHz at 150/14
         }
 }
 
-TEST_CASE("Reader: the 128-tap print kernel through its 512-point table at 150/140", "[reader]")
+TEST_CASE("Reader: the 128-tap print kernel through its 4000-point table at 150/140, 140/150 and 1/2", "[reader]")
 {
-    // Not a row of 13.3, but Print (T1.08) builds on it. 7.1 quotes about -136 dB for the 128-tap kernel,
-    // which is the exact kernel's figure [R-dsp 1.3]. Read through the table of 6.12 (512 points per zero
-    // crossing, linear interpolation) its floor is the table's: about -138 dB at 1 kHz, -127 dB at 10 kHz and
-    // -120 dB at 15 to 20 kHz, still well past audibility. This pins that floor.
+    // Not a row of 13.3, but Print (T1.08) builds on it. 7.1 quotes about -136 dB or better for tones up to
+    // 20 kHz at 150/140, the exact kernel's figure [R-dsp 1.3]. Through 512 points per zero crossing the
+    // table's interpolation error held this kernel to -119.5 to -121.4 dB at 15 to 20 kHz; through its own
+    // 4000-point table it reads within about 1 dB of the exact kernel down to about -140 dB (below that the float
+    // table's own rounding adds up to 2 dB). Each pin is the residual measured here on
+    // 2026-12-10 plus 1 dB, to the tenth above:
+    //   150/140: -139.3 / -150.1 / -141.0 / -135.5 / -141.5 / -144.5 dB for 1 / 5 / 10 / 15 / 18 / 20 kHz
+    //   140/150: -140.6 / -141.8 / -137.4 / -147.4 / -143.2 / -129.0 dB
+    //   1/2:     -146.4 / -151.1 / -147.7 / -142.2 / -136.5 / -130.8 dB
+    // At 150/140 the worst tone is 15 kHz, at -135.5 dB: the exact kernel's own figure there, 0.5 dB short of
+    // -136. At 140/150 the 20 kHz tone's image lands just past the kernel's transition band, at -129.0 dB, again
+    // the exact kernel's figure (7.1 quotes 150/140 only).
     const SincReader reader(SincTable::print());
     const double tones[] = {1000.0, 5000.0, 10000.0, 15000.0, 18000.0, 20000.0};
-    for (const double rate : {150.0 / 140.0, 140.0 / 150.0})
+    struct Pins
+    {
+        double rate;
+        double maxDb[6]; // per tone above
+    };
+    const Pins pins[] = {
+        {150.0 / 140.0, {-138.3, -149.0, -139.9, -134.4, -140.5, -143.5}},
+        {140.0 / 150.0, {-139.5, -140.8, -136.4, -146.4, -142.1, -127.9}},
+        {0.5, {-145.3, -150.1, -146.6, -141.1, -135.5, -129.8}},
+    };
+    for (const Pins& row : pins)
         for (std::size_t i = 0; i < std::size(tones); ++i)
         {
+            const double rate = row.rate;
             const double hz = tones[i];
             const double phase = 0.5 + 0.9 * static_cast<double>(i);
             const ToneRead r = readTone(reader, hz, phase, rate, 16384, 900.0 + 0.211 * static_cast<double>(i + 1));
@@ -90,8 +109,8 @@ TEST_CASE("Reader: the 128-tap print kernel through its 512-point table at 150/1
             appendToneRegressors(regressors, r.positions, kFs, hz, phase);
             const Fit fit = leastSquares(r.output, std::move(regressors));
             const double residualDb = powerDb(fit.residual);
-            CAPTURE(rate, hz, residualDb);
-            CHECK(residualDb <= -115.0);
+            CAPTURE(rate, hz, residualDb, row.maxDb[i]);
+            CHECK(residualDb <= row.maxDb[i]);
             CHECK(std::abs(amplitudeDb(amplitude(fit, 0))) <= 0.0001);
         }
 }
@@ -123,12 +142,13 @@ TEST_CASE("Reader: alias rejection at 2x as in 7.2", "[reader]")
     CAPTURE(worst, worstHz);
     CHECK(worst <= -100.0);
 
-    // The transition-band aliases of 7.2: -112 dB for content landing at 21 kHz, -56 dB at 22 kHz.
+    // The transition-band aliases of 7.2: -112 dB for content landing at 21 kHz, -56 dB at 22 kHz. Measured
+    // -112.2 and -56.0 dB (T1.05); each pass line is about 1 dB above its measured level.
     const double at21 = foldedLevelDb(13500.0, 1.1);
     const double at22 = foldedLevelDb(13000.0, 2.2);
     CAPTURE(at21, at22);
-    CHECK(at21 <= -105.0);
-    CHECK(at22 <= -50.0);
+    CHECK(at21 <= -111.0);
+    CHECK(at22 <= -55.0);
 
     // Content below the scaled cutoff still passes, flat and clean.
     for (const double hz : {100.0, 1000.0, 5000.0, 10000.0})

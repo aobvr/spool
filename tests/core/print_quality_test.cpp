@@ -13,7 +13,7 @@
 // would pass source content up to 36 kHz, including the band above 0.95 of the source Nyquist that 7.1's
 // cutoff scale removes on purpose (s = 0.95 below rate 0.8) and libsamplerate keeps.
 //
-// The thresholds were set from the first run, about 5 dB above the worst measured value (see each constant).
+// The thresholds were set from measured runs (see the constants).
 
 #include "print_test_support.h"
 #include "reader_test_support.h"
@@ -44,23 +44,30 @@ namespace
 {
     constexpr double kFs = 48000.0;
 
-    // Recorded from the first run on 2026-12-10, relative to the reference's own rms and peak, over the rates
-    // 15/14, 14/15, 6/5, 28/25, 1/2 and 2:
+    // Measured on 2026-12-10, relative to the reference's own rms and peak, over the rates 15/14, 14/15, 6/5,
+    // 28/25, 1/2 and 2, with the print kernel's 4000-point table:
+    //   libsamplerate, tones:              rms -133.9 to -136.3 dB, peak -131.3 to -135.0 dB
+    //   libsamplerate, noise below 18 kHz:  rms -132.1 to -134.4 dB, peak -128.5 to -132.9 dB
+    //   the 64-tap reader, tones and noise: rms -110.6 to -115.7 dB, peak -107.9 to -115.9 dB
+    //   the exact band-limited signal:      rms -134.2 to -136.7 dB, peak -132.1 to -136.7 dB
+    // and with the 512-point table it had before (T1.08's first run):
     //   libsamplerate, tones:              rms -120.0 to -136.3 dB, peak -119.7 to -135.0 dB (worst at 1/2)
     //   libsamplerate, noise below 18 kHz:  rms -114.6 to -134.4 dB, peak -113.0 to -132.9 dB (worst at 1/2, 6/5)
     //   the 64-tap reader, tones and noise: rms -110.6 to -115.7 dB, peak -107.2 to -115.9 dB
     //   the exact band-limited signal:      rms -119.9 to -136.6 dB, peak -119.6 to -136.6 dB
-    // The third is the live kernel's own floor near the top of the band (T1.05: about -107 to -110 dB); the
-    // 128-tap print is the better of the two. The first and the last agree within a dB: against libsamplerate the
-    // print's own floor (its 512-point table, T1.05: about -120 dB at 15 to 20 kHz) is what is measured.
-    constexpr double kTonesVsLsrMaxRmsDb = -115.0;
-    constexpr double kTonesVsLsrMaxPeakDb = -114.0;
-    constexpr double kNoiseVsLsrMaxRmsDb = -109.0;
-    constexpr double kNoiseVsLsrMaxPeakDb = -108.0;
+    // Against the exact signal and against libsamplerate the print's own floor is what is measured (the two agree
+    // within about 2 dB); each of those limits is the worst measured value plus 1 dB, to the tenth above. The
+    // comparison with the 64-tap reader measures the live kernel's own floor near the top of the band (T1.05:
+    // about -107 to -110 dB), not the print's, and the finer table left it where it was: its limits keep their
+    // first-run margin.
+    constexpr double kTonesVsLsrMaxRmsDb = -132.9;
+    constexpr double kTonesVsLsrMaxPeakDb = -130.3;
+    constexpr double kNoiseVsLsrMaxRmsDb = -131.0;
+    constexpr double kNoiseVsLsrMaxPeakDb = -127.5;
     constexpr double kVsLiveMaxRmsDb = -105.0;
     constexpr double kVsLiveMaxPeakDb = -102.0;
-    constexpr double kVsExactMaxRmsDb = -115.0;
-    constexpr double kVsExactMaxPeakDb = -114.0;
+    constexpr double kVsExactMaxRmsDb = -133.1;
+    constexpr double kVsExactMaxPeakDb = -131.1;
 
     const double kRates[] = {15.0 / 14.0, 14.0 / 15.0, 6.0 / 5.0, 28.0 / 25.0, 0.5, 2.0};
 

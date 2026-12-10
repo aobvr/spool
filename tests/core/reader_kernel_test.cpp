@@ -1,6 +1,8 @@
-// Reader tests, part 1 (T1.05): the coefficient table and the geometry of the reader of DESIGN 7.1. The
-// cutoff scale, the half width and the taps used, the samples one read may touch, the bit-exact unity
-// path, the stereo channels, and the two inner loops meeting without a step.
+// Reader tests, part 1 (T1.05): the coefficient tables and the geometry of the reader of DESIGN 7.1. The
+// two tables (512 points per zero crossing for the live kernel, 4000 for the print kernel), the cutoff
+// scale, the half width and the taps used, the samples one read may touch, the reads through either table
+// against the table formula, the bit-exact unity path, the stereo channels, and the two inner loops meeting
+// without a step.
 
 #include "decimal_text.h"
 #include "reader_test_support.h"
@@ -20,6 +22,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <stdexcept>
 #include <vector>
 
 using namespace spool;
@@ -74,17 +77,41 @@ TEST_CASE("SincTable: the live and print kernels of 7.1", "[reader][table]")
     CHECK(std::abs(print.beta() - 0.1102 * (120.0 - 8.7)) < 1e-12);
     CHECK(test::decimalText(print.beta(), 2, false) == "12.27");
 
+    // The live kernel at 512 points per zero crossing, the print kernel at 4000 (its own, finer table).
+    CHECK(live.pointsPerZeroCrossing() == SincTable::kLivePointsPerZeroCrossing);
+    CHECK(print.pointsPerZeroCrossing() == SincTable::kPrintPointsPerZeroCrossing);
+
     // Built once and shared.
     CHECK(&SincTable::live() == &live);
     CHECK(&SincTable::print() == &print);
 }
 
-TEST_CASE("SincTable: 512 points per zero crossing make the 64-tap table 16384 floats", "[reader][table]")
+TEST_CASE("SincTable: the live table has 512 points per zero crossing and the print table 4000", "[reader][table]")
 {
-    CHECK(SincTable::kPointsPerZeroCrossing == 512);
-    // Z * 512 entries for u in [0, Z), then g(Z) = 0 and one guard zero for the last interpolation.
-    CHECK(SincTable::live().size() == 16384 + 2);
-    CHECK(SincTable::print().size() == 32768 + 2);
+    CHECK(SincTable::kLivePointsPerZeroCrossing == 512);
+    CHECK(SincTable::kPrintPointsPerZeroCrossing == 4000);
+    // Z * P entries for u in [0, Z), then g(Z) = 0 and one guard zero for the last interpolation: 16,384 floats
+    // (64 KiB) for the live kernel, 256,000 (about 1 MB) for the print kernel.
+    CHECK(SincTable::live().size() == 32 * 512 + 2);
+    CHECK(SincTable::print().size() == 64 * 4000 + 2);
+    CHECK(SincTable::live().size() * sizeof(float) == 65544);
+    CHECK(SincTable::print().size() * sizeof(float) == 1024008);
+}
+
+TEST_CASE("SincTable: a table has one of the two resolutions the reader has loops for", "[reader][table]")
+{
+    // Any kernel width at either resolution; nothing else, because the reader's inner loops exist only for these.
+    CHECK(SincTable(32, 100.0, 4000).size() == 32 * 4000 + 2);
+    CHECK(SincTable(64, 120.0, 512).size() == 64 * 512 + 2);
+    CHECK(SincTable(8, 60.0).pointsPerZeroCrossing() == 512);
+    for (const int points : {0, -512, 256, 1024, 2048, 3999, 4096, 8192})
+    {
+        CAPTURE(points);
+        CHECK_THROWS_AS(SincTable(32, 100.0, points), std::invalid_argument);
+    }
+    CHECK_THROWS_AS(SincTable(0, 100.0, 4000), std::invalid_argument);
+    CHECK_THROWS_AS(SincTable(65, 120.0, 4000), std::invalid_argument);
+    CHECK_THROWS_AS(SincTable(64, 0.0, 4000), std::invalid_argument);
 }
 
 TEST_CASE("SincTable: every entry is the Kaiser-windowed sinc to float precision", "[reader][table]")
@@ -92,9 +119,9 @@ TEST_CASE("SincTable: every entry is the Kaiser-windowed sinc to float precision
     for (const SincTable* table : {&SincTable::live(), &SincTable::print()})
     {
         const int zeroCrossings = table->zeroCrossings();
-        const int points = SincTable::kPointsPerZeroCrossing;
+        const int points = table->pointsPerZeroCrossing();
         const float* g = table->data();
-        CAPTURE(zeroCrossings);
+        CAPTURE(zeroCrossings, points);
 
         // The kernel is exactly 1 at the centre and exactly 0 at every other whole u, so a whole position at
         // the native cutoff is a unit impulse.
@@ -266,6 +293,51 @@ TEST_CASE("SincReader: a read touches only the samples within halfWidth of its p
             }
     }
     CHECK(failures == 0);
+}
+
+TEST_CASE("SincReader: a read through either table is the interpolated table formula", "[reader]")
+{
+    // The reference takes each tap's coefficient from the table directly: u = |k - f| fc, the entry floor(u P) and
+    // the one after it, linearly interpolated in double; then y = sum x h / sum h. The reader's inner loops (the
+    // polyphase and the stretched form, one pair per table resolution) must agree with it to float rounding.
+    const auto noise = randomFloats(4096, 29);
+    for (const SincTable* table : {&SincTable::live(), &SincTable::print()})
+    {
+        const SincReader reader(*table);
+        const int points = table->pointsPerZeroCrossing();
+        const auto lastEntry = static_cast<std::size_t>(table->zeroCrossings()) * static_cast<std::size_t>(points);
+        const float* g = table->data();
+        std::uint64_t state = 77;
+        double worst = 0.0;
+        int polyphase = 0;
+        for (int n = 0; n < 2000; ++n)
+        {
+            // Rates over the whole range, a quarter of them in the polyphase loop's 0.9 to 1.
+            const double rate = n % 4 == 0 ? 0.9 + 0.1 * testaudio::nextUniform(state) : 4.0 * testaudio::nextUniform(state);
+            polyphase += rate >= 0.9 && rate <= 1.0 ? 1 : 0;
+            const Fix p = fromDouble(1000.0 + 2000.0 * testaudio::nextUniform(state));
+            const double f = static_cast<double>(p.f) * 0x1p-64;
+            const double fc = SincReader::cutoff(rate);
+            const double w = reader.halfWidth(rate);
+            double sx = 0.0;
+            double sh = 0.0;
+            for (auto k = static_cast<int>(std::ceil(f - w)); k <= static_cast<int>(std::floor(f + w)); ++k)
+            {
+                const double at = std::abs(static_cast<double>(k) - f) * fc * points;
+                const std::size_t j = std::min(static_cast<std::size_t>(at), lastEntry);
+                const double weight = at - static_cast<double>(j);
+                const double h = static_cast<double>(g[j]) + weight * (static_cast<double>(g[j + 1]) - static_cast<double>(g[j]));
+                sx += h * static_cast<double>(noise[static_cast<std::size_t>(p.i + k)]);
+                sh += h;
+            }
+            const auto at = static_cast<std::size_t>(p.i);
+            const double got = reader.read(noise.data() + at, noise.data() + at, p.f, rate).left;
+            worst = std::max(worst, std::abs(got - sx / sh));
+        }
+        CAPTURE(points, worst, polyphase);
+        CHECK(polyphase >= 500);
+        CHECK(worst <= 2e-7);
+    }
 }
 
 TEST_CASE("SincReader: a StereoSpan read pads the source with zeros on both sides", "[reader]")

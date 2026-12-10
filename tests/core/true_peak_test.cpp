@@ -1,12 +1,15 @@
 // The true-peak meter of a print's source (T1.08; DESIGN 6.8.2, 6.8.5): 4x oversampling, so the Print panel
 // shows the inter-sample peaks a resample turns into sample peaks (4.4).
 
+#include "alloc_counter.h"
+
 #include "spool_core/TruePeak.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
@@ -120,4 +123,40 @@ TEST_CASE("True peak: silence reads 0 and no channels is refused", "[print]")
     CHECK(p.sample == 0.0);
     CHECK(p.truePeak == 0.0);
     CHECK_THROWS_AS(TruePeakMeter(0), std::invalid_argument);
+}
+
+TEST_CASE("True peak: process, finish and reset allocate nothing after construction", "[print][realtime]")
+{
+    // TruePeak.h promises it: the meter's work buffer is sized when it is made, and longer blocks are taken in
+    // pieces of 4096 frames, so no block size makes it grow. The blocks include one sample, odd sizes, both sides
+    // of a piece, a decoder's 65,536 frames (PrintService's) and the whole source at once.
+    const auto left = tone(200000, 997.0, 0.5, 0.2);
+    const auto right = tone(200000, kFs / 4.0, 0.9, std::numbers::pi / 4.0);
+    const Peaks reference = measure(left, right, 200000);
+
+    TruePeakMeter meter(2);
+    std::vector<Peaks> got;
+    got.reserve(8);
+    std::uint64_t allocations = 0;
+    for (const int block : {1, 37, 4096, 4097, 65536, 200000})
+    {
+        spool::test::AllocationCounter counter;
+        meter.reset();
+        for (std::size_t at = 0; at < left.size(); at += static_cast<std::size_t>(block))
+        {
+            const auto n = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(block), left.size() - at));
+            const float* ch[2] = {left.data() + at, right.data() + at};
+            meter.process(ch, n);
+        }
+        meter.finish();
+        allocations += counter.allocations();
+        got.push_back({meter.samplePeak(), meter.truePeak()});
+    }
+    CHECK(allocations == 0);
+    // The pieces change nothing: every block size reads the same peaks, bit for bit.
+    for (const Peaks& p : got)
+    {
+        CHECK(p.sample == reference.sample);
+        CHECK(p.truePeak == reference.truePeak);
+    }
 }

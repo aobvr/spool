@@ -37,8 +37,9 @@ namespace spool
         }
     }
 
-    SincTable::SincTable(int zeroCrossings, double attenuationDb)
+    SincTable::SincTable(int zeroCrossings, double attenuationDb, int pointsPerZeroCrossing)
         : zeroCrossings_(zeroCrossings),
+          pointsPerZeroCrossing_(pointsPerZeroCrossing),
           attenuationDb_(attenuationDb),
           beta_(kaiserBeta(attenuationDb))
     {
@@ -46,8 +47,10 @@ namespace spool
             throw std::invalid_argument("SincTable: zeroCrossings must be 1 to 64");
         if (!(attenuationDb > 0.0) || !std::isfinite(attenuationDb))
             throw std::invalid_argument("SincTable: attenuationDb must be positive and finite");
+        if (pointsPerZeroCrossing != kLivePointsPerZeroCrossing && pointsPerZeroCrossing != kPrintPointsPerZeroCrossing)
+            throw std::invalid_argument("SincTable: pointsPerZeroCrossing must be 512 or 4000");
 
-        constexpr int points = kPointsPerZeroCrossing;
+        const int points = pointsPerZeroCrossing;
         const int last = zeroCrossings * points; // the entry of u = Z
         // g(Z) = 0 and the guard entry after it stay zero.
         table_.assign(static_cast<std::size_t>(last) + 2, 0.0f);
@@ -79,13 +82,13 @@ namespace spool
 
     const SincTable& SincTable::live()
     {
-        static const SincTable table(32, 100.0);
+        static const SincTable table(32, 100.0, kLivePointsPerZeroCrossing);
         return table;
     }
 
     const SincTable& SincTable::print()
     {
-        static const SincTable table(64, 120.0);
+        static const SincTable table(64, 120.0, kPrintPointsPerZeroCrossing);
         return table;
     }
 }

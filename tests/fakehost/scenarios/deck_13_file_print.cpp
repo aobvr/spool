@@ -21,7 +21,7 @@
 // the source is a sum of partials up to 16 kHz under 50 ms raised-cosine gates, written as 32-bit float, and the
 // ideal print is that continuous signal evaluated at each output frame's source position m * rate. That is a
 // stricter reference than libsamplerate (tests/core/print_quality_test.cpp measures the print against both: rms
-// -120 to -137 dB against the exact signal, the same within a dB against libsamplerate).
+// -134 to -137 dB against the exact signal, within about 2 dB of that against libsamplerate).
 
 #include "Scenario.h"
 
@@ -64,10 +64,12 @@ namespace
     constexpr double kLead = 4800.0;                     // 100 ms of silence before the gate opens
     constexpr auto kWaitForPrints = std::chrono::seconds(300);
 
-    // The core-level figures against the exact signal were -119.9 dB rms and -119.6 dB peak at worst
-    // (print_quality_test.cpp); the same thresholds apply to the Deck's prints.
-    constexpr double kMaxRmsDb = -115.0;
-    constexpr double kMaxPeakDb = -114.0;
+    // Measured here on 2026-12-10 with the print kernel's 4000-point table, under both fake hosts alike: rms
+    // -135.3 / -135.8 dB and peak -131.1 / -131.6 dB over the middle 20 s, and the tail's peak -134.2 / -136.4 dB,
+    // at 15/14 / 14/15 (the 512-point table it had before gave -132.7 / -134.9, -127.8 / -131.6 and -131.6 /
+    // -136.6 dB). Each limit is the worst measured value plus 1 dB, to the tenth above.
+    constexpr double kMaxRmsDb = -134.3;
+    constexpr double kMaxPeakDb = -130.1;
 
     // The Deck's speed for a BPM pair: 1200 log2(to / from) cents.
     double centsFor(double from, double to)

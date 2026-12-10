@@ -90,7 +90,9 @@ namespace spool::print
 
         // channels: 1 or 2. blockFrames: the most frames one write() to a sink carries. Throws
         // std::invalid_argument when the channel count is not 1 or 2, blockFrames is not positive, or
-        // checkRate(rate) is not Ok. Allocates its buffers and builds the print kernel's table on first use.
+        // checkRate(rate) is not Ok. Allocates its buffers and fetches SincTable::print(); the first construction
+        // in the process builds that table (about 1 MB and 9 ms). So construct a Resampler on the print worker,
+        // never on an audio thread (SincTable.h: Threads).
         Resampler(double rate, int channels, int blockFrames = 4096);
 
         // Hands over source frames: channel c is channels[c][0 .. frames). Returns false if the sink refused a

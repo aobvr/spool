@@ -59,12 +59,17 @@ namespace spool
                 phases_[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(j)] =
                     static_cast<float>(c[static_cast<std::size_t>(j)] / sum);
         }
+
+        // Every buffer the meter uses, sized once: nothing after this allocates.
+        history_.assign(static_cast<std::size_t>(channels_), std::vector<float>(kTaps - 1, 0.0f));
+        work_.assign(static_cast<std::size_t>(kTaps - 1 + kPieceFrames), 0.0f);
         reset();
     }
 
     void TruePeakMeter::reset()
     {
-        history_.assign(static_cast<std::size_t>(channels_), std::vector<float>(kTaps - 1, 0.0f));
+        for (auto& history : history_)
+            std::fill(history.begin(), history.end(), 0.0f);
         samplePeak_ = 0.0;
         truePeak_ = 0.0;
         finished_ = false;
@@ -74,8 +79,10 @@ namespace spool
     {
         if (frames <= 0 || finished_)
             return;
+        // A piece at a time: each piece carries the channel's history into the next, so the cut changes nothing.
         for (int c = 0; c < channels_; ++c)
-            processChannel(c, channels[c], frames);
+            for (int at = 0; at < frames; at += kPieceFrames)
+                processChannel(c, channels[c] + at, std::min(kPieceFrames, frames - at));
     }
 
     void TruePeakMeter::finish()
@@ -83,7 +90,7 @@ namespace spool
         if (finished_)
             return;
         // Z zeros after the end bring the points between the last samples into the window.
-        const std::vector<float> zeros(kZeroCrossings, 0.0f);
+        constexpr std::array<float, kZeroCrossings> zeros{};
         for (int c = 0; c < channels_; ++c)
             processChannel(c, zeros.data(), kZeroCrossings);
         finished_ = true;
@@ -91,18 +98,18 @@ namespace spool
 
     void TruePeakMeter::processChannel(int channel, const float* input, int frames)
     {
-        // The window: the channel's history, then the new samples.
+        // The window: the channel's history, then the new samples (frames <= kPieceFrames, so it fits work_).
         auto& history = history_[static_cast<std::size_t>(channel)];
         const std::size_t keep = kTaps - 1;
-        work_.resize(keep + static_cast<std::size_t>(frames));
-        std::copy(history.begin(), history.end(), work_.begin());
-        std::copy(input, input + frames, work_.begin() + static_cast<std::ptrdiff_t>(keep));
+        float* const work = work_.data();
+        std::copy(history.begin(), history.end(), work);
+        std::copy(input, input + frames, work + keep);
 
         float samplePeak = static_cast<float>(samplePeak_);
         float truePeak = static_cast<float>(truePeak_);
         for (int n = 0; n < frames; ++n)
         {
-            const float* x = work_.data() + n; // the kTaps samples ending at the new one
+            const float* x = work + n; // the kTaps samples ending at the new one
             samplePeak = std::max(samplePeak, std::abs(input[n]));
             for (const auto& h : phases_)
             {
@@ -115,6 +122,7 @@ namespace spool
         samplePeak_ = samplePeak;
         truePeak_ = truePeak;
 
-        std::copy(work_.end() - static_cast<std::ptrdiff_t>(keep), work_.end(), history.begin());
+        // The window's last kTaps - 1 samples are the next piece's history.
+        std::copy(work + frames, work + frames + keep, history.begin());
     }
 }

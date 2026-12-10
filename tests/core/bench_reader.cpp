@@ -1,6 +1,7 @@
 // The reader benchmark (T1.05; DESIGN 7.6 and 13.3 "Benchmark"), label bench: the 64-tap reader must use
-// under 1 % of one core per stereo voice at 48 kHz at r = 1.12, and fails otherwise. The other rates and
-// the 128-tap print kernel are reported for information.
+// under 1 % of one core per stereo voice at 48 kHz at r = 1.12, and fails otherwise. The other rates, the
+// 128-tap print kernel (through its 4000-point table) and the time and memory each table takes to build are
+// reported for information.
 //
 // One stereo voice is one read per output sample at its own 64.64 position, through the pointer interface
 // a ring uses, with the position advanced by an exact 64.64 add per sample as a time map does. Each figure
@@ -164,5 +165,43 @@ TEST_CASE("Reader benchmark: other rates and the 128-tap print kernel", "[reader
         std::printf("%s\n", line.c_str());
         WARN(line);
         CHECK(printSeconds > 0.0);
+    }
+}
+
+TEST_CASE("Reader benchmark: building the live and the print table", "[reader][bench]")
+{
+    // SincTable::live() and print() build their tables on first use, which is never on an audio thread
+    // (SincTable.h): the Deck's engine fetches live() in its constructor, and a print resampler fetches print()
+    // on the print worker. Fresh tables of the same two kernels are timed here, best of 5, with the memory each
+    // holds. The fail line, a quarter of a second, only catches a build gone badly wrong.
+    struct Kernel
+    {
+        const char* name;
+        int zeroCrossings;
+        double attenuationDb;
+        int points;
+    };
+    for (const Kernel& k : {Kernel{"live", 32, 100.0, SincTable::kLivePointsPerZeroCrossing},
+                            Kernel{"print", 64, 120.0, SincTable::kPrintPointsPerZeroCrossing}})
+    {
+        double best = 1e9;
+        std::size_t bytes = 0;
+        for (int run = 0; run < 5; ++run)
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            const SincTable table(k.zeroCrossings, k.attenuationDb, k.points);
+            const auto t1 = std::chrono::steady_clock::now();
+            best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+            bytes = table.size() * sizeof(float);
+        }
+        char text[240];
+        std::snprintf(text, sizeof text,
+                      "%s table (%d taps, %d points per zero crossing): built in %.1f ms (best of 5), holds %zu bytes "
+                      "(%.2f MiB)",
+                      k.name, 2 * k.zeroCrossings, k.points, 1000.0 * best, bytes,
+                      static_cast<double>(bytes) / 1048576.0);
+        std::printf("%s\n", text);
+        WARN(text);
+        CHECK(best < 0.25);
     }
 }

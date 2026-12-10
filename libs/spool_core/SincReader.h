@@ -25,7 +25,9 @@ namespace spool
 
     // The position-addressed, variable-cutoff, Kaiser-windowed sinc reader of DESIGN 7.1. One reader serves
     // the Host (over its source ring), the Deck (over its capture ring) and Print (over a stream): the same
-    // kernel live and offline, 64 taps on SincTable::live() and 128 on SincTable::print().
+    // kernel live and offline, 64 taps on SincTable::live() (512 points per zero crossing) and 128 on
+    // SincTable::print() (4000 points). Each resolution has its own inner loops, with the resolution a
+    // compile-time constant; a read picks them by its table's resolution.
     //
     //     s     = 1 for rate >= 0.9; linear from 1 down to 0.95 between rate 0.9 and 0.8; 0.95 below 0.8
     //     fc    = min(1, 1 / rate) * s                rate = source samples advanced per output sample
@@ -52,6 +54,9 @@ namespace spool
     // samples of history and of lookahead around the whole position; for the live kernel that is 33 at rates
     // 0.9 to 1, 35 below them, 65 at 2x and maxHalfWidth() + 1 = 129 at 4x. A caller that keeps p + W at or
     // below its newest sample index (the Host's debug assertion of 6.4.3) never has a sample read beyond it.
+    //
+    // A SincReader is a one-pointer view of its table. Construct it where the table is fetched, in prepare or a
+    // constructor, and keep it: SincTable::live() and print() are never called on an audio thread (SincTable.h).
     class SincReader
     {
     public:
