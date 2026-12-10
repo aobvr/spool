@@ -1,0 +1,44 @@
+# tools\tools.lock: the pinned tools (PLAN 0 "Toolchain", PLAN T1.12). The pinned dependencies of the
+# build are in cmake\deps.cmake; this file pins the tools that are downloaded rather than built.
+#
+# Downloaded tools live in .tools\<name>\, which git ignores.
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\pluginval.ps1 -Fetch
+# downloads pluginval from the url below into .tools\pluginval and keeps it only if the archive has
+# exactly this size and SHA-256. Every run of tools\pluginval.ps1 checks pluginval.exe against
+# exe_sha256 before starting it, so a different or damaged copy is refused, never run.
+#
+# A new pin is a deliberate change: replace every value of the section together, after checking the
+# new release's notes, and run the pluginval label again.
+#
+# Format: "[section]" lines, then "key = value" lines. Lines starting with # are comments. Only
+# "disabled" may appear more than once in a section.
+
+[pluginval]
+# pluginval 2.0.0 beta 3 of 2026-10-14, the release PLAN T1.12 names. It was still the newest 2.0
+# pre-release when this was pinned on 2026-12-10. Release page:
+# https://github.com/Tracktion/pluginval/releases/tag/v2.0.0-beta3
+# sha256 is the archive's: it equals the digest GitHub publishes for the asset. The archive holds
+# pluginval.exe alone. Its "vst3 validator" test (strictness 5 and up) runs a copy of Steinberg's
+# validator built into pluginval.exe ("VST 3.7.14 Plug-in Validator"), not the one in [validator].
+version    = 2.0.0-beta3
+tag        = v2.0.0-beta3
+commit     = 37d6a37bc752606c524f7f3febffc73e0945a740
+url        = https://github.com/Tracktion/pluginval/releases/download/v2.0.0-beta3/pluginval_Windows.zip
+size       = 4212416
+sha256     = da158e918b60430c6a5223cd99cc2e746bda604e583258c400898caf4e95c523
+exe        = pluginval.exe
+exe_sha256 = f1ce09d84523ce72c20b03ac28f7f7ea5c316dc3209e501756ba39067fbf6ed6
+
+# Tests disabled as known false alarms (PLAN T1.12, DESIGN 13.7), one line per test:
+#   disabled = <the test's name exactly as pluginval prints it> | <why it is a false alarm>
+# tools\pluginval.ps1 passes the names to pluginval with --disabled-tests and prints each one with
+# its reason on every run.
+#
+# None is disabled. DESIGN 13.7's known false alarm (state restoration flagging JUCE's boolean
+# parameters) does not arise: the Deck's two-state parameters are two-step choice parameters.
+
+[validator]
+# Steinberg's validator is not downloaded. It is built from the pinned VST3 SDK 3.8.1
+# (cmake\deps.cmake) as the target "validator", into <build>\bin\validator.exe, and
+# tools\validator.ps1 runs it with -e. It has no switch that turns off a single test, and nothing
+# would be turned off: every one of its failures counts.
