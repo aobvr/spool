@@ -144,9 +144,10 @@ TEST_CASE("Units: the worked examples of 8.3 to the precision they are printed w
          "1.100000", "+10.000", "+1.650"},
         {"CDJ -10 %", units::ratioFromPercent(-10.0), 2, "0.90", 0, "-10", "-182.40", 3, "-1.824", nullptr, "396.00",
          "0.900000", "-10.000", "-1.824"},
-        // DESIGN 8.3 prints the semitones of +/-16 % as +2.570 / -3.019: the 2-decimal cents divided by 100 and
-        // rounded again. The exact values, 12 * log2(1.16) = +2.5694977 and 12 * log2(0.84) = -3.0184652,
-        // round to +2.569 and -3.018, which is what the display shows (8.4: the stored double, never the display).
+        // The semitones of +/-16 %: the exact values, 12 * log2(1.16) = +2.5694977 and 12 * log2(0.84) = -3.0184652,
+        // round to +2.569 and -3.018, which is what the display shows (8.4: the stored double, never the display),
+        // and what DESIGN 8.3 prints since Appendix E. Its old +2.570 / -3.019 were the 2-decimal cents divided by
+        // 100 and rounded again.
         {"CDJ +16 %", units::ratioFromPercent(16.0), 2, "1.16", 0, "+16", "+256.95", 3, "+2.569", nullptr, "510.40",
          "1.160000", "+16.000", "+2.569"},
         {"CDJ -16 %", units::ratioFromPercent(-16.0), 2, "0.84", 0, "-16", "-301.85", 3, "-3.018", nullptr, "369.60",
@@ -285,8 +286,8 @@ TEST_CASE("Units: the fader ranges of 8.5", "[units]")
         const char* highCents;
         const char* fineCents;  // 2 decimals
     };
-    // DESIGN 8.5 prints the 16 % span as +257.0 / -301.9 c: the 2-decimal cents of 8.3 (+256.95, -301.85)
-    // rounded again. The exact +256.9498 and -301.8465 round to +256.9 and -301.8.
+    // The 16 % span: the exact +256.9498 and -301.8465 c round to +256.9 and -301.8, as DESIGN 8.5 prints them
+    // since Appendix E. Its old +257.0 / -301.9 were the 2-decimal cents of 8.3 (+256.95, -301.85) rounded again.
     const Range ranges[] = {
         {units::FaderRange::Pct6, -6.0, 6.0, 0.02, "-107.1", "+100.9", "0.35"},
         {units::FaderRange::Pct8, -8.0, 8.0, 0.05, "-144.4", "+133.2", "0.87"},
