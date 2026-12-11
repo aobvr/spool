@@ -27,10 +27,11 @@ namespace spool::common
         // MS3: a Windows notification. MS1: the text is logged. Not for the audio thread.
         void show(const juce::String& title, const juce::String& text);
 
-        // 6.8.4: the standing line in TAPE with a speed, until a notified render.
+        // 6.8.4: the standing line in TAPE with a speed, until a notified render. "Notify about rendering mode" is on
+        // by default for a new VST3 in FL 26.2 (measure M7), so the line asks to check that it is still ticked.
         inline constexpr const char* kStandingExportWarning =
-            "FL has not yet told Spool when it exports. Switch to THRU before exporting, or tick Notify about "
-            "rendering mode in the wrapper and save it as a 'Spool Deck' preset.";
+            "FL has not yet told Spool when it exports. Switch to THRU before exporting, or check that Notify about "
+            "rendering mode is still ticked in the wrapper (FL's default).";
 
         // 6.8.4: while TAPE has a speed (the window fills in the BPM).
         inline constexpr const char* kExportLineFormat = "Export: FL's file is the %s BPM original. Spool writes the %s BPM print if armed.";

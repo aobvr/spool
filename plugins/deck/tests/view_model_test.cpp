@@ -14,6 +14,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -923,6 +924,24 @@ TEST_CASE("view-model: the instruction lines follow the mode the speed and the p
         CHECK(v.notes[0].text == common::notifications::kSpeedNotRenderedNote);
         CHECK(v.notes[1].bit == kNoteLateRenderDetection);
     }
+}
+
+TEST_CASE("view-model: the standing export warning asks to check that Notify is still ticked, and names no preset",
+          "[deck][view]")
+{
+    // 6.8.4, measure M7: FL 26.2 ticks "Notify about rendering mode" by default for a new VST3, so the warning shows
+    // only until the first notified render, or for a user who unticked the option. It asks to check the option, not to
+    // tick it and save a "Spool Deck" preset.
+    Inputs in = tapeAt(150.0, cents(140.0 / 150.0), EngineState::Behind);
+    in.status.standingWarning = 1;
+    const View v = makeView(in);
+    const auto warning = std::find_if(v.lines.begin(), v.lines.end(), [](const auto& line) {
+        return line.text.rfind("FL has not yet told Spool when it exports.", 0) == 0;
+    });
+    REQUIRE(warning != v.lines.end());
+    CHECK(warning->tone == Tone::Warning);
+    CHECK(warning->text == "FL has not yet told Spool when it exports. Switch to THRU before exporting, or check that "
+                           "Notify about rendering mode is still ticked in the wrapper (FL's default).");
 }
 
 TEST_CASE("view-model: resume placement role and print texts", "[deck][view]")

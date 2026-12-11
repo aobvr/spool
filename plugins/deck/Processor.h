@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace spool::deck
@@ -233,6 +234,8 @@ namespace spool::deck
         std::uint64_t ringRequests = 0;
         juce::String hostTrackName;
         bool trackNameKnown = false;
+        std::optional<juce::uint32> hostTrackColour;  // ARGB, as the host sent it
+        bool trackPropertiesSeen = false;             // updateTrackProperties has been called
        #if SPOOL_TEST_FEATURES
         int failRingBuilds = 0;              // failRingBuildsForTest()
        #endif

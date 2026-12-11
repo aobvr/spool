@@ -1,8 +1,9 @@
 // In-process tests of the Deck's processor and its parts (PLAN T1.09), label "deck": the render detectors (6.8.4),
 // the settings and state formats (11.2, 11.4), the speed parameter (6.14), and the processor's parameters, latency and
-// state without a host; in development builds also the event FIFO's one reader (6.11) and a failed ring build asked
-// for again (6.6.1). The fake host's scenarios (tests/fakehost/scenarios/deck_*.cpp) cover the processor in a real
-// VST3 host; log_test.cpp covers its log off the message thread.
+// state without a host; in development builds also the event FIFO's one reader (6.11), a failed ring build asked
+// for again (6.6.1) and the track name and colour taken in and logged only when they change (6.6.6). The fake host's
+// scenarios (tests/fakehost/scenarios/deck_*.cpp) cover the processor in a real VST3 host; log_test.cpp covers its log
+// off the message thread.
 
 #include "DeckSettings.h"
 #include "DeckState.h"
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
@@ -502,5 +504,54 @@ TEST_CASE("processor: a ring build that failed is asked for again when TAPE is c
     p->prepareToPlay(kRate, 512);
     p->setMode(DeckMode::Tape);
     CHECK(p->status().ringRequests == requestsAfterRetry + 2);
+}
+
+TEST_CASE("processor: the track name and colour are taken in and logged only when they change", "[deck][processor]")
+{
+    // 6.6.6, measure M28: FL 26.2 sends the track's name and colour at construction and again at every change, on the
+    // message thread, and repeats unchanged calls in bursts of up to 28 (at load, editor open and close, export start
+    // and end, latency changes). One line per change, and the placement follows every change.
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    const spool::test::deck::LogFolder logs("track-name-logs");
+    std::unique_ptr<juce::AudioProcessor> created(createPluginFilter());
+    auto* p = dynamic_cast<Processor*>(created.get());
+    REQUIRE(p != nullptr);
+
+    const auto send = [p](std::optional<juce::String> name, std::optional<juce::uint32> colour, int times) {
+        juce::AudioProcessor::TrackProperties properties;
+        properties.name = std::move(name);
+        properties.colourARGB = colour;
+        for (int i = 0; i < times; ++i)
+            p->updateTrackProperties(properties);
+    };
+    constexpr juce::uint32 kFlDefault = 0xFF716C63u; // FL 26.2's default track colour, RGB(113, 108, 99)
+    constexpr juce::uint32 kRed = 0xFFC83C28u;       // the colour set in the session's step 2m, RGB(200, 60, 40)
+
+    // A burst of 28 identical calls, as FL sends them: one line, and the Deck knows it is on the Master.
+    send("Master", kFlDefault, 28);
+    const juce::File file = spool::common::Log::currentFile();
+    REQUIRE(file.getParentDirectory() == logs.folder);
+    CHECK(occurrences(file.loadFileAsString(), "track name") == 1);
+    CHECK(occurrences(file.loadFileAsString(), "track name 'Master', colour 0xFF716C63") == 1);
+    CHECK(p->status().placement == static_cast<int>(Placement::Master));
+
+    // A rename reaches the placement and the log once, however often FL repeats it.
+    send("Probe gen", kFlDefault, 10);
+    CHECK(p->status().placement == static_cast<int>(Placement::Track));
+    CHECK(p->trackName() == "Probe gen");
+    // A new colour alone is a change too; then the Master's name again; then no name or colour at all.
+    send("Probe gen", kRed, 10);
+    send("Master", kRed, 2);
+    CHECK(p->status().placement == static_cast<int>(Placement::Master));
+    send(std::nullopt, std::nullopt, 3);
+    CHECK(p->status().placement == static_cast<int>(Placement::Unknown));
+    CHECK(p->status().trackNameKnown == 0);
+
+    const juce::String text = file.loadFileAsString();
+    CHECK(occurrences(text, "track name") == 5);
+    CHECK(occurrences(text, "track name 'Probe gen', colour 0xFF716C63") == 1);
+    CHECK(occurrences(text, "track name 'Probe gen', colour 0xFFC83C28") == 1);
+    CHECK(occurrences(text, "track name 'Master', colour 0xFFC83C28") == 1);
+    CHECK(occurrences(text, "track name not given, colour not given") == 1);
 }
 #endif

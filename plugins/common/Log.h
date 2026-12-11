@@ -19,8 +19,9 @@ namespace spool::common
     // is set (tests point it at the build tree), else %LOCALAPPDATA%\Spool\logs. The file is created by the first line
     // written, never before. Nothing is written while a plugin is constructed (11.4 rule 8): the processor logs nothing
     // in its constructor. It does log from its first host call that changes something, not only from prepareToPlay:
-    // setStateInformation, updateTrackProperties and the window's setMode, resumeTape and applySettings each log a
-    // line, so a host that restores a state at load makes the file before it activates the plugin.
+    // setStateInformation, updateTrackProperties (its first call, then each change of the name or colour) and the
+    // window's setMode, resumeTape and applySettings each log a line, so a host that restores a state at load makes the
+    // file before it activates the plugin.
     //
     // Threads (6.11, 7.8). write() may be called from any thread, the audio thread included (JUCE's assertions arrive
     // there through its logger):

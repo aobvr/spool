@@ -996,16 +996,25 @@ namespace spool::deck
 
     void Processor::updateTrackProperties(const TrackProperties& properties)
     {
-        bool known = false;
-        juce::String name;
+        // FL 26.2 sends the name and colour at construction and at every change, and repeats unchanged calls in bursts
+        // of up to 28 (6.6.6, measure M28): only a change is taken in and logged.
+        const bool known = properties.name.has_value();
+        const juce::String name = properties.name.value_or(juce::String());
         {
             const std::lock_guard<std::mutex> lock(settingsMutex);
-            trackNameKnown = properties.name.has_value();
-            hostTrackName = properties.name.value_or(juce::String());
-            known = trackNameKnown;
-            name = hostTrackName;
+            if (trackPropertiesSeen && known == trackNameKnown && name == hostTrackName
+                && properties.colourARGB == hostTrackColour)
+                return;
+            trackPropertiesSeen = true;
+            trackNameKnown = known;
+            hostTrackName = name;
+            hostTrackColour = properties.colourARGB;
         }
-        common::Log::write(prefix() + "track name " + (known ? "'" + name + "'" : juce::String("not given")));
+        const juce::String colour = properties.colourARGB.has_value()
+                                        ? "0x" + juce::String::toHexString(*properties.colourARGB).paddedLeft('0', 8).toUpperCase()
+                                        : juce::String("not given");
+        common::Log::write(prefix() + "track name " + (known ? "'" + name + "'" : juce::String("not given")) + ", colour "
+                           + colour);
     }
 
     juce::VST3ClientExtensions* Processor::getVST3ClientExtensions()
