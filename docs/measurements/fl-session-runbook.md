@@ -4,7 +4,7 @@ The script for T1.13's session in FL Studio 26.2 with the user, steps 1 to 7 of 
 
 The steps keep PLAN T1.13's numbers but run in the order 1, 2, 3, 5, 6, 7, 4: the command-line render comes last, because it needs FL closed, and FL's export settings, which every GUI export changes, are then restored once, after the last export.
 
-If the Deck's MS1 checklist (PLAN 3, T1.14) is walked in the same session, check its item 3 ("BEHIND grows 4.0 s per minute") in song mode, playing straight through an arrangement longer than the time measured. FL sends its loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again from 0. MS3's loop tracker (T3.01) removes this.
+If the Deck's MS1 checklist (PLAN 3, T1.14) is walked in the same session, check its item 3 ("BEHIND grows 4.0 s per minute") in song mode, playing straight through an arrangement longer than the time measured. FL 26.2 sends its loop points from the first block (M4, `fl-26.2.md`), and the MS1 Deck takes a jump onto them for the loop wrap, not a seek, so pattern mode should keep the lag too. It has not been walked, though, and behind plugins with more latency than the seek threshold (about 11 ms at 140 BPM) the wrap comes early (M20) and resyncs the head until MS3's loop tracker (T3.01).
 
 ## Rules for the whole session
 
@@ -71,13 +71,13 @@ reg query "HKCU\Software\Image-Line\FL Studio 26\General\WAVRenderForm" > build\
 Check the bridge with `fl_get_transport_status`. Note the local time at the start of each sequence. Unless stated, use `probe_gen.flp` first and then `probe_master.flp`.
 
 - **2a. Play and stop (M2, M25, M1).** Play 10 s, stop 5 s, play 10 s, stop.
-- **2b. Seek (M25, M15).** Play from bar 1; after 4 s seek to bar 9 with `fl_set_song_position`; play 5 s; stop.
+- **2b. Seek (M25, M15).** Play from bar 1; after 4 s seek forward to bar 4 with `fl_set_song_position`, then back to bar 2; play 5 s; stop. Keep both seeks inside the song: FL clamps a seek past the song's end (`probe_master.flp` ends at bar 5), and the bridge tool's mode table is off by one (`fl-26.2.md`, deviation 4), so check the position after each seek.
 - **2c. Song loop (M4).** Song mode, the loop over bars 1 to 4 on: play three passes (about 21 s at 140 BPM), stop. In `probe_master.flp`, set the detector's (Tag D) Capture to on before playing and back to off after stopping: its capture WAV goes to the log folder.
 - **2d. Pattern mode (M4).** `probe_gen.flp`, pattern mode: play pattern 1 for two passes, switch to pattern 2 while playing, two more passes, stop.
 - **2e. Tempo automation (M15).** In `probe_gen.flp`, an automation clip on the tempo, 140 to 150 over bars 1 to 2 (right-click the tempo display, "Create automation clip"). Play bars 1 to 4, stop. Delete the clip afterwards (or keep it in a copy of the project).
 - **2f. Slow tempo (M15).** Tempo 60, play 10 s, stop, tempo back to 140.
 - **2g. "Reset plugins on transport" on (M25).** Ask first: switch it on in Options > Audio settings, repeat 2a and 2b, then switch it **off** again (its value on this PC, step 1c).
-- **2h. A latent generator, "Use time offset" (M3).** In `probe_gen.flp`, the instrument's Latency to 1024 smp. Play from bar 1 for two bars, stop. Then the instrument's wrapper option "Use time offset" off, play again, stop; then back on. Instrument Latency back to 0.
+- **2h. A latent generator, "Use time offset" (M3).** In `probe_gen.flp`, the instrument's Latency to 1024 smp. Play from bar 1 for two bars, stop. Then the instrument's wrapper option "Use time offset" on (FL 26.2's default is off, M3), play again, stop; then back off. Instrument Latency back to 0.
 - **2i. Latent plugins before the Master detector (M20).** In `probe_master.flp`, slot 9 (Tag C) Latency 1024 smp: play one pass of the loop, stop. Then 0.25 s: play one pass, stop. Then back to 0.
 - **2j. Smart disable and tails (M6).** In `probe_gen.flp`: note "Allow smart disable" on the instrument (from 1e). Instrument Tail 10 s; a short note on the last beat of pattern 2; play bars 5 to 6, stop right after the note, wait 15 s. Then Tail "infinite", the same again. Then the Tag E effect on a mixer insert with no input, Signal "tone": play 10 s and stop 10 s. Settings back to Tail 0 and Signal off.
 - **2k. Main pitch (M11).** Ask first. While pattern 1 plays: FL's Main pitch knob (toolbar) to +1 semitone, then -1 semitone, then back to 0. Note the instrument channel's "Enable main pitch" (channel settings). Then in `probe_master.flp`, with the clip's channel in Resample mode (channel settings, time stretching), Main pitch +1 semitone: export once (WAV, step 3's settings) to `build\fl-session\<date>\mainpitch.wav`; Main pitch back to 0, clip channel back to its mode before.
@@ -91,7 +91,7 @@ After step 2, check that the probe is logging what is expected: `python tools\pr
 Every export: File > Export > WAV file, into `build\fl-session\<date>\`. Note the dialog's settings each time. Use 32-bit float, no dither, "Trim PDC silence" on (the default), tail "Leave remainder", unless stated.
 
 1. **Wrapper defaults (M7).** `probe_master.flp` with both probes' wrapper options untouched: export to `master-defaults.wav`.
-2. **"Notify about rendering mode" (M7).** Tick it in both probes' wrapper settings; export to `master-notify.wav`. Keep it ticked in the test project.
+2. **"Notify about rendering mode" (M7).** FL 26.2 ticks it by default for a new VST3, so step 3.1 already exported with it on. Untick it in both probes' wrapper settings; export to `master-notify-off.wav`; then tick it again and keep it ticked in the test project.
 3. **Tails at the song's end (M27).** `probe_gen.flp` with the instrument's Tail at 10 s and the note on the last beat (2j): export with "Leave remainder" to `gen-leave.wav`, then with "Cut remainder" to `gen-cut.wav`. Tail back to 0.
 4. **FL's last export folder (M27)**, read-only:
    ```

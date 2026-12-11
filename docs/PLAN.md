@@ -498,15 +498,15 @@ FL Studio 2026, in a test project, with the Deck on Master slot 10:
    - The range buttons 6, 8, 10, 16, WIDE and custom set the fader span.
    - Flipping "FL is at" asks its question.
 3. **Slower.** TAPE at RESULT 140 with FL at 150: BEHIND grows 4.0 s per minute against a stopwatch.
-   - Check this in song mode, playing straight through an arrangement longer than the time measured. FL sends its loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again from 0. MS3's loop tracker (T3.01) removes this.
+   - Check this in song mode, playing straight through an arrangement longer than the time measured. Pattern mode should keep the lag across wraps too, but it was not walked in FL: FL 26.2 sends its loop points from the first block, with the cycle flag on while playing (M4), and the MS1 Deck takes a jump onto them for the loop wrap, not a seek (core test "Corridor: the host's loop wrap is not a seek"). Behind plugins with more latency than the seek threshold (2.5 ticks, about 11 ms at 140 BPM) the wrap comes early, at a negative PPQ (M20), and the MS1 Deck takes it for a seek; MS3's loop tracker (T3.01) handles that.
    - Speed back to 0 shows HOLDING.
    - Return goes back to LOCKED with no click.
 4. **Faster.** TAPE at RESULT 160 shows "1.00x (STARVED)" with the fader's upper part shaded and the instruction line offering MS3's routes.
 5. **Stopped.** Stop shows "STOPPED: 1.00x". Play starts from rest.
-6. **Exports.**
-   - Before ticking "Notify about rendering mode", TAPE with a speed shows the standing export warning.
+6. **Exports.** "Notify about rendering mode" is ticked by default in FL 26.2 (M7); leave it so.
+   - Before the session's first export, TAPE with a speed shows the standing export warning.
    - Export with TAPE at -119 c: FL's file is the original, and nulls against an export with the Deck in THRU.
-   - Tick the option and save the FL preset "Spool Deck". Export again: the warning clears for the session.
+   - The warning clears for the session after that first, notified export (it did on 2026-12-11).
 7. **Print.** Drop FL's export on the Print panel. The format question appears once. PRINT writes `Documents\Spool\Prints\<project>\<project> <date> [140-150bpm +119c ...].wav`, 2:48.000 long for a 3:00 export. The tile shows both peaks and can be dragged to the Playlist (M16).
 8. **Reopening.** Save with TAPE engaged and reopen: the Deck is in THRU with "TAPE ...: resume".
 9. **Automation.** An automation clip on Speed: +/-8 % takes about half the clip's height.
@@ -790,6 +790,8 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 - **Automated checks:**
   - lookups across a full 300 s ring at 96 kHz with 1-sample and 21-sample block plans;
   - loop length exact for 4 bars at 140 (329,142.857 samples), with wraps split and unsplit, with and without host loop points;
+  - host loop points present from the first block with no loop at all (FL 26.2 then sends the whole song, and its cycle flag is the play flag): the points seed the loop length, but no loop is assumed until a wrap or the audio confirms one (M4);
+  - a detector behind a latent plugin, whose PPQ wraps `L` samples before the audio does, to the loop start minus `L`: the wrap is recognised, and the splice place comes from the audio and `Lambda`, not from the wrap block (M20);
   - provisional loops confirmed on repeating input and dropped on a user seek back.
 - **Done when** green.
 
@@ -819,7 +821,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
   - `LA` applied at stop (PENDING otherwise);
   - the report switch (latency `66 + LA`, with the reader at `d0` while stopped when it is on);
   - silence for `LA` after starts and seeks, and the BANK state with the sag;
-  - the offline rule `d0 = L_D`;
+  - the offline rule: `d0 = L_D` while the lookahead is not reported, `d0 = L_D + LA` while it is, because FL trims exactly the reported latency from the export's head (6.6.1, M5). `CorridorEngine::computeRestLag()` still rests at `L_D` in every offline render;
   - the automatic pre-roll `(Lambda + 1 beat)(1 - 1/r) + 20 ms` at a start at the remembered loop's start, or for a typed loop;
   - the data for fader-reachability shading (6.6.2, 6.6.3, 6.6.4).
 - **Files:** `CorridorEngine.*`, tests.
@@ -827,7 +829,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 - **Automated checks:**
   - bank lifetime equals `LA / (r - 1)` minus the sag within one sample;
   - PRE-ROLL of 0.51 / 0.96 / 0.89 / 1.72 s, then LOOP with no STARVED;
-  - an offline render ignores `LA`;
+  - an offline render ignores an unreported `LA` and keeps a reported one as delay;
   - a reported `LA` keeps a bus aligned while stopped.
 - **Done when** green.
 
@@ -840,7 +842,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
   - Bend;
   - Return on the next beat or bar as heard, behind the normalised crossfade;
   - latched trigger edges;
-  - offline planning from `d0 = L_D`.
+  - offline planning from the offline `d0` of 6.6.1: `L_D`, or `L_D + LA` while the lookahead is reported (M5).
   
   The parameters `stop`, `dip`, `bend` and `return` are wired in the Deck processor.
 - **Files:** `GesturePlan.*`, `plugins\deck\Processor.*`, tests.
@@ -858,10 +860,10 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 - **Goal** (6.8.3, 6.8.4):
   - **The capture.** Arming; the conditions; the capture FIFO with offline back-pressure; streaming into the print writer.
   - **End and length.** The end rules: offline only on mode exit, re-prepare, reset or destruction; a provisional finalise after 2 s idle, reopened and extended if the render resumes. The length check against the tag table's PPQ span, giving PRINT INCOMPLETE and a notification.
-  - **Head trim and names.** Head trim from presentation latency or PPQ, otherwise none with a note. The project-name field, prefilled from FL's main window title per M28. Renders under 10 s skipped.
+  - **Head trim and names.** Head trim (6.8.3 step 5) from the last input presentation latency received before the first offline block, never the output value (the device's latency) (M7); else from the first offline block that is playing and whose PPQ reaches the render's start within a small tolerance (M20); otherwise none, with a note. The project-name field (6.8.5), prefilled while empty from FL's main window title, read on the message thread at a file print as well as at render start, and never during a project load (construction, `setState`, the first prepare); the name is the text before " - FL Studio", without ".flp", and "FL Studio 2026" or "Rendering: ..." mean no name (M28). The file-print prefill belongs here too, although file prints shipped in MS1: MS1 item 7 printed to "untitled". Renders under 10 s skipped.
   - **Speed-moved note** at the start value.
-  - **EFFECT role.** As heard; tail equal to the ring capacity at activation; backlog and starve notes.
-  - **"Print FL's last export"** if M27 found where FL records the folder, otherwise Browse at the last folder.
+  - **EFFECT role.** As heard; tail equal to the ring capacity at activation, for other hosts; backlog and starve notes. FL 26.2 does not read the tail (M6), so an EFFECT-role export with "Leave remainder" must confirm that the backlog reaches FL's file (M27): MS3 manual checklist, item 10.
+  - **Browse at the last folder used.** There is no "Print FL's last export": M27 found no record of FL's last export folder.
   - **Pre-fader line** in the Print panel.
 - **Files:** `plugins\deck\PrintService.*`, `Processor.*`.
 - **Commands:** `cmd /c tools\test.cmd dev fakehost-deck` (scenarios 10, 11, 12).
@@ -954,6 +956,7 @@ FL Studio 2026:
 7. **A fader fade.** Automate a fade-out on the Master fader and export: the Print panel's pre-fader line is shown. Dropping FL's file gives the exact print.
 8. **Speed automation.** Automate the Deck's speed in MASTER role and export: the "not rendered" note appears, and FL's file is the original.
 9. **Key.** A dropped file shows its detected key with a confidence, and the key appears in the print's name.
+10. **EFFECT role.** With the Deck in EFFECT role, TAPE at RESULT 140 and the project at 150, export with "Leave remainder": FL's file runs on past the song's end until the slowed backlog has played out. FL 26.2 never asks for the tail (M6), so this is what keeps the backlog (M27).
 
 Live 12.1 (smoke): TAPE with a typed 4-bar loop in Session view. A wrong typed length shows LOOP NOT REPEATING.
 
@@ -979,7 +982,7 @@ Live 12.1 (smoke): TAPE with a typed 4-bar loop in Session view. A wrong typed l
   - the newest stamp wins at load;
   - "LINK unavailable (bridged)";
   - the Deck's THRU panel with "FL is at the new tempo": the roster and the ordered checklist of 6.9;
-  - the rewritten instruction lines (no Main pitch unless M11 cleared it).
+  - the rewritten instruction lines (no Main pitch: M11 found that it resamples Resample-mode clips).
 - **Files:** `plugins\common\LinkBlock.*`, both editors.
 - **Commands:** `cmd /c tools\test.cmd dev fakehost-host` and `cmd /c tools\test.cmd dev fakehost-deck`, with new scenarios `link.*`: two Hosts and a Deck in one fake-host process; edits propagate; stamps survive save and load without changing.
 - **Done when** green.
@@ -1001,12 +1004,13 @@ Live 12.1 (smoke): TAPE with a typed 4-bar loop in Session view. A wrong typed l
 
 ### T4.03 Adopt from FL presets
 
-- **Lane** C. **Depends on** T2.07, and M12 from T1.13. **Parallel with** T4.01.
+- **Lane** C. **Depends on** T2.07. (Its other dependency, M12 from T1.13, is met: FL's Replace re-targeted no automation.) **Parallel with** T4.01.
 - **Goal** (6.5.11). Drop an FL channel preset (`.fst`) of a VST3 instrument on an empty Host. The Host:
   1. parses the VST3 identity and the component and controller state;
   2. loads that plugin;
-  3. applies the state through the raw component and controller;
-  4. if M12 showed that FL re-targets automation by parameter index after Replace, lays out the slots so existing automation clips keep their targets.
+  3. applies the state through the raw component and controller.
+  
+  Adopt keeps its own slot order: FL re-targets no automation on Replace (M12), so there is nothing to lay out for existing clips.
 - **Files:** `plugins\host\FstImport.*`, tests with `.fst` files saved from FL for `TestSynth` and Serum 2.
 - **Commands:** `cmd /c tools\test.cmd dev fakehost-host` (scenario `adopt.*`).
 - **Done when** a `TestSynth` channel preset round-trips exactly (rendered output null below -120 dB at offset 0 after alignment by `L_H`). A Serum 2 channel preset adopted in FL shows every hosted parameter value equal to the native channel's, and sounds the same by ear. Serum's random phases rule out a null test there.
@@ -1198,7 +1202,7 @@ M19 is dropped with the Direct engine.
 | Risk | Effect | Absorbed by |
 |---|---|---|
 | The JUCE patch does not apply or misbehaves | T2.04 stalls | 6.5.3's unpatched fallback (64-channel buffers, a logging listener) lets MS2 ship. The patch becomes a follow-up task |
-| FL's render notification is off by default (M7) | Users could export TAPE output | MS1 already ships the three detectors, the standing warning and the FL preset |
+| A user unticks FL's render notification (on by default in FL 26.2, M7) | Users could export TAPE output | MS1 already ships the three detectors and the standing warning |
 | A synth fails inside the Host | That synth stays unwrapped | The matrix (T2.10) says which. Serum 2, Nexus and Spire are the acceptance set |
 | The in-FL fix loop is slow (serial, needs the user) | MS2 slips | Fake-host coverage first (T2.09). FL sessions are batched, and each fix is checked headless before the next FL session |
 | Measurements contradict an assumption | A default changes | DESIGN states the behaviour for either outcome. Only defaults and texts change |

@@ -37,6 +37,7 @@ Evidence marks:
 | [web] | Read in the named source |
 | [local] | A fact about this PC or this user from the user's own notes, read-only |
 | [measure Mn] | Not known. Item n of the measurement list (Appendix B). The design states what it does in either outcome |
+| [FL 26.2 Mn] | Answered: item n of the measurement list, measured in FL 26.2 on this PC on 2026-12-11. The answer and its evidence are in `docs/measurements/fl-26.2.md` |
 | MSn, Tn.mm | Milestone n and task n.mm of `docs/PLAN.md` |
 
 A number after a mark is the section in that document, and a second number is the item in that section: [J-user 9.6] is item 6 of section 9 of the user-value judgment; [J-user S1] is its session 1.
@@ -307,7 +308,7 @@ Every Deck feature is a path for `d` inside that corridor [P1 3.1]. The near wal
 | 12 s | 168 s | 100 s | 12 s |
 | whole 3:00 song | needs 12.0 s | needs 19.3 s | - |
 
-How much reported latency FL accepts on the Master, live and in export, is not documented and has not been measured [measure M5]. On the master the answer matters little, because the delay can stay inside the plugin, unreported (6.6.2).
+FL 26.2 took a reported Master latency of 1, 5, 12 and 30 s without re-activating the plugin. Up to 5 s it gave the next slot a PPQ exactly the latency behind, and "Trim PDC silence" removed exactly the latency from the export's head. At 12 and 30 s, longer than the loop, later slots got a wrong PPQ live [FL 26.2 M5]. On the master the answer matters little, because the delay can stay inside the plugin, unreported (6.6.2).
 
 **Slower, 150 -> 140 BPM** (`1 - r = 0.0667`). The sound falls behind FL's playhead at 4.0 s per minute. After a 3:00 song it is 12.0 s behind, holding 4.39 MiB of unplayed audio (48 kHz stereo float), and needs 12.86 s more to finish: the output lasts 192.86 s. Memory is never the limit; the ring size is. The default 60 s ring fills after 15 minutes at this ratio and after 2:00 at half speed (half speed for 3 minutes needs a 90 s ring, 33 MiB). What is lost is agreement with the playhead. [check, rev-dsp F21]
 
@@ -331,7 +332,7 @@ Both are jumps between equivalent positions of the loop, hidden by a short cross
   - the crossfade gains follow the measured correlation;
   - a splice whose correlation is below 0.9 is refused ("LOOP NOT REPEATING").
   
-  The splice error is then limited by the host's sample placement and by how identical the passes are; measurement M4 measures it in FL. For an ideal periodic signal it stays at the reader's floor, -106 dB or better, at r = 15/14, 14/15, 1.12, 2 and 0.5 [check, J-tech 5].
+  The splice error is then limited by the host's sample placement and by how identical the passes are. In FL 26.2 a looping clip's passes sat on whole samples, and at the whole-sample jump seven of eight 50 ms windows matched at a correlation of 1.000000 (-130.9 dB); the eighth held a sound only live playback carried, one frame earlier in the next pass (0.959) [FL 26.2 M4]. For an ideal periodic signal it stays at the reader's floor, -106 dB or better, at r = 15/14, 14/15, 1.12, 2 and 0.5 [check, J-tech 5].
 - Passes that differ (free-running LFOs, random phase) meet at the crossfade once per jump, at a level set by their correlation.
 - It does not help an export, which plays the song once.
 
@@ -403,11 +404,11 @@ So:
 | VST3 gives one tempo per block, no ramp [R-host 1.1]. FL's blocks follow its tick grid and buffer edges, so their lengths vary from block to block [R-host 1.3] | Tempo and automated values are knots at block starts. The ratio pipeline interpolates linearly between knots, a fixed delay `D` (the maximum block size) behind, then glides (7.3). A per-block ramp that assumes equal blocks is no better than holding the value on FL's blocks [rev-dsp F5] |
 | FL feeds variable blocks down to 1 sample; the fixed-size mode adds delay [R-host 1.3] | Everything is decided per sample, including the Deck's walls [rev-dsp F9]. No block-size assumptions. Tests replay FL-like block patterns |
 | Neither host has a dependable sample clock: FL's continuous time reads 0; Live's sample position jumps at tempo changes [R-host 0.16] | Only PPQ, tempo, the playing flag and our own sample counters are used |
-| In FL's pattern mode PPQ wraps at the pattern length; switching patterns moves it at once [R-host 1.3] | The Host passes it through (a synth is used to it). The Deck treats a backward jump as a provisional loop and confirms it from the audio |
+| In FL's pattern mode PPQ wraps at the pattern length [R-host 1.3]. A switch to a shorter pattern, inside its length, kept the position and changed only the loop points [FL 26.2 M4: one switch, by script] | The Host passes it through (a synth is used to it). The Deck treats a backward jump as a provisional loop and confirms it from the audio |
 | FL asks for state on a fresh instance before restoring it, and autosaves during playback; on this PC autosave is set to "Frequently" [rev-host 5]; Live reads parameter values back after a restore [R-host 5.1, 1.4] | `getState` is valid at any moment and never blocks; slot values are synced before a restore returns |
 | A latency change can interrupt playback, and Live may not apply it until the transport restarts [R-host 2.1, 2.3] | Each plugin reports one number that changes only while stopped (the Host's when its floor or `H` changes; the Deck's when the reported lookahead changes) |
 | An automated parameter must not move another automated parameter (Steinberg), and Live overwrites such parameters [R-host 6.3] | One automatable speed value per plugin. Units are editor views |
-| FL's Smart disable can stop a plugin it thinks is idle; it is on globally on this PC and off during rendering [R-host 4.3, rev-host 7] | The Host is note-driven (the case FL handles). The Deck reports an infinite tail in TAPE. "Untick Allow smart disable" is the documented fallback [measure M6] |
+| FL's Smart disable can stop a plugin it thinks is idle; it is on globally on this PC and off during rendering [R-host 4.3, rev-host 7] | The Host is note-driven (the case FL handles). The Deck reports an infinite tail in TAPE. "Untick Allow smart disable" is the documented fallback. In FL 26.2 Smart disable never stopped a probe (a generator ringing out after a stop, an effect sounding over silent input, three probes stopped and silent for 3 minutes), and FL never called `getTailSamples`; the probes' own "Smart disable" switch was not recorded [FL 26.2 M6] |
 | JUCE 9.0.7's VST3 hosting requires the message thread for a hosted plugin's prepare and state calls, takes a spin lock in its process call, and runs its own reset and re-prepare when the hosted plugin asks for a restart [web, rev-host H2] | The hosted instance has an explicit lifecycle state machine, a gate that never works on an instance the audio thread is inside, and owns the restart path through a patch (6.5.2, 6.5.3) |
 | FL's export renders the Master after its fader, track EQ and pan; insert slots come before them [rev-host H4] | The export sidecar says it is pre-fader; the dropped-file print is the exact route (6.8) |
 | FL unloads a VST3 module when its last instance goes, and on this PC a plugin thread that outlived its unload crashed FL three times on 2026-12-08 [rev-host H5, local] | Every thread is owned and joined; prints stream and finish inside the render; hosted modules are pinned (6.11) |
@@ -481,7 +482,7 @@ Why this, in the order the user's own answers rank things:
 | A background re-render driven by FL's command line | Still a render, and fragile: a second FL process (which on this PC forwards to the running FL and once replaced the user's open project [local]), plugin licences, the audio device [P3 11.2] |
 | A position loop, relocation detector or seek crossfade in the Host | Not needed when writer and reader share one map (4.7); they would add pitch deviation for nothing [P4 3.5, J-tech 5] |
 | Hosting FL itself as a plugin inside the Host | VST2 only, a DAW nested in a DAW in one process; a curiosity, not a plan [P4 12.5] |
-| REC (a real-time capture pass for printing) | Needed only if FL gives no render notification at all. Built only if measurement M7 says so [rev-pu PU33] |
+| REC (a real-time capture pass for printing) | Needed only if FL gave no render notification at all [rev-pu PU33]. FL 26.2 gives one, on by default [FL 26.2 M7], so it is not built |
 | A DJ-deck skin | On a live insert the Deck cannot be a CDJ going up; a deck skin makes that mismatch louder [rev-pu PU33] |
 | Most Deck policy options (QUEUE, PLAY OUT, BRAKE on stop, REFILL, quantise offset, return style, dip return, exponential stop curve, three declick modes) | The defaults cover every walked session; each option doubles a test case [rev-pu PU33]. Each can return on request without redesign |
 
@@ -574,7 +575,8 @@ Spool Deck:
                 +--> ring (60 s) --> reader voice A --+--> crossfade --> monitor trim --> out   (TAPE, real time and offline EFFECT role)
                 |    + tag table      reader voice B --+
                 |    rate = 2^(speed/1200) * gesture plan; corridor state machine; loop slip with checked splices
-                |    (offline MASTER role: rest at d0 = L_D, held speed ignored, gestures applied)
+                |    (offline MASTER role: rest at d0 = L_D, or L_D + LA with the lookahead reported (6.6.1);
+                |     held speed ignored, gestures applied)
                 |
                 +--> capture FIFO --> print writer thread: streaming 128-tap resample --> <name>.partial.wav --> rename   (armed export sidecar)
  dropped file ---------> decoder (worker) --> print writer: streaming resample --> <name>.partial.wav --> rename        (file print)
@@ -670,7 +672,7 @@ Properties, each a unit test (13.3):
 
 #### 6.4.4 Other rules
 
-- **Transport.** The map never stops. It advances whether or not the host is playing, so a key pressed while FL is stopped sounds after `L_H` samples at the tape pitch, and tails ring out. The virtual transport mirrors the host's play state and position. If the host reports no tempo while stopped, the last valid tempo is held [measure M2].
+- **Transport.** The map never stops. It advances whether or not the host is playing, so a key pressed while FL is stopped sounds after `L_H` samples at the tape pitch, and tails ring out. The virtual transport mirrors the host's play state and position. If the host reports no tempo while stopped, the last valid tempo is held. FL 26.2 sends tempo and PPQ in every stopped block. Its stopped tempo is FL's current tempo, which after a stop inside a tempo ramp stayed at the last played value for 24.9 s [FL 26.2 M2].
 - **Discontinuities.** A host PPQ that differs from the previous block's PPQ advanced at the previous block's tempo by more than the larger of 1/192 beat and 1 ms is a discontinuity, as is a transport start. It resets the control knots, so a tempo step at a loop wrap stays a step, as it is for a Resample clip, and it re-anchors `vtime`. Nothing is relocated or crossfaded: the next chunk is seeded with the host's new PPQ, so the hosted plugin sees the jump it would see natively.
 - **What the hosted plugin is told.**
   - PPQ: the host's, at the chunk's first sample.
@@ -698,7 +700,7 @@ JUCE's hosting classes do the VST3 work (`AudioPluginFormatManager`, `VST3Plugin
 - **Remembering where plugins are.** A UID-to-path map in the settings file is kept from successful loads. Relocating a missing plugin consults it first, then a file-name match. It never mass-loads modules.
 - **Creation.** The hosted plugin is created at the host's sample rate and maximum block size, with a stereo main output and every other bus disabled. A mono-only instrument is copied to both channels.
 - **Scratch buffers.** They are preallocated for 64 channels. Every call passes buffers sized from the hosted instance's current channel totals, re-read after every lifecycle event, JUCE-initiated ones included. Only the main bus is read [rev-host H2].
-- **Block size.** `maxHostedBlock` is the host's maximum block size. A larger need (a full-size block at `rho > 1`) is split into several calls, each with its own PPQ.
+- **Block size.** `maxHostedBlock` is the block size the hosted plugin was last prepared with: the host's maximum block at that time, since a later change of the maximum block alone does not re-prepare it (6.5.2). A larger need (a full-size block at `rho > 1`, or a host block above `maxHostedBlock`) is split into several calls, each with its own PPQ.
 - **Pinning.** After the first successful load of a module, its DLL is pinned for the life of the process (`GetModuleHandleExW` with `GET_MODULE_HANDLE_EX_FLAG_PIN`). JUCE 9.0.7 reference-counts hosted modules and unloads them when the last hosted instance goes. A synth that leaks a thread, as Splice Bridge did on this PC, would then crash FL at that moment [rev-host H5, local].
 
 #### 6.5.2 Lifecycle state machine and the audio gate
@@ -735,9 +737,9 @@ Outer callbacks, by the thread they arrive on:
 
 | Outer callback | On the message thread | On any other thread |
 |---|---|---|
-| `prepareToPlay(fs, maxBlock)` | If the rate, maximum block and offline mode are unchanged: nothing (Live re-activates on every latency change, FL on render-mode changes) [rev-host m16]. Otherwise close the gate, release and re-prepare the hosted plugin with the host's offline mode, allocate rings, open the gate | Allocate our own rings; post the hosted re-prepare to the message thread; the gate stays closed until it is done |
+| `prepareToPlay(fs, maxBlock)` | If the rate and offline mode are unchanged: the hosted plugin is not re-prepared, whatever the maximum block. A larger maximum block only resizes our own rings and is met by splitting the hosted calls (6.5.1). Live re-activates on every latency change [rev-host m16]. FL activates twice at each end of an export (4096 real time, then 4096 offline; after it, 4096 real time, then 1024 real time), so keying on the maximum block would re-prepare the hosted plugin four times per export, where this rule leaves two [FL 26.2 M26]. With Notify off, FL sends no offline setup at all [FL 26.2 M7]. Otherwise close the gate, release and re-prepare the hosted plugin with the host's offline mode, allocate rings, open the gate | Allocate our own rings; post the hosted re-prepare to the message thread; the gate stays closed until it is done |
 | `releaseResources` | Close the gate; forward | Close the gate; post the forward |
-| `reset` (JUCE's mapping of VST3 `setProcessing(false)`, which may arrive on the processing thread and must be light) | Forward as the hosted plugin's raw `IAudioProcessor::setProcessing(false)` then `(true)`, on the same thread; clear our source ring behind a 5 ms fade. Never JUCE's hosted `reset()`, which is a full deactivate and reactivate [rev-host m2] | Same, on that thread |
+| `reset` (JUCE's mapping of VST3 `setProcessing(false)`, which may arrive on the processing thread and must be light) | Forward as the hosted plugin's raw `IAudioProcessor::setProcessing(false)` then `(true)`, on the same thread; clear our source ring behind a 5 ms fade. Never JUCE's hosted `reset()`, which is a full deactivate and reactivate [rev-host m2]. FL 26.2 sent every reset on the message thread (23,658 of 23,658). With "Reset plugins on transport" off it sent none at starts, stops, seeks or wraps; with it on, one 3.5 to 27.5 ms before each start or position change. It also resets while stopped when the export window opens, around exports and when MIDI settings change. It can send thousands in seconds (7,733 in 6.176 s, with process calls between them) [FL 26.2 M25]. So the forward never allocates, waits or restarts work per call: resets that arrive with no `process` call between them are merged into one forward (one hosted pair, one ring clear) | Same, on that thread |
 | `getStateInformation` | Write our chunks with the cached hosted blob, refreshing it first only if the hosted plugin has reported a change since (below) | Write our chunks with the **cached** hosted blob. Never touches the hosted plugin |
 | `setStateInformation` | Parse; apply our settings; create or reuse the instance **synchronously**, apply its state, prepare it if we are prepared, bind slots, sync slot values; return. Our own latency notice is posted to run after the call returns, so the host cannot re-enter us mid-restore [rev-host H2] | Parse; apply our settings; keep the hosted blob as pending (it is what `getState` returns meanwhile); post the load to the message thread |
 
@@ -749,7 +751,7 @@ Outer callbacks, by the thread they arrive on:
 - the transport stops;
 - our own message-thread `getState`, if a change was reported.
 
-It is never refreshed while a call into the hosted plugin is on the stack, which also keeps us out of a hosted plugin's own modal dialogs. Until the hosted plugin reports a change, `getState` returns the restored blob byte for byte, so an unchanged patch round-trips exactly. v1 polled every 2 s, which hitched the UI with large states and changed the bytes for unchanged patches. Which threads FL and Live actually use is on the measurement list [measure M1]; the table is correct either way.
+It is never refreshed while a call into the hosted plugin is on the stack, which also keeps us out of a hosted plugin's own modal dialogs. Until the hosted plugin reports a change, `getState` returns the restored blob byte for byte, so an unchanged patch round-trips exactly. v1 polled every 2 s, which hitched the UI with large states and changed the bytes for unchanged patches. FL 26.2 makes every lifecycle and state call on its main thread, which is JUCE's message thread, in the GUI and in a command-line render. It did not use the other column in any of the 18 logs [FL 26.2 M1], and `getState` came only there (65 of 65 calls) [FL 26.2 M17]. The other column stays for Live (MS5) and for FL paths not tried. The deadlock case of the first paragraph did not arise in FL.
 
 Replacing or removing the hosted plugin: fade out 5 ms, close the gate, do the work, clear the ring, open the gate, fade in 2 ms. **Destruction** of a hosted instance always happens on the message thread, asynchronously when our own destructor runs elsewhere, editor first. JUCE's hosted destructor calls `MessageManager::callSync` and asserts that the editor is already gone [rev-host m16].
 
@@ -791,17 +793,17 @@ Without the patch the design still holds, more crudely: 64-channel scratch buffe
 
 - JUCE sets the outer processor's offline flag on every block from the host's process mode. The Host forwards it on every block with `hosted->setNonRealtime(...)`, and JUCE then sets the process mode on each hosted call, so synths that read it per block switch quality.
 - Synths that read the mode only at activation get a re-prepare, but only when our outer setup or prepare arrives on the message thread, where it runs synchronously. JUCE 9.0.7's hosted prepare returns early when the rate and block size are unchanged, so the re-prepare releases first.
-- When the outer setup arrives on another thread, the mode is forwarded per block only, and the log says "offline mode not forwarded at setup".
+- When the outer setup arrives on another thread, the mode is forwarded per block only, and the log says "offline mode not forwarded at setup". FL 26.2 did not take this branch in any of the 30 render runs [FL 26.2 M26]; it stays for other hosts.
 
 The reason for this split: in FL, JUCE holds a per-instance lock across `process`, `setActive` and the bus calls. Waiting on the audio thread for a message-thread re-prepare could therefore stall for its whole time-out if FL's main thread touched the same instance meanwhile.
 
-**If a render starts while the hosted plugin is still `LOADING`, or while a required re-prepare (a changed rate or block size) is still pending:**
+**If a render starts while the hosted plugin is still `LOADING`, or while a required re-prepare (a changed rate or offline mode, 6.5.2) is still pending:**
 
 1. If the rendering thread is the message thread, the pending load is run right there, synchronously.
-2. Otherwise the audio thread waits for `READY` on an event, up to 20 s in total. This is the only wait, and it applies only in an offline render to a plugin that is not yet ready. An unchanged setup never re-prepares (6.5.2), so in practice it covers a slow load. If FL's main thread were to block on JUCE's FL lock during the wait, the cap ends it as RENDER INCOMPLETE rather than a hang; measurement M26 says how often that can arise.
+2. Otherwise the audio thread waits for `READY` on an event, up to 20 s in total. This is the only wait, and it applies only in an offline render to a plugin that is not yet ready. An unchanged setup never re-prepares (6.5.2), so in practice it covers a slow load. If FL's main thread were to block on JUCE's FL lock during the wait, the cap ends it as RENDER INCOMPLETE rather than a hang. In FL 26.2's 30 render runs FL's main thread made no call into the plugin during a render, so the stall did not arise [FL 26.2 M26]. The renders were short (16.9 to 248.1 ms) with light probes, so the cap stays.
 3. If that fails, the instance raises a sticky error, "RENDER INCOMPLETE: <plugin> was not loaded". It is shown in red in the window until dismissed, written to the log, and raised as a Windows notification (8.8). It is never a quiet silent part.
 
-A restore that arrives on the message thread loads synchronously. So if FL restores state on its main thread (expected; [measure M1]), the wait never triggers. The proof is a test either way: FL's command-line render of a saved project from a cold start, with a slow-loading fixture (13.5).
+A restore that arrives on the message thread loads synchronously. FL 26.2 restores state on its main thread [FL 26.2 M1]: in command-line renders `setState` came 185.7 to 210.5 ms before the first render block. So the wait never triggers for a restore. The proof is a test either way: FL's command-line render of a saved project from a cold start, with a slow-loading fixture (13.5).
 
 #### 6.5.6 Crash safety
 
@@ -843,7 +845,7 @@ A wrapped synth that cannot be automated from FL will not replace the normal cha
 | MIDI out of the hosted plugin | Dropped |
 | **Keep key** (setting, off by default) | Incoming notes are transposed by `-n` semitones, where `n = floor(total / 100 + 0.5)` is the nearest semitone of the total ratio, so the part sounds in the written key with only the tape character and the cents remainder left. Each note-off is transposed like its own note-on, even if `n` has changed in between. It is a note-number offset, built in MS2 because writing against the beat with a transposed piano roll is daily friction [rev-pu PU25] |
 
-A steady non-zero pitch bend held for more than two seconds while the instance is in TEMPO lock raises a hint: "Constant pitch bend on this channel. If FL's Main pitch is on, untick Enable main pitch for this channel, or the part is shifted twice" [measure M11].
+A steady non-zero pitch bend held for more than two seconds while the instance is in TEMPO lock raises a hint: "Constant pitch bend on this channel. If FL's Main pitch is on, untick Enable main pitch for this channel, or the part is shifted twice". "Held" is judged from the last bend received: the hint fires 2 s after a non-zero bend that no centre bend has followed, because FL sends Main pitch as one pitch-bend message per change and nothing while the value holds [FL 26.2 M11]. The hint can add that FL scales Main pitch for a +/-2-semitone bend range (100 c = 4096, no range message), so a hosted synth with another bend range is shifted by a different amount than the clips.
 
 #### 6.5.9 The hosted editor
 
@@ -874,14 +876,15 @@ How each is introduced:
 
 The re-render pain is on parts that already exist (127 Serum 2 instances in the last 55 projects), so an empty Host is not enough [rev-pu PU8].
 
-- **MS2, the recipe.** The empty Host window shows the steps, refined by measurement M12 (does FL's Replace keep notes and automation links):
+- **MS2, the recipe.** The empty Host window shows the steps. FL's Replace keeps the notes and drops the automation links [FL 26.2 M12: Hive, one clip on one parameter]:
   1. In the old channel, save the patch with the synth's own browser.
-  2. Right-click the channel, Replace, Spool Host.
-  3. Pick the synth in the Host.
-  4. Load the patch.
-  5. Re-point automation through Last tweaked.
+  2. Save the project. Replace crashed FL once, with the fault in Serum 2 2.1.5.0 [FL 26.2 M12].
+  3. Right-click the channel, Replace, Spool Host.
+  4. Pick the synth in the Host.
+  5. Load the patch.
+  6. Re-point automation through Last tweaked. Each clip keeps its old name (for example "Hive - Volume"), which says which hosted parameter to move.
 - **MS2, `.vstpreset` in and out.** Drop a `.vstpreset` on the Host to load it into the hosted plugin. "Unwrap" saves the hosted patch as a `.vstpreset`, so a part can leave a Host as easily as it entered.
-- **MS4, Adopt.** Drop the old channel's FL preset (`.fst`, from "Save preset as") on an empty Host. The Host reads the VST3 identity and the component and controller state inside it, loads that plugin, and applies the state. FL's wrapper state layout is already decoded in the user's own FL tools [local], which removes the "risky" label P4 gave this. If M12 shows that FL re-targets automation by parameter index after Replace, Adopt also lays out the slots so existing automation clips keep their targets.
+- **MS4, Adopt.** Drop the old channel's FL preset (`.fst`, from "Save preset as") on an empty Host. The Host reads the VST3 identity and the component and controller state inside it, loads that plugin, and applies the state. FL's wrapper state layout is already decoded in the user's own FL tools [local], which removes the "risky" label P4 gave this. FL's Replace re-targets no automation [FL 26.2 M12], so Adopt keeps its own slot order.
 
 #### 6.5.12 Bypass
 
@@ -905,24 +908,29 @@ Material timed by notes or by the virtual transport stays in time at any ratio; 
 - **The near wall is the reported latency.** `d >= L_D = 66`, so the bank is `d - L_D` exactly, and the output is never earlier than the latency the host compensates [rev-dsp F10]. The kernel's own need, `W + 1`, is at most 65 in the Deck's rate range of 0 to 2.
 - **Resting lag.**
   - `d0 = L_D + LA * fs` while the transport plays in real time.
-  - `d0 = L_D` in an offline render, whatever `LA` is [rev-pu PU3].
+  - In an offline render, `d0 = L_D` while the lookahead is not reported [rev-pu PU3], and `d0 = L_D + LA * fs` while it is. FL removes exactly the reported latency from the export's head ("Trim PDC silence", on by default here), so with `d0 = L_D` a reported lookahead would cut the first `LA` of the song [FL 26.2 M5].
   - `d0 = L_D` while the transport is stopped, unless the lookahead is reported to the host. In that case the reader stays at `L_D + LA` even while stopped, so a bus stays aligned with the compensation the host applies [rev-dsp F18].
   
   At rest and at ratio 1 the output is the input delayed by `d0`, bit for bit.
 - **Rate.** Per sample, `2^(c / 1200) * gesture factor`, where `c` is the knot-interpolated, smoothed speed in cents (7.3) and the gesture factor comes from the planner (6.7). It is clamped to 0 .. 2.
 - **Tag table.** It stores entries by write position, not per block. There is one entry every 256 written samples, plus one at every discontinuity (start, stop, seek, wrap) and every tempo step larger than 0.01 BPM. Each entry is `{w, PPQ, tempo, playing}`, and PPQ inside a stride is interpolated from the tempo. It is sized from the ring: `C * fs / 256` entries plus 4,096 for discontinuities, which is 2.8 MB at 300 s and 96 kHz. v1's 8,192 per-block entries covered only 3.9 to 37 s of a 60 to 300 s ring on FL's small blocks [rev-host H6, rev-dsp F8]. Looking up `p` gives the musical position of the audio under the read head. It drives "hearing bar 37.2 / FL at 39.7", the age display, the loop position and "as heard" quantising.
+  
+  The PPQ is tagged as the host sends it. Behind latent plugins FL already gives the Deck the PPQ of its input, so nothing is subtracted [FL 26.2 M20]. With `L` the latency of the plugins before the Deck, three rules follow from the same measurement:
+  - the host's sample position is never used: in a delayed slot it runs 214 to 429 samples ahead of the PPQ until the first wrap, and it wraps at another block than the PPQ;
+  - a backward jump followed by a negative PPQ is a wrap seen `L` early; the audio wraps `L` later;
+  - the PPQ keeps running for about `L` after a stop, while the delayed audio plays out.
 - **`wD`.** The write index of the last discontinuity (transport start, seek, flush). The reader never reads audio older than `wD - d0`. Audio before `wD` belongs to another place in the song, except the `d0` samples just before a transport start: those are the delayed input that THRU would play too, so TAPE at unity equals THRU at every start [rev-dsp F18].
 
 #### 6.6.2 Lookahead
 
-`LA` is one explicit setting, 0 by default. A change is applied only while the transport is stopped; otherwise the window shows it as PENDING. After a start or a seek in real time, the output is silent for `LA` while the bank fills, then plays; the bank then lasts `LA / (r - 1)`. In an offline render the lookahead is ignored (6.6.1), so an export is never shifted by a lookahead left set for auditioning.
+`LA` is one explicit setting, 0 by default. A change is applied only while the transport is stopped; otherwise the window shows it as PENDING. After a start or a seek in real time, the output is silent for `LA` while the bank fills, then plays; the bank then lasts `LA / (r - 1)`. In an offline render an unreported lookahead is ignored (6.6.1), so an export is never shifted by a lookahead left set for auditioning. A reported lookahead stays as real delay, because FL trims exactly the reported latency from the export's head [FL 26.2 M5].
 
 `Report lookahead to host` is **off by default**:
 
 - **Off.** The Deck reports 66 samples and simply runs `LA` late. On the master that is plain output delay, and FL's manual says a delaying plugin on the Master needs no compensation [P1 3.7, J-tech 5].
 - **On.** The Deck reports `66 + LA`, so the host aligns the other tracks. A Deck on a bus needs this for exact tape starts; keep it at 0.5 s or less there.
 
-The default flips to on for small values only if FL and Live are measured to handle it cleanly [measure M5].
+It stays off by default for now. FL 26.2 handled a reported Master latency cleanly up to 5 s: no re-activation, the next slot's PPQ shifted by exactly the latency, and the export trimmed by exactly the latency [FL 26.2 M5]. But on the Master nothing after the Deck needs aligning, a bus was not measured, and Live is measured in MS5. A reportable lookahead stays far below any loop length, because at 12 s and 30 s, longer than the loop, FL gave later slots a wrong PPQ live [FL 26.2 M5].
 
 #### 6.6.3 The corridor state machine (TAPE)
 
@@ -957,11 +965,11 @@ Relocations (a second reader voice starts at the new position and the two crossf
 #### 6.6.4 Loop slip
 
 - **Loop length in beats** comes from, in order:
-  1. the host's loop points when it supplies them (FL only after the first loop [R-host 1.3]);
+  1. the host's loop points. FL 26.2 sends them in every block from the first, also with no loop (they then span the whole song), and its cycle flag is just the play flag [FL 26.2 M4]. So they can seed the loop length, and the MS1 Deck already takes a jump onto them for the loop wrap rather than a seek (6.6.5), but they do not prove looping: a wrap or the audio must confirm them;
   2. an observed wrap, where `expected PPQ - reported PPQ` at a backward jump is the loop length whether or not the host split the block at the wrap;
   3. a typed length in bars, which Live's Session view needs because clip loops are invisible to plugins there [R-host 1.4].
   
-  A value within 0.001 beat of a 16th-note multiple is snapped to it.
+  A value within 0.001 beat of a 16th-note multiple is snapped to it. Behind latent plugins the PPQ wraps `L` samples before the audio does [FL 26.2 M20], so the splice place is taken from the audio and `Lambda`, never from the wrap block.
 - **A backward jump is a provisional loop.** It does not resync [rev-dsp F7]. It is confirmed when the audio after the jump matches the audio one span earlier (normalised correlation of at least 0.9 over 50 ms), and dropped (resync) if it does not or if the next wrap shows a different span. This also checks a typed Session-view length: a wrong one shows LOOP NOT REPEATING instead of splicing unrelated audio under a TRUE VARISPEED badge.
 - **`Lambda` in samples** is `beats * 60 * fs / Bh`, kept as a `Fix`. It is never a wrap-to-wrap sample count, which alternates between two integers [J-tech 8.8]. Slip needs a constant tempo across the pass; if the tempo moved inside the last pass, slip is off and the window says so.
 - **Permission to slip:** `Lambda` known, and at least `Lambda` plus one crossfade of contiguous audio recorded since `wD`. If that history already exists when a speed-up is engaged (the loop has been playing at unity), slip can start at once. `Lambda` must also fit in the ring with a second to spare. A 32-bar loop at 125 BPM is 61.4 s, so the window then says "loop longer than the ring" and offers to enlarge it at the next stop.
@@ -972,7 +980,7 @@ Relocations (a second reader voice starts at the new position and the two crossf
   - the crossfade gains are set from `c` so that `ga^2 + gb^2 + 2 c ga gb = 1` along the fade;
   - with `c` below 0.9 the splice is refused and the window says LOOP NOT REPEATING. At the near wall that means STARVED; at the far wall it means a resync.
   
-  The search reads both segments with the same sinc reader, about 0.6 M multiply-adds once per splice.
+  The search reads both segments with the same sinc reader, about 0.6 M multiply-adds once per splice. FL 26.2 bears out the observed-wrap rule, the 0.9 threshold and the +/-2-sample tuning: its wraps are jumps of the loop length at block boundaries, its passes and notes sit on whole samples (329,142 or 329,143 samples apart around the 329,142.857 period), and at the whole jump seven of eight 50 ms windows of a looping clip matched at 1.000000 [FL 26.2 M4].
 - **If the next wrap contradicts `Lambda`** (a different span, a pattern switch, a seek), loop mode drops, the reader resyncs, and detection starts again. The PRIMING line then gives the cause.
 - The window always shows the age of the audio being heard and the bar it comes from. A "Re-prime" button flushes and starts over (anti-goal X2).
 
@@ -982,7 +990,8 @@ Relocations (a second reader voice starts at the new position and the two crossf
 |---|---|
 | Transport start | `wD = w`; the reader sits at `d0` and may read the `d0` samples before `wD`. Then one of three things: a pre-roll (6.6.4), silence for `LA`, or straight audio |
 | Transport stop | 10 ms fade, flush, STOPPED. (v1's Play out and Brake options are not built [rev-pu PU33]) |
-| Seek while playing | A PPQ jump that is not the known loop wrap counts as a seek. The jump must exceed the larger of 10 ms and 2.5 host ticks, and the mismatch must persist into the next block. This keeps tick-quantised PPQ in slow projects from faking seeks: one 96-PPQ tick is 10.4 ms at 60 BPM [rev-dsp F18]. A seek means resync: the lag returns to rest and the bank refills |
+| While stopped | The PPQ is the restart position. It moves only when the song position or the song/pattern mode changes, and at a stop it jumps there in the same block in which the playing flag clears [FL 26.2 M2]. So STOPPED is keyed on the playing flag, and a PPQ change while stopped is never counted as a seek. The stopped tempo is not taken as the tempo at the restart position: after a stop inside a tempo ramp FL kept the last played tempo for 24.9 s, and a readout with SOURCE on "= host" that took it would show that stale value [FL 26.2 M2]. A Deck after a latent plugin sees starts and stops late by exactly that latency (FL's delay compensation), so it enters STOPPED that much later [FL 26.2 M2] |
+| Seek while playing | A PPQ jump that is not the known loop wrap counts as a seek. The jump must exceed the larger of 10 ms and 2.5 host ticks, and the mismatch must persist into the next block. The 2.5-tick term keeps tick-quantised PPQ in slow projects from faking seeks in hosts that quantise: one 96-PPQ tick is 10.4 ms at 60 BPM [rev-dsp F18], and 13.4 scenario 9 is the guard. FL 26.2's PPQ is not tick-quantised (exact at 60 BPM): outside wraps and seeks it stayed within 0.0199 sample of the running count, a clamped wrap left the next block up to 0.43 sample low, and the largest other step was +14.0 samples (0.29 ms, in the block after a wrap where the tempo fell from 150 to 140.013) [FL 26.2 M15]. So 10 ms leaves a wide margin. A seek means resync: the lag returns to rest and the bank refills |
 | Host tempo change | No effect on the ratio: the tempo change is inside the audio and is scaled with it. With SOURCE on "= host", the RESULT readout follows and the window says so (6.2) |
 | A `reset` from the host, or a gap in `process` calls | Treated as a seek |
 | Mode or lookahead change while playing | THRU <-> TAPE: at once, behind a 10 ms crossfade (same latency, and at rest the two outputs are identical). A lookahead change: PENDING until the transport stops |
@@ -992,7 +1001,7 @@ One invariant is designed in and tested: for the same input and the same events,
 
 #### 6.6.6 Placement, output level, and hearing the live signal
 
-- **Placement.** The Deck learns whether it is on the Master or on a bus or track. It reads the track name the host passes through VST3's `IInfoListener`, which JUCE exposes as track properties, when FL sends it [measure M28]; otherwise a visible switch says where it is. On a bus, TAPE's instruction line says "a held speed drifts this track 4.29 s/min against the others: use gestures, or Hosts" [rev-pu PU19].
+- **Placement.** The Deck learns whether it is on the Master or on a bus or track. It reads the track name the host passes through VST3's `IInfoListener`, which JUCE exposes as track properties, when FL sends it; otherwise a visible switch says where it is. FL 26.2 sends it from construction on and again at every change, on the message thread ("Master" on the Master, an insert by its own name). It repeats identical calls in bursts of up to 28, so the Deck logs, and acts, only when the name or colour changes [FL 26.2 M28]. On a bus, TAPE's instruction line says "a held speed drifts this track 4.29 s/min against the others: use gestures, or Hosts" [rev-pu PU19].
 - **Output peak and monitor trim.** TAPE's real-time output shows its peak beside the corridor meter, because resampling a limited master can push sample peaks above 0 dBFS (4.4). A monitor trim (0, -1, -3, -6 dB) applies to TAPE's live output only, never to prints, so X8 holds [rev-dsp F13].
 - **Hold to hear live.** While held, a button crossfades to THRU (10 ms). The ring and the read head carry on underneath, so letting go returns to exactly where TAPE would be. This is A/B while tweaking, without leaving TAPE [rev-pu PU32].
 
@@ -1009,7 +1018,7 @@ Gestures are closed moves planned in closed form. They are piecewise-linear rate
 
 - **Triggers are latched.** A rising edge of `stop`, `dip` or `return` is remembered until the planner consumes it, so a pulse shorter than a block is never lost. JUCE applies only the last automation point of a block, so an edge can arrive up to one block late (10.7 ms at 512 samples and 48 kHz). Gestures quantise musically anyway [rev-host m12].
 - **Exact landings on a track inside a mix** need the lookahead reported to the host (6.6.2), so the track stays aligned: 268 ms for a 0.5 s start at 140 -> 150. On the master nothing needs to align.
-- **Gestures render into an export as heard**, in both export roles. Offline they are planned from `d0 = L_D` (no lookahead), so a tape start lands `r * T / 2` late and Return splices back at the next bar [rev-pu PU3]. A held speed does not render into FL's file in the default role (6.8.4).
+- **Gestures render into an export as heard**, in both export roles. Offline they are planned from the offline resting lag of 6.6.1: from `d0 = L_D` while the lookahead is not reported, so a tape start lands `r * T / 2` late and Return splices back at the next bar [rev-pu PU3]; from `d0 = L_D + LA * fs` while it is reported, which FL trims from the export's head [FL 26.2 M5]. No gesture was measured in FL. A held speed does not render into FL's file in the default role (6.8.4).
 
 ### 6.8 Print
 
@@ -1031,7 +1040,7 @@ Print makes the varispeeded file. It is the answer to "full master" that is exac
 3. A speed of exactly 0 is refused with "nothing to print at 1.00x" [rev-pu PU24].
 4. Prints go to the print folder (6.8.5). "Beside the source" is an option, so a print never lands in a music library by surprise.
 
-This route is exact whatever the Master strip does, because it resamples the file FL actually exported. "Print FL's last export" opens FL's last export folder, if FL records it where the Deck can read it [measure M27]; otherwise Browse starts in the last folder used.
+This route is exact whatever the Master strip does, because it resamples the file FL actually exported. Browse starts in the last folder used. A "Print FL's last export" button is not offered for now: no record of FL's last export folder was found where a plugin could read it [FL 26.2 M27]. FL's Browser delivers full paths to a plugin window, so files picked there should drop on the Print panel too; that was not tried on the Deck [FL 26.2 M16]. Drops from Explorer are not measured, and Browse covers them.
 
 #### 6.8.3 Export sidecar (MS3)
 
@@ -1040,8 +1049,8 @@ This route is exact whatever the Master strip does, because it resamples the fil
 3. **Capture.** The audio thread writes the frames of the Deck's main input to a lock-free FIFO (2 s). In an offline render the audio thread waits when the FIFO is full; blocking is acceptable in a render, and dropped audio is not [J-tech 5]. The print writer streams the resample (6.8.1).
 4. **What it captures.** The Deck sits in an insert slot, so the capture is **before FL's Master fader, Master track EQ, pan and stereo separation**. FL's export includes them [rev-host H4]. With them at their defaults the print is the resample of FL's file. With a fade-out on the Master fader it is not. The Print panel therefore always says: "The export print is taken before the Master's fader, EQ and pan: keep them neutral, or print FL's exported file." The command-line test of 13.5 proves this warning on a project with Master fader automation.
 5. **Head trim.** Frames before the render's musical start are dropped, so the print lines up with the resample of FL's file. The number of frames comes from the first available of:
-   1. the presentation latency, if FL supplies it (VST3 `IAudioPresentationLatency`, reached through JUCE's `VST3ClientExtensions::queryIAudioProcessor` [web]) [measure M7];
-   2. the first offline block whose PPQ reaches the render's start, from the tag table;
+   1. the presentation latency (VST3 `IAudioPresentationLatency`, reached through JUCE's `VST3ClientExtensions::queryIAudioProcessor` [web]): the input value, the last one received before the first offline block. In a render it equals, to the sample, the frames before the musical start at the plugin's input (0, 48,000, 240,000, 576,000 and 1,440,000 in the measurements). The output value is the device's latency (3291 at 48 kHz, 6377 at 96 kHz) and is ignored. The input value reads the same with "Trim PDC silence" on and off, so the print matches FL's file only with the trim on, as 10.1 advises [FL 26.2 M7];
+   2. the first offline block that is playing and whose PPQ reaches the render's start within a small tolerance, from the tag table. Behind a latent plugin FL first sends `L - 429` samples of stopped offline blocks at PPQ 0, and sets the playing flag 2 ticks (429 samples) early, at PPQ -0.0209. At the true start the block PPQ read -8.6e-15 and -9.3e-13, so a strict PPQ >= 0 test would pick the next block, 214 samples late [FL 26.2 M20, M7];
    3. otherwise no trim, with "head not trimmed: N samples" on the tile.
    
    It is never decided by sample values, because a song can start in silence [rev-host H4].
@@ -1057,7 +1066,7 @@ This route is exact whatever the Master strip does, because it resamples the fil
 
 | Role | In an offline render the Deck's output is | Print |
 |---|---|---|
-| `MASTER` (default) | The input with gestures applied, from rest at `d0 = L_D`. The held speed and its automation are **ignored**, so FL's own file is always the complete song at its original tempo | The armed sidecar (6.8.3) |
+| `MASTER` (default) | The input with gestures applied, from the offline rest of 6.6.1 (`d0 = L_D`, or `L_D + LA * fs` while the lookahead is reported). The held speed and its automation are **ignored**, so FL's own file is always the complete song at its original tempo | The armed sidecar (6.8.3) |
 | `EFFECT` | What TAPE would play, speed and speed automation included. For a Deck used as an effect on a bus | None |
 
 Why MASTER is the default: with FL at the original tempo, FL's own file cannot be made right by a live-stream engine. A speed-up would starve and play at normal speed; a slow-down would be cut short by the lag. So in MASTER role the Deck never lets either into FL's file, and the tape version is a second file that is complete by construction.
@@ -1071,17 +1080,17 @@ Nothing about this is silent:
   - if a backlog was left at the end: "N s of slowed audio were cut at the end";
   - if a speed-up starved: "speed-up played at 1.00x from bar X".
   
-  In EFFECT role the Deck reports a tail equal to the ring capacity at activation. Whether FL renders it is measurement M27.
+  In EFFECT role the Deck reports a tail equal to the ring capacity at activation. FL 26.2 never called `getTailSamples` [FL 26.2 M6], so that tail is not what keeps a backlog in FL's file. "Leave remainder" kept a generator's release until it had fallen to about -86 dBFS, and "Cut remainder" cut it at the song end [FL 26.2 M27]. An EFFECT-role backlog should be kept the same way, but no EFFECT-role export was made; a test must confirm it.
 
 v1 offered to "decide per render" instead [rev-pu PU2]. That is not built. The Deck cannot know at a render's start whether the speed will move later. Switching mid-render cannot reproduce "as heard" when the speed at the start was not 0. Gestures are the moves designed to render.
 
 **Knowing that an export is happening** [rev-pu PU1]. The MASTER role needs the Deck to know it is rendering. Three detectors are used, and each logs when it fires:
 
-1. **The offline flag.** FL's wrapper delivers it when "Notify about rendering mode" is on. Its default is measurement M7.
-2. **`process` running on the message thread.** FL may render on its main thread [measure M1].
-3. **Calls arriving at least 1.5 times faster than wall-clock time, sustained for 2 s.** This one is late by design: it can leave up to 2 s of TAPE output at the head of FL's file. If it is the detector that fired, a sticky note says so.
+1. **The offline flag.** FL's wrapper delivers it when "Notify about rendering mode" is on. Its default is on in FL 26.2: every render block carried the flag, and `setupProcessing(offline)` arrived on the main thread 0.6 to 4.4 ms before the first block [FL 26.2 M7]. This is the primary detector.
+2. **`process` running on the message thread.** FL 26.2 did not render on its main thread (0 of 97,566 render blocks) [FL 26.2 M1]. It stays only as a cheap check for other hosts; in FL the Deck relies on detectors 1 and 3.
+3. **Calls arriving at least 1.5 times faster than wall-clock time, sustained for 2 s.** This one is late by design: it can leave up to 2 s of TAPE output at the head of FL's file. If it is the detector that fired, a sticky note says so. It stays for a user who unticks Notify: FL 26.2's renders ran 27.2 to 545 times real time, so its 2 s of audio pass in at most 74 ms, and the 2 s head remains [FL 26.2 M7].
 
-Until a render notification (detector 1) has been seen in this FL session, TAPE with a non-zero speed shows a standing line in the warning colour: "FL has not yet told Spool when it exports. Switch to THRU before exporting, or tick Notify about rendering mode in the wrapper and save it as a 'Spool Deck' preset (10.1)." The line clears for the session after the first notified render. An FL command-line render with the option off is part of 13.5.
+Until a render notification (detector 1) has been seen in this FL session, TAPE with a non-zero speed shows a standing line in the warning colour: "FL has not yet told Spool when it exports. Switch to THRU before exporting, or check that Notify about rendering mode is still ticked in the wrapper (FL's default)." The line clears for the session after the first notified render. An FL command-line render with the option off is part of 13.5.
 
 #### 6.8.5 File rules
 
@@ -1089,17 +1098,17 @@ Until a render notification (detector 1) has been seen in this FL session, TAPE 
 - **Overs, also asked once.** For 24-bit, the same question asks what to do when a print would clip: "(trim by the overshoot, stated in the file name) (write 32-bit float instead)". With a trim, the file name carries it, for example `[24b -2.3dB]`. Prints are otherwise unity gain, never limited or normalised (X8).
 - **Peaks.** The tile shows the print's peak beside the source's own true peak, so overs that were already in the master are visible as such.
 - **Names.** `<project> <yyyy-mm-dd hhmm> [125-140bpm +196c Bm 10A].wav`: the BPM pair, cents, and the resulting key when known. FL's unshifted file can therefore never be mistaken for the print.
-  - `<project>` is a field in the Deck's state. While it is empty, it is prefilled at render start from FL's main window title if that can be read [measure M28], else "untitled".
+  - `<project>` is a field in the Deck's state. While it is empty, it is prefilled from FL's main window title, read on the message thread at a file print as well as at render start. It is never read during a project load (construction, `setState`, the first prepare), when the title can still name the previous project. The name is the text before " - FL Studio", without ".flp"; "FL Studio 2026" and "Rendering: ..." mean no name, and "untitled" is used [FL 26.2 M28]. The prefill is T3.05's: the MS1 Deck does not read the title yet, which is why MS1 checklist item 7 printed to "untitled".
   - An existing name gets " (2)", " (3)" and so on: nothing is ever overwritten [rev-host m14].
 - **Folder.** `<printFolder>\<project>\`, with `printFolder` defaulting to `%USERPROFILE%\Documents\Spool\Prints`. The panel shows the folder's size.
 - **Tempo metadata.** None is embedded by default. FL's "Read sample tempo information" is on on this PC [rev-host 7], so a print carrying tempo metadata would be auto-stretched when dropped on the Playlist.
-- **After a print.** The panel shows a tile that can be dragged to the Playlist, with "Show in Explorer" and "Copy path" as the fallbacks [measure M16].
+- **After a print.** The panel shows a tile that can be dragged to the Playlist, with "Show in Explorer" and "Copy path" as the fallbacks. FL 26.2 accepted the drag from a plugin window both times it was tried, and placed the file at the drop point at its own length [FL 26.2 M16].
 
 ### 6.9 Link and the route R5 checklist
 
 Link lets many instances share one "original tempo" and one project key, which is what turns route R5 into a single tempo change (MS4).
 
-- **The shared block.** A named shared-memory block per host process (`Local\Spool.Link.<pid>`), read and written through a sequence lock. It holds the original BPM, the project key and tuning, a stamp, and a roster of live instances (kind, track name, hosted plugin name, lock state, heartbeat).
+- **The shared block.** A named shared-memory block per host process (`Local\Spool.Link.<pid>`), read and written through a sequence lock. It holds the original BPM, the project key and tuning, a stamp, and a roster of live instances (kind, track name, hosted plugin name, lock state, heartbeat). FL gives a generator only an empty track name [FL 26.2 M28], so in FL a Host cannot show its channel's name: the roster shows the hosted plugin's name for Hosts.
 - **Linked instances.** An instance with LINK on reads its source BPM (Host) or original BPM (Deck) from the block, and writes it there when the user edits it. Each linked instance also saves the value and the stamp in its own state. On project load the newest stamp wins, so the block is rebuilt from the project and nothing lives outside it.
 - **Unlinked instances.** An instance with LINK off keeps its own number. A part with a deliberate sound-design ratio stays unlinked.
 - **Bridged instances.** Instances in FL's bridged mode live in another process and do not see the block. They fall back to their own number and say "LINK unavailable (bridged)".
@@ -1111,7 +1120,7 @@ Link lets many instances share one "original tempo" and one project key, which i
 3. Put synths in Hosts, in TEMPO lock, linked to the original tempo.
 4. Change FL's tempo.
 
-FL's Main pitch is **not** part of the recipe unless measurement M11 shows that it leaves Resample clips alone. It also moves audio clips (they would be shifted twice) and reaches VST generators as pitch bend (Hosts would be bent). Mixer effects are not time-scaled, and FL-native generators are not varispeeded; the checklist says both.
+FL's Main pitch is **not** part of the recipe: it resamples Resample-mode clips by the full amount (speed with pitch), so they would be shifted twice, and it reaches VST generators as pitch bend, one message per change, so Hosts would be bent [FL 26.2 M11]. Mixer effects are not time-scaled, and FL-native generators are not varispeeded; the checklist says both.
 
 The plugin cannot see clip modes, TIME locks or Main pitch opt-ins. The **`spool-audit` tool** (MS4) can: it reads a saved `.flp` and lists audio-clip channels not in Resample mode or not TIME-locked, Main pitch opt-ins, unwrapped generators, and each Host's lock state [rev-pu PU9].
 
@@ -1188,7 +1197,7 @@ Hand-offs:
 | | Spool Host | Spool Deck |
 |---|---|---|
 | Latency | `L_H = ceil((H + 35) / rho_floor)`: 70 samples at the defaults. Re-reported only at a transport stop, after `H` or the floor changed | 66; plus `LA` if "report" is on. Changes only while stopped |
-| Tail | 4 x hosted tail + `L_H` samples, or infinite. Fixed at activation | Fixed at activation from the mode and role, because `getTailSamples` is asked only then and VST3 has no "tail changed" notice [rev-host m10]: infinite in TAPE in real time (keeps the plugin processed while it plays out a backlog); 0 in THRU and in a MASTER-role render; the ring capacity in an EFFECT-role render. When FL queries the tail is measurement M6 |
+| Tail | 4 x hosted tail + `L_H` samples, or infinite. Fixed at activation. FL 26.2 did not ask for a tail in any test [FL 26.2 M6] | Fixed at activation from the mode and role, because VST3 has no "tail changed" notice [rev-host m10]: infinite in TAPE in real time (keeps the plugin processed while it plays out a backlog); 0 in THRU and in a MASTER-role render; the ring capacity in an EFFECT-role render. These values are for other hosts: FL 26.2 did not ask in any test [FL 26.2 M6]. In FL, play-out after a stop relies on FL calling `process` continuously, which it did, and a render's end relies on "Leave remainder" [FL 26.2 M27] |
 | Bypass | Its own parameter: latency-preserving; MIDI keeps flowing (6.5.12) | Its own parameter: latency-preserving, 10 ms crossfade |
 | Buses | No input; stereo out; one MIDI in | Stereo in and out; mono in and out accepted |
 | Precision | 32-bit float only | 32-bit float only |
@@ -1359,6 +1368,8 @@ Sidebands on a 1 kHz / 5 kHz partial (strongest line per side, dBc) [rev-dsp F5]
 | Fixed 512 | -58 / -44 | -150 / -136 | -150 / -136 |
 | FL-like: tick edges and 512-sample buffer edges | -75 / -61 | -80 / -66 | -165 / -151 |
 | FL-like with 25 % random extra splits | -70 / -56 | -66 / -52 | -153 / -139 |
+
+FL 26.2 on this PC is the "FL-like" case: its buffer edges were 1024 samples, and it stepped an automated tempo once per tick (+0.012 or +0.013 BPM on a 0.001 BPM grid, 0.14 to 0.16 cent, every 200 to 215 samples) [FL 26.2 M15].
 
 | Offset automated -1200 c in 1 s (an octave dive), 20 ms glide | v1 | v2 |
 |---|---|---|
@@ -1850,37 +1861,38 @@ Before any detector's readout is trusted it is checked against the keys in the u
 | Plugins get variable blocks, down to 1 sample, that follow the tick grid and the buffer edges (about 214 samples at 96 PPQ, 140 BPM, 48 kHz). The fixed-size option adds delay | [R-host 1.3] | Everything is decided per sample; controls are knots at true times (7.3); the Deck's walls are per sample (6.6.1). The user never needs "Use fixed size buffers" |
 | Automation reaches a plugin at block starts only | [R-host 1.3] | Slot values are pushed at the start of each source chunk; control values become knots |
 | On load FL calls `getState` on the fresh instance, then creates the editor, then calls `setState` | [R-host 5.1] | A fresh instance returns a valid empty state built without touching the disk. The editor has three faces and rebuilds when the hosted plugin arrives |
-| Autosave calls `getState` on a timer and, on this PC ("Frequently"), during playback and before every plugin add | [R-host 5.1, rev-host 7] | State never blocks and never touches the hosted plugin off the message thread (6.5.2). The Deck's state is a few kilobytes |
+| Autosave calls `getState` on a timer and, on this PC ("Frequently"), during playback and before every plugin add, and before exports; every call came on the message thread (65 of 65), and the timer gaps were 300.10 to 504.74 s | [R-host 5.1, rev-host 7, FL 26.2 M17] | State never blocks and never touches the hosted plugin off the message thread (6.5.2). The Deck's state is a few kilobytes |
 | Multithreaded generator and mixer processing is on here, so successive `process` calls can come from different threads | [rev-host 7] | Nothing keys on thread identity |
-| Pattern mode: PPQ wraps at the pattern length while playback continues; switching patterns moves the position at once | [R-host 1.3] | Host: passed through. Deck: a backward jump is a provisional loop, confirmed from the audio (6.6.4) |
-| Loop points are supplied only after the first loop ("Send loop position") | [R-host 1.3] | The Deck measures the loop from the wrap itself and remembers it for the next play's pre-roll (6.6.4) |
-| "Use time offset" shifts the time information a plugin sees for delay compensation | [R-host 1.3] | Affects only where gesture quantising and PPQ-synced features land, by at most the latency involved. Measured once [measure M3] |
-| PDC covers instruments and effects; on the Master a plugin's latency is plain output delay; "Trim PDC silence" removes Master PDC from the head of a WAV | [R-host 2.2, J-tech 5] | The Host reports `L_H`, the Deck 66. The Deck's lookahead is unreported by default |
+| Pattern mode: PPQ wraps at the pattern length while playback continues; a switch to a shorter pattern, inside its length, kept the position and changed only the loop points (measured once) | [R-host 1.3, FL 26.2 M4] | Host: passed through. Deck: a backward jump is a provisional loop, confirmed from the audio (6.6.4) |
+| Loop points come in every block from the first ("Send loop position" is on by default); with no selection they span the whole song, and the cycle flag equals the play flag | [FL 26.2 M4] | The Deck measures the loop from the wrap itself and remembers it for the next play's pre-roll (6.6.4) |
+| "Use time offset" shifts the time information a plugin sees for delay compensation | [R-host 1.3] | Off by default in FL 26.2, and it changed nothing for a latent generator. FL compensates the reported latency itself: everything after the plugin gets a PPQ exactly that many samples behind. Leave it at its default; nothing in Spool may depend on it [FL 26.2 M3] |
+| Each mixer track has delay compensation, the "latency makeup" under the track's clock icon ("Delay audio output" is ticked on the Master). A plugin after a latent one gets a PPQ exactly that latency behind and sees starts and stops that much late, and in an export its PPQ reaches 0 exactly at sample `L` | [FL 26.2 M2, M3, M7, M20] | The Deck tags with FL's PPQ as received and subtracts nothing (6.6.1). Which of the track's settings makes the shift was not tested |
+| PDC covers instruments and effects; on the Master a plugin's latency is plain output delay; "Trim PDC silence" removes Master PDC from the head of a WAV, and the file is still song + `L` long, with the silence at the end (just `L` when `L` is longer than the song); with the trim off the file has the same length, with `L` of silence at the head | [R-host 2.2, J-tech 5, FL 26.2 M5] | The Host reports `L_H`, the Deck 66. The Deck's lookahead is unreported by default |
 | The Master's insert slots come before its fader, track EQ, pan and stereo separation, and the export renders the Master after all of them | [rev-host H4] | The export print says it is pre-fader; the file print of FL's export is the exact route (6.8) |
-| Smart disable stops plugins FL thinks are idle; it is on globally on this PC and off during rendering | [R-host 4.3, rev-host 7] | The Host is driven by notes, the case FL handles. The Deck reports an infinite tail in TAPE. Fallback: untick "Allow smart disable" for the plugin [measure M6] |
+| Smart disable stops plugins FL thinks are idle; it is on globally on this PC and off during rendering | [R-host 4.3, rev-host 7] | The Host is driven by notes, the case FL handles. The Deck reports an infinite tail in TAPE. Fallback: untick "Allow smart disable" for the plugin. In FL 26.2 Smart disable never stopped a probe (a generator ringing out after a stop, an effect sounding over silent input, three probes stopped and silent for 3 minutes), and FL never called `getTailSamples`; the probes' own "Smart disable" switch was not recorded [FL 26.2 M6] |
 | FL can call `process` before or during activation, and JUCE holds a per-instance lock across `process`, `setActive` and the bus calls in FL | [R-host 1.3, rev-host H9] | Our gate is closed until prepare has finished. The audio thread never waits for message-thread work, except for a hosted plugin still loading in an offline render (6.5.5) |
 | `continousTimeSamples` reads 0, `systemTime` wraps; the wrapper never asks which context fields a plugin needs | [R-host 1.3] | Only tempo, PPQ, the playing flag and our own counters are used |
-| The offline flag reaches a plugin through the wrapper option "Notify about rendering mode" | [web: FL wrapper page] | Needed for the export role. Default unknown [measure M7]. Three detectors and a standing warning cover the case where it is off (6.8.4); a saved "Spool Deck" FL preset with the option on is the recommended way to add the Deck |
-| "Reset plugins on transport" is off on this PC | [rev-host 7] | The outer reset is forwarded lightly either way (6.5.2) [measure M25] |
+| The offline flag reaches a plugin through the wrapper option "Notify about rendering mode" | [web: FL wrapper page] | Needed for the export role. On by default in FL 26.2 [FL 26.2 M7]. Three detectors and a standing warning cover the case where a user unticks it (6.8.4) |
+| "Reset plugins on transport" is off on this PC | [rev-host 7] | The outer reset is forwarded lightly either way (6.5.2). With the option off FL sent no reset at starts, stops, seeks or wraps; with it on, one before each start or position change; all on the message thread; bursts are merged [FL 26.2 M25] |
 | "Read sample tempo information" is on on this PC; FL's own exports here carry tempo info, include master effects, use no dither and HQ for all plugins | [rev-host 7] | Prints carry no tempo metadata, so FL does not auto-stretch them on the Playlist |
-| File drops need the wrapper option "Accept dropped files" (on by default since 25.2.2); drops from Explorer fail if FL runs elevated; drags from Edison's drag button fail for JUCE plugins | [R-host 6.4] | A full OLE drop target (JUCE's file drop target); drops from Explorer and FL's Browser are supported; Edison drags are not promised; Browse buttons always work |
+| File drops need the wrapper option "Accept dropped files" (on by default since 25.2.2); drops from Explorer fail if FL runs elevated; drags from Edison's drag button fail for JUCE plugins | [R-host 6.4] | A full OLE drop target (JUCE's file drop target); drops from FL's Browser arrive with the full path, on the message thread [FL 26.2 M16]; drops from Explorer are not measured yet; Edison drags are not promised; Browse buttons always work |
 | "Make bridged" runs wrapper and plugin in another process; the manual lists focus and stability caveats | [web, rev-host H8] | Crash isolation for the Host only after it is tested on this PC's ASIO chain [measure M13]; Link does not cross it |
-| Main pitch transposes channels that opt in, and audio clips, and reaches VST generators as pitch bend | [P1 3.8, rev-pu PU9] | Not part of the route R5 recipe unless measurement M11 shows it leaves Resample clips alone. A wrapped channel must opt out, or it is shifted twice; the Host hints when it sees a constant bend (6.5.8) |
+| Main pitch transposes channels that opt in, and audio clips, and reaches VST generators as pitch bend | [P1 3.8, rev-pu PU9] | Not part of the route R5 recipe: it resamples Resample-mode clips [FL 26.2 M11]. A wrapped channel must opt out, or it is shifted twice; the Host hints when it sees a constant bend (6.5.8) |
 | FL-native generators and effects cannot be hosted by a third-party plugin | - | Stated in the window and in 2.2. The Deck's TAPE and Print cover them, because they resample the finished signal |
 | FL unloads a VST3 module when its last instance goes (project switch, channel delete, exit); a plugin thread that outlived its unload crashed FL three times on this PC on 2026-12-08 | [rev-host H5, local] | Owned and joined threads; streaming prints; pinned hosted modules (6.11) |
-| Command-line render: `FL64.exe /R /Ewav /F<folder>` renders every `.flp` in the folder to `<name>.wav` with the export settings stored in the registry, and works only when no FL is running; with FL open the launcher forwards the file to it (it once replaced the user's open project); FL windows pop up during the render; the OTT VST2 hangs headless renders | [local, rev-host H11, rev-pu PU31] | The test runner refuses to start while FL64.exe runs, renders a copy of the project alone in a temporary folder, snapshots and restores the export settings, and test projects are built from scratch (13.5) |
+| Command-line render: `FL64.exe /R /Ewav /F<folder>` renders every `.flp` in the folder to `<name>.wav` with the export settings stored in the registry, and works only when no FL is running; with FL open the launcher forwards the file to it (it once replaced the user's open project); FL windows pop up during the render; FL exits by itself with code 0 (3.3 to 3.5 s for the 4-bar test project); it renders at the rate stored under Devices\Audio output, not the GUI's; WFBox=2, DitherBox=0 and LMBox=1 give 32-bit float, no dither and "Leave remainder"; the OTT VST2 hangs headless renders | [local, rev-host H11, rev-pu PU31, FL 26.2 M21] | The test runner refuses to start while FL64.exe runs, renders a copy of the project alone in a temporary folder, snapshots and restores the export settings, and test projects are built from scratch (13.5) |
 | FL 2025 (25.2.5): undo of a third-party parameter after reopening a project jumps to the default (fixed in 26.1) | [R-host 5.1] | Known; FL 2026 is the acceptance host |
 
 Recommended FL settings:
 
 | Where | Setting |
 |---|---|
-| Spool Host, wrapper | "Use fixed size buffers" off. "Notify about rendering mode" on. "Allow smart disable": leave as it is; untick if a tail is cut at a slow ratio. "Make bridged" off, unless a hosted plugin is crash-prone and M13 passed |
+| Spool Host, wrapper | "Use fixed size buffers" off. "Notify about rendering mode" on (FL's default) [FL 26.2 M7]. "Allow smart disable": leave as it is; untick if a tail is cut at a slow ratio. "Make bridged" off, unless a hosted plugin is crash-prone and M13 passed |
 | Spool Host, channel settings | Untick "Enable main pitch" if FL's Main pitch is used in the project |
 | Spool Host, workflow | Save one FL preset per synth ("Spool Serum 2") in FIXED at offset 0, so adding a wrapped synth is one step and a template never carries a stale source tempo |
-| Spool Deck, wrapper | Tick "Notify about rendering mode", then save the plugin as an FL preset "Spool Deck" and add the Deck from that preset from then on |
+| Spool Deck, wrapper | Leave "Notify about rendering mode" ticked (FL 26.2's default for a new VST3) [FL 26.2 M7] |
 | Spool Deck on the Master | Last slot of the Master insert. Keep the Master fader, track EQ and pan neutral if the export print should match FL's file; otherwise print FL's exported file. "Report lookahead" off |
-| Export | WAV. "Trim PDC silence" on. Tail "Cut remainder" or "Leave remainder". With "Wrap remainder" FL folds the tail onto the start of its own file; use the file print for that case |
+| Export | WAV. "Trim PDC silence" on. Tail "Leave remainder" when a Deck runs in EFFECT role (it keeps the backlog in FL's file; to be confirmed by an EFFECT-role export test); otherwise either [FL 26.2 M27]. With "Wrap remainder" FL folds the tail onto the start of its own file; use the file print for that case |
 | Spool Deck on a bus, for tape moves | Placement "track"; lookahead 0.25 to 0.5 s with "Report lookahead" on, if starts must land on the grid |
 | Project tempo | The original tempo for TAPE and for printing. The new tempo for route R5 and for a pitch shifter (R6). The Deck's "FL is at" switch and its instruction line always say which |
 
@@ -2207,18 +2219,18 @@ It is built twice. The second copy is named `FLFakeHost.exe`, so the plugin unde
 
 What is known about FL's command-line render on this PC [local]:
 
-- `FL64.exe /R /Ewav /F<folder>` rendered every `.flp` in a folder to `<name>.wav`, at the export settings stored in the registry (96 kHz float here). It took about 15 s for a small project and 146 s for a full song.
+- `FL64.exe /R /Ewav /F<folder>` rendered every `.flp` in a folder to `<name>.wav`, at the export settings stored in the registry (96 kHz float here). It took about 15 s for a small project and 146 s for a full song. The 4-bar test project took 3.3 to 3.5 s, exit code 0 [FL 26.2 M21].
 - It works only when no FL is running. With FL open, the launcher forwards the file to the running FL, and once replaced the user's open project.
-- FL windows pop up during the render.
+- FL's windows show during the render (its main window reads "Rendering: 1/4") [FL 26.2 M21].
 - The OTT VST2 hangs a headless render.
 
-Measurement M21 settles the rest: whether FL exits, its exit code, and the timing [rev-host H11, rev-pu PU31].
+FL exits by itself with code 0 [FL 26.2 M21], which settles what [rev-host H11, rev-pu PU31] left open. It renders at the rate stored under Devices\Audio output, so a test that compares with a GUI export passes `-SampleRate` with the GUI's rate; in the one such test the samples were then bit-identical. The stored AcidBox=1 appears to add an "acid" tempo chunk, so tests may set AcidBox=0 too (untested).
 
 The runner, `tools\fl-render.ps1`:
 
 1. refuses to start while `FL64.exe` runs, and never kills FL;
 2. copies the test project alone into a temporary folder;
-3. snapshots `HKCU\Software\Image-Line\FL Studio 26\General\WAVRenderForm` and sets 32-bit float, no dither and "Leave remainder" (the exact values found in M21);
+3. snapshots `HKCU\Software\Image-Line\FL Studio 26\General\WAVRenderForm` and sets 32-bit float, no dither and "Leave remainder" (WFBox=2, DitherBox=0, LMBox=1 [FL 26.2 M21]);
 4. renders from PowerShell;
 5. restores the snapshot;
 6. stops after a time-out.
@@ -2229,7 +2241,7 @@ Test projects are built from scratch by hand once, never from the user's master 
 |---|---|---|
 | **Equivalence with the render trick** | Project A plays `TestSynth` directly at 125 BPM. Project B is at 150 BPM with Spool Host (dev) hosting `TestSynth`, SOURCE 125. Both are rendered from the command line. A's file is resampled by 6/5 with our reader | After sub-sample alignment (cross-correlation with a parabolic peak) and an 18 kHz low-pass, B matches within the threshold measured for scenario b plus 6 dB (expected about -80 dB rms). A third project puts A's render on the Playlist in Resample mode at 150, to show that FL's native path gives the same result within its own interpolator's error |
 | **Cold start** | Command-line render of a saved project whose Host contains `SlowLoadSynth` | The file contains the part from the first note |
-| **Print, neutral Master** | A project of audio clips with the Deck last on the Master, MASTER role, armed, speed +119.44 c; and the same project with the Deck removed | FL's two files are identical (dither off), or offset by exactly 66 samples if FL does not trim Master PDC; the sidecar equals the resample of FL's file below 18 kHz, head aligned [measure M7] |
+| **Print, neutral Master** | A project of audio clips with the Deck last on the Master, MASTER role, armed, speed +119.44 c; and the same project with the Deck removed | FL's two files are identical over the song's length (dither off). FL trims the Deck's 66 samples of Master PDC from the head ("Trim PDC silence" on) and renders 66 samples more at the end, so the file with the Deck is 66 samples longer [FL 26.2 M5; not measured with the Deck removed]. The sidecar equals the resample of FL's file below 18 kHz, head aligned [FL 26.2 M7] |
 | **Print, Master fader automated** | The same project with a fade-out on the Master fader | The sidecar differs from the resample of FL's file in the fade, and the Print panel shows the pre-fader line; the file print of FL's own file matches it |
 | **No render notification** | The print project with "Notify about rendering mode" off in the Deck's wrapper | The log names the detector that fired; FL's file follows the rules of 6.8.4 |
 | **Host behaviour log** | The probe on a generator slot and on the Master while the bridge drives the transport | Fills in Appendix B |
@@ -2248,20 +2260,20 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
 | Browse Serum presets for a minute | No slots assigned by preset loads; FL's undo history not flooded [measure M23] |
 | Save, close FL, reopen; autosave during playback; "Save new version" | Patch and slots intact |
 | Export the song; command-line render | The part is in the file from the first note |
-| Migrate an existing Serum channel by the recipe; then by `.vstpreset` | Time taken and what survives are recorded [measure M12] |
+| Migrate an existing Serum channel by the recipe; then by `.vstpreset` | Time taken and what survives are recorded. FL's Replace kept the notes and dropped the automation link with Hive; with Serum 2 it crashed FL once, so Serum 2 is still to be seen [FL 26.2 M12] |
 | The same `Serum2.vst3` also loaded natively on another channel; delete the Host channel | Both work; deleting does not crash FL [measure M10] |
 | CPU at 1.07x and 1.12x against the bare synth | Inside `rho` times native plus the reader budget [measure M14] |
 | Pattern mode, song mode, tempo automation in TEMPO lock | In time; pitch follows tempo |
-| Smart disable on, long release at a slow ratio | Tail not cut, or the documented fallback works [measure M6] |
+| Smart disable on, long release at a slow ratio | Tail not cut, or the documented fallback works. In FL 26.2 Smart disable never stopped a probe, so neither a cut tail nor the fallback has been seen yet [FL 26.2 M6] |
 
 **MS1 and MS3, the Deck in FL:**
 
-- **Lag and Return.** The lag against a stopwatch (4.0 s behind after one minute at 150 -> 140); HOLDING and Return. In MS1, time the lag in song mode, playing straight through: in pattern mode the first loop wrap resyncs the head, until MS3's loop tracker (PLAN.md's MS1 checklist, item 3).
+- **Lag and Return.** The lag against a stopwatch (4.0 s behind after one minute at 150 -> 140); HOLDING and Return. In MS1, time the lag in song mode, playing straight through (PLAN.md's MS1 checklist, item 3). In pattern mode the MS1 Deck takes a jump onto FL's loop points for the loop wrap, not a seek, since FL 26.2 sends them from the first block [FL 26.2 M4]; behind plugins with more latency than the seek threshold the wrap comes early [FL 26.2 M20] and still resyncs the head, until MS3's loop tracker. Pattern mode was not walked.
 - **Loop slip.** On a 4-bar loop: PRE-ROLL on each play, the first splice near 96 s, the age and the bar heard both shown.
 - **The limits.** STARVED is reachable, worded as in 8.8, and shaded on the fader. The lookahead's silence equals the setting.
 - **Moves.** A tape stop and start on a bus with 0.25 s of reported lookahead lands on the bar.
 - **Text.** Every instruction line is correct for the Master and for a bus.
-- **Exports.** A real export with the print armed produces both files, named after the project. The print can be dragged to the Playlist [measure M16]. A Deck saved in TAPE reopens in THRU.
+- **Exports.** A real export with the print armed produces both files, named after the project. The print can be dragged to the Playlist, as MS1's file print was [FL 26.2 M16]. A Deck saved in TAPE reopens in THRU.
 
 **MS5, listening and detection (the user, about half an hour):**
 
@@ -2304,7 +2316,7 @@ Go: transparent at 1.0; no dropouts for 30 minutes at r = 1.12 and 0.93 at the u
 
 | # | Risk | Likelihood / impact | Mitigation |
 |---|---|---|---|
-| 1 | Hosting lifecycle: a host callback reaches hosted prepare or state code off the message thread and deadlocks; the gate works on an instance the audio thread is inside; the audio thread spins while JUCE re-prepares a hosted plugin | Medium / high (hang or crash on load, save, preset change or export) | The state machine and seq_cst gate of 6.5.2, which never works while `inAudio` is set; the restart patch of 6.5.3; raw-VST3 threading scenarios, also under `FLFakeHost.exe`; the gate stress test; JUCE assertions logged inside FL; thread measurements first [measure M1, M26] |
+| 1 | Hosting lifecycle: a host callback reaches hosted prepare or state code off the message thread and deadlocks; the gate works on an instance the audio thread is inside; the audio thread spins while JUCE re-prepares a hosted plugin | Medium / high (hang or crash on load, save, preset change or export) | The state machine and seq_cst gate of 6.5.2, which never works while `inAudio` is set; the restart patch of 6.5.3; raw-VST3 threading scenarios, also under `FLFakeHost.exe`; the gate stress test; JUCE assertions logged inside FL; thread measurements first. In FL 26.2 every lifecycle and state call came on the message thread, and FL's main thread made no call into a plugin during a render [FL 26.2 M1, M26]; the risk stays for Live (MS5) and for long renders with heavy plugins |
 | 2 | An export starts before the hosted synth exists | Low after 6.5.5 / high (a silent part) | Synchronous load on the message thread; one bounded offline wait; sticky error and notification; the cold-start render test |
 | 3 | A synth misbehaves inside a JUCE-based host (copy protection, host-name checks, editor) | Low to medium / high for that synth | Real-synth matrix; Serum 2, Nexus, Spire as the acceptance set; a synth that cannot be hosted is simply used unwrapped |
 | 4 | Hosted editor inside FL's wrapper window: scaling, resizing, focus, OpenGL | Medium / medium | Floating window first, tied to the Host's window; embedded only after it passes; per-plugin memory of the choice |
@@ -2315,11 +2327,11 @@ Go: transparent at 1.0; no dropouts for 30 minutes at r = 1.12 and 0.93 at the u
 | 9 | The Deck's lag confuses: the sound and FL's playhead disagree | Likely at first / medium | The corridor meter with "hearing bar X, FL at Y" is the centre of the window; HOLDING and Return; hold-to-hear-live; stop flushes; the instruction line |
 | 10 | Loop slip plays the previous pass after an edit | By design / low | Age always shown; bounded by one loop; Re-prime |
 | 11 | Loop wraps not visible, pattern lengths that confuse detection, a wrong typed Session-view length | Possible / medium | Three sources for the loop length; provisional loops confirmed from the audio; correlation-checked splices; LOOP NOT REPEATING |
-| 12 | FL does not call `process` while stopped, or Smart disable starves the Deck | Possible / low | STOPPED state; infinite tail in TAPE; documented option |
-| 13 | The offline flag does not reach the plugin, so TAPE could reach FL's file or no sidecar is written | Unknown until M7 / high (X3) | Three detectors; MASTER role by default; the standing warning until a notified render; the "Spool Deck" FL preset; tests with the flag suppressed (13.4 #11, 13.5) |
+| 12 | FL does not call `process` while stopped, or Smart disable starves the Deck | Not seen in FL 26.2: FL called `process` while stopped about 271 times a second [FL 26.2 M2], and Smart disable never stopped a probe [FL 26.2 M6] / low | STOPPED state; infinite tail in TAPE; documented option |
+| 13 | The offline flag does not reach the plugin, so TAPE could reach FL's file or no sidecar is written | Low in FL 26.2: Notify is on by default, and the flag is lost only if a user unticks it [FL 26.2 M7] / high (X3) | Three detectors; MASTER role by default; the standing warning until a notified render; tests with the flag suppressed (13.4 #11, 13.5) |
 | 14 | The sidecar differs from FL's file: head offset by upstream latency, or the Master fader, EQ or pan not neutral | Medium / medium | Head trim from presentation latency or PPQ, never from sample values; the pre-fader line in the Print panel; the file print of FL's file is the exact reference; a test that proves the warning |
 | 15 | Inter-sample overs in prints and in TAPE's live output | Certain on this user's clipped masters / low | Float, or the 24-bit rule the user chose (stated trim in the name); print and source peaks shown; TAPE output peak and monitor trim |
-| 16 | Main pitch shifts wrapped channels or Resample clips twice in route R5 | Possible / medium | Main pitch is not in the R5 recipe unless M11 clears it; the constant-bend hint; the audit tool lists Main pitch opt-ins |
+| 16 | Main pitch shifts wrapped channels or Resample clips twice in route R5 | Possible / medium | Main pitch is not in the R5 recipe (M11 did not clear it: it resamples Resample-mode clips [FL 26.2 M11]); the constant-bend hint; the audit tool lists Main pitch opt-ins |
 | 17 | The same module loaded natively and nested | Low / medium | Tested with Serum 2 both ways in the acceptance list; modules pinned |
 | 18 | The hosted plugin sees our host name, not FL's, and skips its FL-specific workarounds | Low / medium | We hand out blocks as irregular as FL's, so it is exercised early; matrix |
 | 19 | The JUCE patch stops applying when JUCE is updated | Low (JUCE is pinned) / medium | The patch is small and in one file; any JUCE update is a deliberate task that re-applies it and reruns scenarios n and o; the unpatched fallback (64-channel buffers, a logging listener) is specified (6.5.3) |
@@ -2405,38 +2417,38 @@ Corrections from the judgments that this document carries: the banked audio afte
 
 ## Appendix B. Measurements
 
-A logging probe (instrument and effect), FL's scripting transport through the FL MCP bridge, and FL's command-line render answer the MS1 items in an afternoon with FL. The others are taken when the plugin they need exists. They decide details and defaults, not the architecture: the design states what happens in either outcome. Results go to `docs/measurements/fl-26.2.md` (and `live-12.4.md`), written by the measuring task.
+A logging probe (instrument and effect), FL's scripting transport through the FL MCP bridge, and FL's command-line render answer the MS1 items in an afternoon with FL. The others are taken when the plugin they need exists. They decide details and defaults, not the architecture: the design states what happens in either outcome. Results go to `docs/measurements/fl-26.2.md` (and `live-12.4.md`), written by the measuring task. The FL 26.2 session of 2026-12-11 answered M1 to M7, M11, M12, M15, M16 (WAV, except the drop from Explorer), M17, M20, M21 and M25 to M28; their rows say so, and the design's tags for them read [FL 26.2 Mn]. Their gaps, and what is left for a next FL session, are listed in the answers and in `docs/measurements/fl-26.2-followups.md`.
 
 | # | Milestone | Question | Decides |
 |---|---|---|---|
-| M1 | MS1 (Live: MS5) | Which threads call `setState`, `getState` (including autosave during playback), prepare, activation and the offline switch, in FL 26.2, in the GUI and in a command-line render? Does FL render on its main thread? | Which column of 6.5.2 is the common path; render detector 2 (6.8.4) |
-| M2 | MS1 | With the transport stopped: is `process` called for a generator and for a Master effect; are tempo and PPQ valid? | Playing through the Host while stopped; the Deck's STOPPED state |
-| M3 | MS1 | Is a generator that reports latency compensated? Which PPQ does a latent plugin see, with "Use time offset" on and off? | Timing of PPQ-synced features in the hosted plugin; gesture quantising |
-| M4 | MS1 (Live loop brace: MS5) | Song-loop and pattern-mode wraps: block split or mid-block; loop points; the first pass. Are notes and clip starts in consecutive passes placed on whole samples, and how large is the resulting splice residual? | Automatic loop detection; the splice correlation threshold |
-| M5 | MS1 | Reported latency of 1, 5, 12 and 30 s on the Master, live and in export; "Trim PDC silence" | Whether "report lookahead" may default to on for small values |
-| M6 | MS1 | Smart disable: its default for a new third-party plugin; a generator with a long tail; an effect that outputs sound over silent input; is an infinite tail honoured; when does FL call `getTailSamples` (load, activation, render start)? | Tail reporting; documentation |
-| M7 | MS1 | During export: is the offline flag set with default wrapper options (the default of "Notify about rendering mode"); first and last calls; block sizes; the presentation-latency values on the Master | Render detection; sidecar head trim |
+| M1 | MS1, answered for FL 26.2 (Live: MS5) | Which threads call `setState`, `getState` (including autosave during playback), prepare, activation and the offline switch, in FL 26.2, in the GUI and in a command-line render? Does FL render on its main thread? | Which column of 6.5.2 is the common path; render detector 2 (6.8.4) |
+| M2 | MS1, answered for FL 26.2 | With the transport stopped: is `process` called for a generator and for a Master effect; are tempo and PPQ valid? | Playing through the Host while stopped; the Deck's STOPPED state |
+| M3 | MS1, answered for FL 26.2 | Is a generator that reports latency compensated? Which PPQ does a latent plugin see, with "Use time offset" on and off? | Timing of PPQ-synced features in the hosted plugin; gesture quantising |
+| M4 | MS1, answered for FL 26.2 (Live loop brace: MS5) | Song-loop and pattern-mode wraps: block split or mid-block; loop points; the first pass. Are notes and clip starts in consecutive passes placed on whole samples, and how large is the resulting splice residual? | Automatic loop detection; the splice correlation threshold |
+| M5 | MS1, answered for FL 26.2 | Reported latency of 1, 5, 12 and 30 s on the Master, live and in export; "Trim PDC silence" | Whether "report lookahead" may default to on for small values |
+| M6 | MS1, answered for FL 26.2 | Smart disable: its default for a new third-party plugin; a generator with a long tail; an effect that outputs sound over silent input; is an infinite tail honoured; when does FL call `getTailSamples` (load, activation, render start)? | Tail reporting; documentation |
+| M7 | MS1, answered for FL 26.2 | During export: is the offline flag set with default wrapper options (the default of "Notify about rendering mode"); first and last calls; block sizes; the presentation-latency values on the Master | Render detection; sidecar head trim |
 | M8 | MS2 | Do parameter titles refresh after a title-change notice? Does "Last tweaked" work through slots? How does FL list JUCE's MIDI-CC helper parameters? | Slot workflow |
 | M9 | MS2 | Hosted editors, floating and embedded, for Serum 2, Nexus, Spire, Vital and Omnisphere at this display's scaling | Default editor style |
 | M10 | MS2 | The same VST3 module loaded natively by FL and nested in a Host; deleting a Host channel | Module sharing; pinning |
-| M11 | MS1 | How does Main pitch reach VST instruments (the probe logs incoming pitch bend), and does it affect Resample-mode clips? | The route R5 recipe and the double-shift hint |
-| M12 | MS1 | Does replacing a channel keep its notes and automation links, and are automation targets kept by parameter index or by ID? | Migration recipe; Adopt's slot layout |
+| M11 | MS1, answered for FL 26.2 | How does Main pitch reach VST instruments (the probe logs incoming pitch bend), and does it affect Resample-mode clips? | The route R5 recipe and the double-shift hint |
+| M12 | MS1, answered for FL 26.2 | Does replacing a channel keep its notes and automation links, and are automation targets kept by parameter index or by ID? | Migration recipe; Adopt's slot layout |
 | M13 | MS2 | FL's bridged mode with the Host on this PC's ASIO chain: stability, focus, playback | Crash-isolation advice |
 | M14 | MS2 | Hosted CPU at r = 1.07, 1.12 and 2.0 for Serum 2, Nexus and Spire against native hosting | The CPU claim |
-| M15 | MS1 | Tempo automation: step size seen per block; is the reported PPQ quantised to ticks? | Bounds in 7.3; the Deck's seek threshold |
-| M16 | MS1 (WAV), MS2 (`.vst3`, `.vstpreset`) | Drops from Explorer and FL's Browser; dragging a print onto FL's Playlist (and Live's Arrangement at MS5) | The drag tile, or its fallbacks |
-| M17 | MS1 | How often `getState` is called with autosave on | State-cache cost |
+| M15 | MS1, answered for FL 26.2 | Tempo automation: step size seen per block; is the reported PPQ quantised to ticks? | Bounds in 7.3; the Deck's seek threshold |
+| M16 | MS1 (WAV): answered for FL 26.2, except the drop from Explorer. MS2 (`.vst3`, `.vstpreset`) | Drops from Explorer and FL's Browser; dragging a print onto FL's Playlist (and Live's Arrangement at MS5) | The drag tile, or its fallbacks |
+| M17 | MS1, answered for FL 26.2 | How often `getState` is called with autosave on | State-cache cost |
 | M18 | MS5 | Live 12.4: read-back after restore, latency handling, MPE pass-through, the offline flag in export and freeze, flush calls with samples but no buses | Live defaults; whether the patch needs a flush flag |
 | M19 | - | v1's Direct probe at odd rates. Dropped with the Direct engine | - |
-| M20 | MS1 | Does the audio in a block belong to that block's reported PPQ on the Master behind latent plugins (a click on bar lines)? | The tag table's PPQ; head-trim source 2 |
-| M21 | MS1 | `FL64.exe /R /Ewav /F<folder>`: does FL exit, with which exit code; which `WAVRenderForm` values give 32-bit float, no dither and "Leave remainder"; timing. Known already: it runs unattended and forwards to a running FL [local] | The test runner's settings (13.5) |
+| M20 | MS1, answered for FL 26.2 | Does the audio in a block belong to that block's reported PPQ on the Master behind latent plugins (a click on bar lines)? | The tag table's PPQ; head-trim source 2 |
+| M21 | MS1, answered for FL 26.2 | `FL64.exe /R /Ewav /F<folder>`: does FL exit, with which exit code; which `WAVRenderForm` values give 32-bit float, no dither and "Leave remainder"; timing. Known already: it runs unattended and forwards to a running FL [local] | The test runner's settings (13.5) |
 | M22 | MS2 | For Serum 2, Nexus, Spire, Vital and Omnisphere hosted in the matrix: which `restartComponent` flags, from which thread, on what action (preset load, editor actions); gesture traffic on a preset load; how long a restart-driven re-prepare takes | The restart hook's handling; the touch rules |
 | M23 | MS2 (FL), MS5 (Live) | After rate-limited bulk edits and after `kParamValuesChanged`: which values do FL and Live re-read; does FL add undo entries; does Live write stale values back at the next gesture; how are output parameter changes treated? | Whether the JUCE patch extension of 6.5.4 is needed |
 | M24 | MS2 | Does closing a plugin window in FL destroy the editor or hide it? | The floating editor's tie to the Host window |
-| M25 | MS1 | `setProcessing` and `setActive` calls on transport start, stop and seek, with "Reset plugins on transport" off and on; their threads | Reset forwarding |
-| M26 | MS1 | The threads of `setupProcessing` and `setActive` at render start and end, in a GUI export and a command-line render | Offline forwarding (6.5.5) |
-| M27 | MS1 | Does FL's "Leave remainder" keep rendering while a plugin still outputs sound after the song's end, and does it use `getTailSamples`? Does FL record its last export folder where a plugin can read it? | The EFFECT-role tail; "Print FL's last export" |
-| M28 | MS1 | Does FL send an effect its track name (VST3 `IInfoListener`)? Can FL's main window title be read to prefill the project name? | Deck placement; print names |
+| M25 | MS1, answered for FL 26.2 | `setProcessing` and `setActive` calls on transport start, stop and seek, with "Reset plugins on transport" off and on; their threads | Reset forwarding |
+| M26 | MS1, answered for FL 26.2 | The threads of `setupProcessing` and `setActive` at render start and end, in a GUI export and a command-line render | Offline forwarding (6.5.5) |
+| M27 | MS1, answered for FL 26.2 | Does FL's "Leave remainder" keep rendering while a plugin still outputs sound after the song's end, and does it use `getTailSamples`? Does FL record its last export folder where a plugin can read it? | The EFFECT-role tail; "Print FL's last export" |
+| M28 | MS1, answered for FL 26.2 | Does FL send an effect its track name (VST3 `IInfoListener`)? Can FL's main window title be read to prefill the project name? | Deck placement; print names |
 
 ## Appendix C. Checks run for this document
 
@@ -2578,4 +2590,4 @@ MS1 was built, verified and committed on 2026-12-10. Its checks raised open poin
 | 13.4 #13 | The fake-host file-print scenario compares the print with the exact band-limited signal; libsamplerate is compared in the core tests. Accepted | The fake host links neither libsamplerate nor `spool_core` (T1.08) |
 | 13.7 | pluginval runs its own built-in copy of Steinberg's validator, version 3.7.14, and has no `--vst3validator` option; the pinned SDK 3.8.1 validator runs separately, through `tools\validator.ps1` | Found by T1.12 |
 | PLAN.md 2.3 and every task block; `docs/measurements/fl-session-runbook.md` | Every PowerShell script runs as `powershell -NoProfile -ExecutionPolicy Bypass -File tools\...` | Windows PowerShell's execution policy here is Restricted, so `powershell -File` refuses to run scripts, and the policy must not be changed (T1.11, T1.12) |
-| PLAN.md 3, the MS1 checklist's item 3; 13.6 ("Lag and Return"); `docs/measurements/fl-session-runbook.md` | "BEHIND grows 4.0 s per minute" is checked in song mode, playing straight through | FL sends loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again. MS3's loop tracker (T3.01) removes this (T1.07's verifier) |
+| PLAN.md 3, the MS1 checklist's item 3; 13.6 ("Lag and Return"); `docs/measurements/fl-session-runbook.md` | "BEHIND grows 4.0 s per minute" is checked in song mode, playing straight through | FL sends loop points only after the first loop, and in MS1 the Deck takes a backward jump without them for a seek: in pattern mode the first loop wrap resyncs the head and the lag starts again. MS3's loop tracker (T3.01) removes this (T1.07's verifier). 2026-12-11: the premise was wrong for FL 26.2, which sends its loop points from the first block with the cycle flag on while playing [FL 26.2 M4], so the MS1 Deck takes the first wrap onto them for the loop wrap. The song-mode instruction stays: pattern mode was not walked, and behind more latency than the seek threshold the wrap comes early [FL 26.2 M20] (`docs/measurements/fl-26.2-followups.md`, P1) |
