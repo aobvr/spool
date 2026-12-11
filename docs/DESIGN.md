@@ -2,15 +2,15 @@
 
 A host-tempo-synced varispeed toolset for FL Studio 2026 and Ableton Live 12, built as VST3 plugins.
 
-Date: 2026-12-09. Status: final design for the build phase. Nothing has been built. This version replaces design v1 (2026-12-08; not published). It folds in three adversarial reviews (not published) (DSP and timing, host engineering, product and user). Every finding and what was done with it is listed in Appendix D. The build plan is `docs/PLAN.md`. MS1 has since been built; Appendix E lists the corrections made after it (2026-12-10).
+Date: 2026-12-09. Status: final design for the build phase. Nothing has been built. This version replaces design v1 (2026-12-08; not published). It folds in three adversarial reviews (not published) (DSP and timing, host engineering, product and user). Every finding and what was done with it is listed in Appendix D. The build plan is `docs/PLAN.md`. MS1 has since been built; Appendix E lists the corrections made after it (2026-12-10). MS1 was released as Spool Deck 0.1.0 on 2026-12-11. The same day the user answered the open questions (section 15) and on the milestones (12.5): Spool Host (MS2) and the Clock experiment (E1) are parked, Live is checked on the installed 12.1, MS3 comes next, and whether MS4 is still wanted is open. Parked material is kept for the record and marked as parked, with the date 2026-12-11.
 
 "Spool" is a working name. The product is two VST3 plugins over one shared engine, plus one optional experiment that is not a plugin:
 
 | Piece | What it is | One line |
 |---|---|---|
-| **Spool Host** | VST3 instrument | Hosts your synth and makes it generate in "tape time". FL's render-then-Resample trick with the render removed |
+| **Spool Host** | VST3 instrument | Hosts your synth and makes it generate in "tape time". FL's render-then-Resample trick with the render removed. Parked (2026-12-11): with MS2 (section 15) |
 | **Spool Deck** | VST3 effect | The tape machine for audio that already exists: the master, a bus, a track. Readouts in every unit, true varispeed within stated limits, tape moves, and the exact varispeeded master file |
-| Spool Clock | ASIO shim driver, experiment only | Runs the whole DAW in tape time. Built only if the user agrees and its spike passes |
+| Spool Clock | ASIO shim driver, experiment only | Runs the whole DAW in tape time. Built only if the user agrees and its spike passes. Parked (2026-12-11): see section 15 |
 
 What changed from v1, in one list (details in Appendix D):
 
@@ -68,22 +68,22 @@ Contents: 1 Intent. 2 The asks. 3 Goals, non-goals, anti-goals. 4 Constraints an
 
 ## At a glance
 
-1. **Synth parts (what the user re-renders today).** Put the synth inside Spool Host. Spool Host asks it for `r` times as much audio per block, tells it the source tempo with the project's own beat positions, and resamples the result by `r`. Notes live in musical time, so this needs nothing from the future. It works faster and slower, for any length of time, with about 1.5 ms of latency at the defaults, no capture and no drift. Every edit is heard at once, and the result is exactly the render-then-Resample sound. One caveat is shown in the window: audio that a hosted *sampler* plays at its own speed (a loop or an acapella started by one note) stays on the grid only at offset 0 in TEMPO lock (6.5.13). [P4 3, J-tech 2, rev-dsp, check]
+1. **Synth parts (what the user re-renders today).** Put the synth inside Spool Host. Spool Host asks it for `r` times as much audio per block, tells it the source tempo with the project's own beat positions, and resamples the result by `r`. Notes live in musical time, so this needs nothing from the future. It works faster and slower, for any length of time, with about 1.5 ms of latency at the defaults, no capture and no drift. Every edit is heard at once, and the result is exactly the render-then-Resample sound. One caveat is shown in the window: audio that a hosted *sampler* plays at its own speed (a loop or an acapella started by one note) stays on the grid only at offset 0 in TEMPO lock (6.5.13). [P4 3, J-tech 2, rev-dsp, check] Parked (2026-12-11): with MS2. The user slows down full-mix exports, which the print of item 2 covers (section 15).
 2. **The full master (the stated goal).** A plugin on the master gets audio FL has already made, at one second per second. Physics allows three true answers, and the design ships all three, labelled. Which one to use depends on the project (2.2):
    - **The exact varispeeded file** (R1). Spool Deck writes it from FL's normal export or from any dropped WAV, in both directions.
    - **A true live audition with FL left at the original tempo** (R2 to R4). Slower works at once, with a visible lag. Faster works on a loop after a short silent pre-roll (half a second to two seconds), or from a banked head start.
-   - **FL's tempo as the tape-speed control** (R5). Synths go in Spool Hosts, audio clips in FL's own Resample mode, and Sampler channels get their own pitch; then the project tempo varispeeds every one of those sources exactly, in step with the playhead. In audio-only projects this needs no Spool Host at all. Mixer effects are not time-scaled in R5, and the window says so.
+   - **FL's tempo as the tape-speed control** (R5). Synths go in Spool Hosts, audio clips in FL's own Resample mode, and Sampler channels get their own pitch; then the project tempo varispeeds every one of those sources exactly, in step with the playhead. In audio-only projects this needs no Spool Host at all. Mixer effects are not time-scaled in R5, and the window says so. Hosts are parked with MS2, and whether MS4, which builds R5's tools, is still wanted is open (2026-12-11, 12.5).
    
-   A playhead-locked, sped-up, everything-included live master is only possible by pacing FL itself, which no plugin can do. That is the Clock experiment (R7), and it runs only with the user's consent.
+   A playhead-locked, sped-up, everything-included live master is only possible by pacing FL itself, which no plugin can do. That is the Clock experiment (R7), and it runs only with the user's consent. The user parked it on 2026-12-11 (section 15).
 3. **One number.** Each plugin stores one speed value in cents. Percent, semitones, ratio, the BPM pair and three kinds of Hz are views of it. Typing in any unit never rewrites a declared BPM. The automatable parameter has a taper, so a CDJ range fills about half of an automation lane and a 7-bit controller moves in 2-cent steps near the centre.
 4. **Nothing silent.** No mode can drift, play stale audio, or export the wrong file without the window saying so. Every mode is badged TRUE VARISPEED or APPROXIMATION. In the default export role the held speed never reaches FL's file. Until FL has told the Deck that it is rendering, a TAPE speed carries a standing warning.
 5. **Order of delivery** (PLAN.md):
-   - MS1, Spool Deck 0.1, comes first and within days: the calculator, true slow-down on the live master, and the exact print from a file.
-   - MS2, Spool Host 0.1: synth parts in tape time, with Serum 2 in FL 26.2 as the acceptance test.
-   - MS3: the faster live master, gestures and the export print.
-   - MS4: the whole-project route R5, migration of existing channels, and the key tools.
-   - MS5: Live, after it is updated, and refinements.
-   - E1, the Clock experiment: only with consent.
+   - MS1, Spool Deck 0.1, comes first and within days: the calculator, true slow-down on the live master, and the exact print from a file. Done: released as 0.1.0 on 2026-12-11.
+   - MS2, Spool Host 0.1: synth parts in tape time, with Serum 2 in FL 26.2 as the acceptance test. Parked (2026-12-11): not built for now (12.5).
+   - MS3: the faster live master, gestures and the export print. Next, after MS1 (2026-12-11).
+   - MS4: the whole-project route R5, migration of existing channels, and the key tools. It is built on the parked Host, so whether it is still wanted is open (2026-12-11, 12.5).
+   - MS5: Live, on the installed 12.1 (section 15), and refinements.
+   - E1, the Clock experiment: only with consent. Parked (2026-12-11): see section 15.
 
 ---
 
@@ -116,10 +116,10 @@ The capture buffer in the original request resamples audio that already exists. 
 
 ### 1.5 What "done" looks like
 
-1. A Serum 2 part in Spool Host, in FL Studio 26.2, sounds like the render-then-Resample result at 125 -> 140, follows edits instantly, automates from FL's last-tweaked menu, survives save and reload, and exports correctly.
+1. A Serum 2 part in Spool Host, in FL Studio 26.2, sounds like the render-then-Resample result at 125 -> 140, follows edits instantly, automates from FL's last-tweaked menu, survives save and reload, and exports correctly. Parked (2026-12-11): with MS2 (section 15).
 2. One normal export, with the print armed, produces the exact 140 BPM (or 110 BPM) tape version of the master as a second file named after the project, with no arithmetic and no second render. If the Master's fader, EQ or pan is not neutral, dropping FL's own file on the Deck gives the exact print instead, and the window says which to use.
 3. With FL left at the original tempo, the Deck plays the master slower immediately and faster on a loop after a short pre-roll, as true varispeed, and always shows how old the audio is and which bar is being heard.
-4. With synths in Hosts, clips in Resample mode and Sampler channels pitched, typing a new project tempo varispeeds the beat in step with the playhead. For an audio-only project this works with no Spool Host at all, and the Deck lists what to set.
+4. With synths in Hosts, clips in Resample mode and Sampler channels pitched, typing a new project tempo varispeeds the beat in step with the playhead. For an audio-only project this works with no Spool Host at all, and the Deck lists what to set. Since 2026-12-11 the synth half waits on the parked Host, and whether MS4 is still wanted is open (12.5).
 5. Every number the user could want is on the strip, and the key readout is right for any ratio.
 
 ---
@@ -140,9 +140,13 @@ The last column names the PLAN.md tasks that build and verify each answer. PLAN.
 | **A6** Key detection, "etc." | The resulting key, cents remainder, Camelot code and equivalent A4 are exact arithmetic from the source key, in the first drop of both plugins, from a typed key (the user's rekordbox key is as good as any detector [R-dsp 4.5]). Detection is layered on as a suggestion: whole-file analysis of dropped files and export captures (MS3), key from the MIDI notes in the Host (MS4), streaming analysis of the Deck input (MS5). Each gives a tuning offset, the top two candidates and a confidence. Snap to semitone or to key, with the BPM that implies (section 9) | Met in stages; typed key first | 9 | T1.04, T1.10, T3.06, T4.04, T5.02 |
 | **A7** A better architecture if there is one | Yes. Varispeed the generator's clock for anything that is generated. Keep the buffer for audio that already exists. Write the master's varispeed to a file instead of fighting the host's output stream. Use FL's own tempo as the tape speed where every source can follow it (section 5) | Met | 5, 6.1 | all |
 
+Parked (2026-12-11): where an answer above relies on Spool Host (hosted synths, TEMPO lock, key from the notes) or on the Clock experiment, that part is parked with MS2 or E1 (section 15). The Deck's parts stand.
+
 ### 2.2 A8, by use case
 
 A8: FL's Resample behaviour as a plugin, live and non-destructive, with no render and no re-render.
+
+Parked (2026-12-11): Spool Host is parked with MS2, and the Clock experiment (R7) with E1 (section 15). The answers below that rely on them are kept for the record. The user's own workflow, slowing down full-mix exports with their effects, is R1, the Deck's print.
 
 **Instrument parts (today's re-render). Answer: Spool Host. True varispeed, live, both directions, edits heard at once.**
 
@@ -153,7 +157,7 @@ What the user does in FL Studio 2026:
 3. Type 125 into SOURCE in a 140 project. Typing a source tempo switches LOCK to TEMPO (+12 %, +196.2 cents). Or stay in FIXED and dial the offset: "+2 st" is exactly two semitones.
 4. Play, edit, automate. To automate a Serum knob, move it with the mouse and use FL's last-tweaked menu.
 
-What is exact: everything the hosted plugin produces, including its internal effects. What is not included in MS2: effects on the channel's mixer insert, which run in project time. FX slots inside the Host come later, and question 2 of section 15 decides when. FL-native effects cannot be hosted at all. What cannot be wrapped: FL-native generators (Sytrus, Harmor, FLEX, FPC). In the user's last 55 projects those are 14 of 199 generator instances; 185 are VST3 plugins, 127 of them Serum 2 [J-user 1]. For a native generator, the honest options are a pitch transposition (not varispeed), the old render for that one part, or a whole-master route below.
+What is exact: everything the hosted plugin produces, including its internal effects. What is not included in MS2: effects on the channel's mixer insert, which run in project time. FX slots inside the Host come later, and question 2 of section 15 decides when (answered 2026-12-11: they are moot while there is no Host). FL-native effects cannot be hosted at all. What cannot be wrapped: FL-native generators (Sytrus, Harmor, FLEX, FPC). In the user's last 55 projects those are 14 of 199 generator instances; 185 are VST3 plugins, 127 of them Serum 2 [J-user 1]. For a native generator, the honest options are a pitch transposition (not varispeed), the old render for that one part, or a whole-master route below.
 
 Hosted samplers: a synth's own notes, envelopes, LFOs and tempo-synced effects stay in time at any ratio, because timing comes from the notes and the virtual transport. Audio that a sampler plays at its own speed does not: a loop, an acapella or a long one-shot started by one note, or Serum 2's sample oscillator held long. That audio is in time only while the virtual tempo `Bh / r` equals the audio's own tempo, which means TEMPO lock, offset 0, and SOURCE equal to the audio's tempo. With any offset, including a semitone or key snap, it drifts. For example, a 140 loop in a 150 project snapped to +1 st plays at 148.33 BPM and is a 16th late after 9 s [rev-pu PU5, check]. The Host flags this (6.5.13).
 
@@ -235,6 +239,8 @@ The two everyday master jobs, step by step, for a project made at 125 that shoul
 | A held speed on the master written into FL's own export | A slow-down outlasts the song and a speed-up starves (4.4) | Print (R1) writes the varispeeded file beside FL's |
 | Keeping a hosted sampler's own-speed audio on the grid under an offset | The sampler plays it at its own speed in source time (6.5.13) | TEMPO lock with offset 0 and SOURCE equal to its tempo; or FL's Resample clip |
 
+Parked (2026-12-11): the workarounds that name the Host or the Clock experiment, with MS2 and E1 (section 15).
+
 ---
 
 ## 3. Goals, non-goals, anti-goals
@@ -243,15 +249,15 @@ The two everyday master jobs, step by step, for a project made at 125 that shoul
 
 | # | Goal |
 |---|---|
-| G1 | Remove the synth-part re-render: a hosted synth sounds like render-then-Resample, live, in both directions, with every edit heard immediately |
+| G1 | Remove the synth-part re-render: a hosted synth sounds like render-then-Resample, live, in both directions, with every edit heard immediately. Parked (2026-12-11): with MS2 (section 15) |
 | G2 | The exact varispeeded master file from one ordinary export (armed) or one dropped file, in both directions, with no arithmetic by the user |
 | G3 | A true-varispeed live audition of the whole master that needs no project changes, honest about lag, age and bounds |
-| G4 | FL's tempo usable as a tape-speed control, for projects built with Hosts and for audio-only projects |
+| G4 | FL's tempo usable as a tape-speed control, for projects built with Hosts and for audio-only projects. 2026-12-11: the half for projects built with Hosts is parked with MS2, and whether MS4 is still wanted is open (12.5) |
 | G5 | One stored speed value per plugin; every unit a view; key and Camelot readout correct at any ratio |
 | G6 | Every state visible: locked, behind, holding, banked, starved, pre-roll, priming, looping, stopped, loading, missing. Every mode labelled true varispeed or approximation |
-| G7 | Works in FL Studio 2026 (26.2) first; FL Studio 2025 smoke-tested; Live 12.4 or later as instrument and effect once Live is updated |
+| G7 | Works in FL Studio 2026 (26.2) first; FL Studio 2025 smoke-tested; Live 12.4 or later as instrument and effect once Live is updated. 2026-12-11: Live is checked on the installed 12.1 (question 3 of section 15), and as an effect only while the Host is parked FL 2025 is not installed here: its smoke test was dropped with the user's acceptance on 2026-12-11 ("yeah if fl 2026 works then fl 2025 is assumed to be working"). |
 | G8 | Buildable and verifiable mostly without clicking in a DAW: a framework-free engine library with unit tests, a scripted headless host, validators, FL's command-line render |
-| G9 | Something the user can load in FL within days (MS1), and the synth re-render removed in the second milestone |
+| G9 | Something the user can load in FL within days (MS1), and the synth re-render removed in the second milestone. MS1 was released as 0.1.0 on 2026-12-11. Parked (2026-12-11): the second milestone (section 15) |
 
 ### 3.2 Non-goals
 
@@ -502,6 +508,8 @@ Every must-fix item from both judgments is resolved or answered in Appendix A. E
 
 One CMake project builds the two plugins from one framework-free engine library (`spool_core`). They are separate `.vst3` bundles because JUCE builds one plugin type per target, and FL treats generators and effects as different slot types [R-host 6.3]. Each exists in two identities: a release identity that the user's projects use, and a development identity with its own plugin codes and name ("Spool Host (dev)") that lives in its own folder (12.4).
 
+Parked (2026-12-11): Spool Host, with MS2, and Spool Clock, with E1 (section 15). Until the Host returns, the Deck is the only plugin built for use. Their design here and below is kept for the record (6.4, 6.5, 6.10).
+
 ### 6.2 Modes
 
 **Spool Host**
@@ -584,6 +592,8 @@ Spool Deck:
 ```
 
 ### 6.4 Spool Host: the engine
+
+Parked (2026-12-11): with MS2, like the rest of the Host (6.5). `Fix` (6.4.1) is shared with the Deck and was built in MS1.
 
 #### 6.4.1 Arithmetic types
 
@@ -690,6 +700,8 @@ Properties, each a unit test (13.3):
 Memory: the source ring holds `(L_H + maxBlock) * 4 + 2 * 128` stereo float frames: about 20 KiB at a 512-sample maximum block, 270 KiB at 8192. `qHist` adds 16 bytes per entry. No audio is stored anywhere else.
 
 ### 6.5 Spool Host: the hosting layer
+
+Parked (2026-12-11): Spool Host is parked with MS2 by the user's decision (section 15), so it is not built for now. Its design is kept for the record: 6.4, this section, 8.6, 9.5, 11.1, and the Host's rows and scenarios elsewhere. The FX slots (6.5.10) and the structured-exception guard (6.5.6) are parked with it, and route R5 needs it for synths (6.9).
 
 JUCE's hosting classes do the VST3 work (`AudioPluginFormatManager`, `VST3PluginFormat`, `AudioPluginInstance`). JUCE's `HostPluginDemo` is the blueprint for loading, editor and state; by its own comments it passes no audio and does not make instance replacement safe against the audio thread [web, P4 9.1]. The audio path, virtual transport, slots and thread safety are ours. JUCE 9.0.7 also does lifecycle work of its own on a hosted instance, which 6.5.3 takes over [rev-host H2].
 
@@ -813,7 +825,7 @@ A restore that arrives on the message thread loads synchronously. FL 26.2 restor
 | **Missing plugin keeps its data.** If the module is not found or fails to load, the stored blob is kept byte for byte and written back on every save | The patch | MS2 |
 | **Pinned modules and owned threads** (6.5.1, 6.11) | FL surviving an unload | MS2 |
 | FL's "Make bridged" on Spool Host: wrapper and hosted plugin in a separate process, about 1 to 2 % CPU per plugin [web: FL wrapper manual page]. FL's manual warns that bridged plugins can take the audio interface's focus and stop playback with some drivers, steal keyboard focus, and "can also decrease stability" [rev-host H8] | FL itself, if it works on this PC's ASIO chain. Recommended only after measurement M13 passes. Link does not cross the process boundary | documented option |
-| Structured-exception guard around hosted calls. On an access violation the hosted plugin is abandoned, the output fades, and the window says CRASHED and asks the user to save and restart | FL surviving long enough to save | MS5 |
+| Structured-exception guard around hosted calls. On an access violation the hosted plugin is abandoned, the output fades, and the window says CRASHED and asks the user to save and restart | FL surviving long enough to save | MS5. Parked (2026-12-11): with MS2, because it guards hosted calls only |
 
 Baseline for comparison: when FL hosts Serum directly and unbridged, a Serum crash takes FL down too.
 
@@ -864,6 +876,8 @@ How each is introduced:
 - FL's own right-click items on a hosted knob (create an automation clip, link to a controller) are missing in the Host, because JUCE's host context offers no context menu [rev-host m7]. MS4 extends the JUCE patch to map the knob to a slot and return FL's menu for that slot. Until then, "Last tweaked" is the route.
 
 #### 6.5.10 FX slots (when the user's answer to question 2 of section 15 calls for them)
+
+Parked (2026-12-11): question 2 is answered. The user slows down full-mix exports with their effects, which the Deck's print covers, and FX slots are moot while there is no Host (section 15).
 
 - **What they are.** Up to four hosted VST3 effects in series after the instrument, inside tape time. They process the source-domain audio before the reader, see the virtual transport, and are scaled like the synth: a 2.0 s reverb becomes 1.867 s at 140 -> 150.
 - **What they share.** The instrument's lifecycle machine and gate, and the same 128 slots for their parameters.
@@ -1001,7 +1015,7 @@ One invariant is designed in and tested: for the same input and the same events,
 
 #### 6.6.6 Placement, output level, and hearing the live signal
 
-- **Placement.** The Deck learns whether it is on the Master or on a bus or track. It reads the track name the host passes through VST3's `IInfoListener`, which JUCE exposes as track properties, when FL sends it; otherwise a visible switch says where it is. FL 26.2 sends it from construction on and again at every change, on the message thread ("Master" on the Master, an insert by its own name). It repeats identical calls in bursts of up to 28, so the Deck logs, and acts, only when the name or colour changes [FL 26.2 M28]. On a bus, TAPE's instruction line says "a held speed drifts this track 4.29 s/min against the others: use gestures, or Hosts" [rev-pu PU19].
+- **Placement.** The Deck learns whether it is on the Master or on a bus or track. It reads the track name the host passes through VST3's `IInfoListener`, which JUCE exposes as track properties, when FL sends it; otherwise a visible switch says where it is. FL 26.2 sends it from construction on and again at every change, on the message thread ("Master" on the Master, an insert by its own name). It repeats identical calls in bursts of up to 28, so the Deck logs, and acts, only when the name or colour changes [FL 26.2 M28]. On a bus, TAPE's instruction line says "a held speed drifts this track 4.29 s/min against the others: use gestures, or Hosts" [rev-pu PU19]. Hosts apply only if the Host is built, and it is parked with MS2 (2026-12-11).
 - **Output peak and monitor trim.** TAPE's real-time output shows its peak beside the corridor meter, because resampling a limited master can push sample peaks above 0 dBFS (4.4). A monitor trim (0, -1, -3, -6 dB) applies to TAPE's live output only, never to prints, so X8 holds [rev-dsp F13].
 - **Hold to hear live.** While held, a button crossfades to THRU (10 ms). The ring and the read head carry on underneath, so letting go returns to exactly where TAPE would be. This is A/B while tweaking, without leaving TAPE [rev-pu PU32].
 
@@ -1106,6 +1120,8 @@ Until a render notification (detector 1) has been seen in this FL session, TAPE 
 
 ### 6.9 Link and the route R5 checklist
 
+Parked in part (2026-12-11): route R5 needs Spool Host so that synths follow FL's tempo as tape, and Link is there to join the Deck to Hosts. Both wait on the Host, which is parked with MS2 (section 15). Whether MS4, which builds this section, is still wanted is open with the user (12.5). For audio-only projects R5 needs no Host, and neither does the `spool-audit` tool.
+
 Link lets many instances share one "original tempo" and one project key, which is what turns route R5 into a single tempo change (MS4).
 
 - **The shared block.** A named shared-memory block per host process (`Local\Spool.Link.<pid>`), read and written through a sequence lock. It holds the original BPM, the project key and tuning, a stamp, and a roster of live instances (kind, track name, hosted plugin name, lock state, heartbeat). FL gives a generator only an empty track name [FL 26.2 M28], so in FL a Host cannot show its channel's name: the roster shows the hosted plugin's name for Hosts.
@@ -1125,6 +1141,8 @@ FL's Main pitch is **not** part of the recipe: it resamples Resample-mode clips 
 The plugin cannot see clip modes, TIME locks or Main pitch opt-ins. The **`spool-audit` tool** (MS4) can: it reads a saved `.flp` and lists audio-clip channels not in Resample mode or not TIME-locked, Main pitch opt-ins, unwrapped generators, and each Host's lock state [rev-pu PU9].
 
 ### 6.10 Clock (experiment E1): the interface only
+
+Parked (2026-12-11): the user parked experiment E1 (question 1 of section 15). It is not started, and it may come back later.
 
 If the experiment ships, the driver creates a second shared block (`Local\Spool.Clock`). A Deck that finds it offers CLOCK mode: the Deck writes the target ratio and a heartbeat, and the driver glides to it. The Deck's audio path is THRU. Nothing else in this design changes, which is why the experiment can run early or late.
 
@@ -1589,6 +1607,8 @@ Useful constants: 1 % near unity is 17.2 cents; +1 semitone is +5.9463 %; -1 sem
 
 ### 8.6 The Spool Host window
 
+Parked (2026-12-11): with MS2 (6.5).
+
 ```
 +-----------------------------------------------------------------------------------------------------------------+
 | SPOOL HOST  [ Serum 2          (search) v] (Edit)(Learn)    STEADY   TRUE VARISPEED   cpu x1.12   70 smp 1.46 ms  |
@@ -1675,7 +1695,7 @@ TAPE on the Master, project at 125, result 140, looping four bars:
 
 In THRU the corridor and gesture panels collapse, and the instruction line depends on the "FL is at" switch:
 
-- **FL at the new tempo.** The panels are replaced by the Link roster and the ordered route R5 checklist (6.9). The instruction line reads, for example: "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c."
+- **FL at the new tempo.** The panels are replaced by the Link roster and the ordered route R5 checklist (6.9). The instruction line reads, for example: "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c." The Hosts and the Link roster apply only if the Host is built, and it is parked with MS2 (2026-12-11).
 - **FL at the original tempo.** THRU is a calculator and the home of Print: "FL is at 125.000. Nothing is processed. A print of this project at 140.000 would be +196.20 c: B min (10A) -3.8 c."
 
 ### 8.8 How the limits look
@@ -1718,7 +1738,7 @@ The field becomes editable and carries the tag MANUAL in the warning colour. The
 
 **Notifications** [rev-pu PU22]. In FL a plugin's window is usually closed, so the two states that matter most outside the window also raise a Windows notification:
 
-- one per project load listing Hosts that are MISSING or FAILED;
+- one per project load listing Hosts that are MISSING or FAILED (only if the Host is built: it is parked with MS2, 2026-12-11);
 - one after any render that ended RENDER INCOMPLETE or PRINT INCOMPLETE.
 
 They are shown with `Shell_NotifyIcon` from a hidden message-only window that the module owns, and the icon is removed after display. Nothing is modal, and no focus is taken.
@@ -1803,6 +1823,8 @@ v1's streaming form was not normalised: the same tuning gave a confidence of 0.5
 It recovered the offset within 1.1 cents on synthetic audio, including after varispeed, and it is unreliable when a singing voice dominates. Club tracks are nearly all at A = 440. So the estimate is applied to the chroma and shown only when the confidence is at least 0.5 and the offset is beyond 10 cents. Otherwise `d0 = 0` and the field shows "440 (assumed)". For a hosted synth `d0` is 0 unless typed.
 
 ### 9.5 Key from MIDI (Host, MS4)
+
+Parked (2026-12-11): with MS2, because it is a Host feature (6.5).
 
 - **The histogram.** The Host sees every note it forwards. A duration-weighted pitch-class histogram, with a "Reset" button and a 60 s half-life so it follows a part that changes, is correlated against the same 24 profile rotations. It reports the top two keys with their margin.
 - **Its weakness is context, not accuracy.** One bass line or a two-note stab does not define a key. So the typed or linked key overrides it.
@@ -1898,7 +1920,7 @@ Recommended FL settings:
 
 ### 10.2 Ableton Live 12
 
-Live on this PC is 12.1 from September 2024; current is 12.4.16, and plug-in fixes landed in between [R-host 9]. **No Live acceptance check is run before Live is updated** (section 15). A smoke load in 12.1 is allowed and labelled as such.
+Live on this PC is Ableton Live 12 Suite 12.1, from September 2024; current is 12.4.16. **Live checks run on the installed 12.1**, by the user's decision of 2026-12-11 (question 3 of section 15). That replaces the earlier rule (no Live acceptance check before an update; only smoke loads in 12.1). Plug-in fixes landed between 12.1 and 12.4 [R-host 9], so a later Live update may change results. The Host's rows below wait with the Host, which is parked with MS2.
 
 | Live behaviour | Source | How Spool copes |
 |---|---|---|
@@ -1934,6 +1956,8 @@ These are FL's own features, collected by [P3 11.3] and the research. They are l
 ## 11. Persistence and files
 
 ### 11.1 Spool Host state
+
+Parked (2026-12-11): with MS2 (6.5).
 
 Everything lives in the plugin state inside the project. A small versioned container, little-endian:
 
@@ -2071,7 +2095,7 @@ Notes for whoever writes the CMake:
   - it copies to a temporary name and renames, so a scanner never meets a half-copied bundle.
 - **`tools\install.ps1 -Identity release -Version x.y.z`** archives the build to `releases\x.y.z\` (outside the VST3 folder, so hosts do not see two copies), then installs to `C:\VST\VST3\Spool\` the same way. `-Rollback` reinstalls the previous archived release. Release plugin codes, class IDs and parameter IDs never change after the first release, so a project made with 0.1 opens with every later version.
 - **FL Studio:** Options > Manage plugins > Find installed plugins. Then star Spool Host and Spool Deck (and the dev ones during test sessions) so they appear in the Channel rack's and the mixer slots' plugin menus. The Host appears among generators, the Deck among effects.
-- **Live** (after the update): Preferences > Plug-Ins, "Use VST3 Plug-in System Folder" on, Rescan.
+- **Live** (12.1 as installed: question 3 of section 15): Preferences > Plug-Ins, "Use VST3 Plug-in System Folder" on, Rescan.
 - **The probe and the fixtures** go to `C:\VST\VST3\Spool Dev` only for a measurement or test session and are removed afterwards.
 - **Uninstall:** delete `C:\VST\VST3\Spool`, `C:\VST\VST3\Spool Dev`, `%APPDATA%\Spool` and `%LOCALAPPDATA%\Spool`.
 
@@ -2081,12 +2105,12 @@ Each milestone ends in something the user can use, and each has an exit gate. PL
 
 | Milestone | Content | Gate |
 |---|---|---|
-| **MS1. Spool Deck 0.1: calculator, slow tape, exact print** (first drop, a few days in) | Toolchain bootstrap; `spool_core` foundations (Fix, units and key maths, reader, ratio pipeline, corridor subset, print writer); the raw-VST3 fake host; Spool Deck with THRU and the full readout (BPM pair, %, cents, st, ratio, three Hz readings, typed key to resulting key and Camelot, CDJ fader with 6/8/10/16/WIDE/custom, taper), TAPE for slow-downs (BEHIND, HOLDING, STOPPED, STARVED at 1.00x for speed-ups), Return, file Print with the format question, safe exports (MASTER role, three detectors, standing warning, reopen in THRU); install tooling; in parallel, the probe and the stage-0 FL measurements | Core tests green; reader benchmark inside budget; Deck fake-host scenarios of MS1 green; pluginval strictness 10 and Steinberg's validator pass; the MS1 checklist in FL 26.2 passes with the user |
-| **MS2. Spool Host 0.1: synth parts in tape time** | Time map, event mapper, virtual transport; the JUCE restart patch; `HostedSlot` with the gate, lifecycle, offline rules, pinning and crash markers; slots with touch rules; state with `.vstpreset`, import and unwrap; plugin list; floating editor tied to the Host window (embedded after M9); LOCK rules; lowest-speed floor; keep key; sampler status; fixtures; real-synth matrix | Serum 2 acceptance list in FL 26.2 (13.6); equivalence and cold-start renders (13.5); Host fake-host scenarios including raw-VST3 threading and the FL-named copy; pluginval with and without GUI |
-| **MS3. The live master** | Tag table; loop slip with checked splices, provisional loops and pre-roll; lookahead and BANK; gestures; the armed export sidecar with naming, head trim, end rules and length check; whole-file key analysis of files and captures; corridor meter, "hearing bar", hold-to-hear-live, output peak and trim; notifications | All Deck fake-host scenarios; FL print checks (neutral and automated Master fader, notification off); in-FL acceptance of loop slip, pre-roll, STARVED, lookahead and a real export producing both files |
-| **MS4. The whole-project route** | Link and the ordered R5 checklist; the `spool-audit` tool; Adopt from FL presets; key from MIDI and KEY snap; the context-menu passthrough; embedded editor by default where M9 passed; FX slots if question 2 says so | R5 end to end in FL on a synth project and on an audio-only project; audit tool tests on hand-made projects |
-| **MS5. Live and refinements** | Live 12.4 verification once updated; streaming key detection; tempo helpers and detector; the structured-exception guard; anything deferred from MS4 | Live checklist; detectors checked against the user's rekordbox keys |
-| **E1. Clock** (parallel, only with the user's consent) | 13.8 | Written go or no-go |
+| **MS1. Spool Deck 0.1: calculator, slow tape, exact print** (first drop, a few days in). Done: released as 0.1.0 on 2026-12-11 | Toolchain bootstrap; `spool_core` foundations (Fix, units and key maths, reader, ratio pipeline, corridor subset, print writer); the raw-VST3 fake host; Spool Deck with THRU and the full readout (BPM pair, %, cents, st, ratio, three Hz readings, typed key to resulting key and Camelot, CDJ fader with 6/8/10/16/WIDE/custom, taper), TAPE for slow-downs (BEHIND, HOLDING, STOPPED, STARVED at 1.00x for speed-ups), Return, file Print with the format question, safe exports (MASTER role, three detectors, standing warning, reopen in THRU); install tooling; in parallel, the probe and the stage-0 FL measurements | Core tests green; reader benchmark inside budget; Deck fake-host scenarios of MS1 green; pluginval strictness 10 and Steinberg's validator pass; the MS1 checklist in FL 26.2 passes with the user |
+| **MS2. Spool Host 0.1: synth parts in tape time**. Parked (2026-12-11): not built for now. The user: "i think this is good where its at i dont think it needs to host individual items" (section 15). The content is kept for the record | Time map, event mapper, virtual transport; the JUCE restart patch; `HostedSlot` with the gate, lifecycle, offline rules, pinning and crash markers; slots with touch rules; state with `.vstpreset`, import and unwrap; plugin list; floating editor tied to the Host window (embedded after M9); LOCK rules; lowest-speed floor; keep key; sampler status; fixtures; real-synth matrix | Serum 2 acceptance list in FL 26.2 (13.6); equivalence and cold-start renders (13.5); Host fake-host scenarios including raw-VST3 threading and the FL-named copy; pluginval with and without GUI |
+| **MS3. The live master**. The next milestone, after MS1. The user: "right" (2026-12-11) | Tag table; loop slip with checked splices, provisional loops and pre-roll; lookahead and BANK; gestures; the armed export sidecar with naming, head trim, end rules and length check; whole-file key analysis of files and captures; corridor meter, "hearing bar", hold-to-hear-live, output peak and trim; notifications | All Deck fake-host scenarios; FL print checks (neutral and automated Master fader, notification off); in-FL acceptance of loop slip, pre-roll, STARVED, lookahead and a real export producing both files |
+| **MS4. The whole-project route**. 2026-12-11: the user said "yeah", but MS4 is built on the Host, which is parked. R5 needs Hosts so that synths follow FL's tempo as tape; Link (T4.01) is there to join the Deck to Hosts; Adopt (T4.03), key from notes (T4.04), the JUCE patch's part 2 (T4.05), the embedded editor (T4.06) and FX slots (T4.07) are Host features. Only `spool-audit` (T4.02) needs no Host. Whether MS4 is kept is open with the user | Link and the ordered R5 checklist; the `spool-audit` tool; Adopt from FL presets; key from MIDI and KEY snap; the context-menu passthrough; embedded editor by default where M9 passed; FX slots if question 2 says so | R5 end to end in FL on a synth project and on an audio-only project; audit tool tests on hand-made projects |
+| **MS5. Live and refinements**. Kept; the user: "okay" (2026-12-11). It starts after MS3, and after MS4 if MS4 is kept | Live verification on the installed 12.1 (question 3 of section 15); streaming key detection; tempo helpers and detector; the structured-exception guard, which is parked (2026-12-11) with MS2 because it guards hosted calls only; anything deferred from MS4 | Live checklist; detectors checked against the user's rekordbox keys |
+| **E1. Clock** (parallel, only with the user's consent). Parked (2026-12-11): see section 15 | 13.8 | Written go or no-go |
 
 Later, only if asked for:
 
@@ -2103,11 +2127,11 @@ Effort, in elapsed working days for three or four parallel workstreams plus a re
 | Work | Days |
 |---|---|
 | MS1 | 4 to 6 |
-| MS2 | 8 to 12 |
+| MS2 (parked, 2026-12-11) | 8 to 12 |
 | MS3 | 6 to 9 |
-| MS4 | 5 to 8 |
-| MS5 | 3 to 5, plus the Live update |
-| E1 spike | 2 to 3, and 7 to 10 more if it goes ahead |
+| MS4 (open, 2026-12-11) | 5 to 8 |
+| MS5 | 3 to 5; no Live update is needed (question 3 of section 15) |
+| E1 spike (parked, 2026-12-11) | 2 to 3, and 7 to 10 more if it goes ahead |
 
 The in-host fix loop is the long pole of MS2, because it is serial and needs the live DAW. [J-tech] judged the proposals' own hosting estimates optimistic by a factor of 1.5 to 2, and these ranges include that.
 
@@ -2171,7 +2195,7 @@ It is built twice. The second copy is named `FLFakeHost.exe`, so the plugin unde
 
 ### 13.4 Fake-host scenarios
 
-**Spool Host**
+**Spool Host** (parked with MS2, 2026-12-11)
 
 | # | Scenario | Pass criterion |
 |---|---|---|
@@ -2246,11 +2270,13 @@ Test projects are built from scratch by hand once, never from the user's master 
 | **No render notification** | The print project with "Notify about rendering mode" off in the Deck's wrapper | The log names the detector that fired; FL's file follows the rules of 6.8.4 |
 | **Host behaviour log** | The probe on a generator slot and on the Master while the bridge drives the transport | Fills in Appendix B |
 
+Parked (2026-12-11): the equivalence and cold-start rows, with MS2, because they test the Host. The print rows stand, for MS3 (T3.09).
+
 ### 13.6 Manual acceptance
 
 Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of them:
 
-**MS2, the acceptance test: Serum 2 inside Spool Host in FL Studio 26.2**, then Nexus and Spire. Those three are 170 of the 185 VST generator instances in the user's recent projects [J-user 1].
+**MS2, the acceptance test: Serum 2 inside Spool Host in FL Studio 26.2**, then Nexus and Spire. Those three are 170 of the 185 VST generator instances in the user's recent projects [J-user 1]. Parked (2026-12-11): with MS2.
 
 | Check | Pass |
 |---|---|
@@ -2280,9 +2306,9 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
 - The keys the detectors find are compared with the keys in the user's rekordbox library before their readout is shown without the "provisional" mark.
 - The prints at +/-2 %, +/-7 % and +/-15 % are compared by ear with the user's own shifter at the new tempo (R6), to settle the user's own preference between them. Nothing is gated on the result.
 
-**Live 12.4 or later, after the update:**
+**Live 12.1, as installed** (question 3 of section 15, 2026-12-11; this list was written for 12.4 or later):
 
-- The Host on a MIDI track: notes, MPE pass-through, slot automation, state restore with Live's read-back, freeze and export.
+- The Host on a MIDI track (parked with MS2, 2026-12-11): notes, MPE pass-through, slot automation, state restore with Live's read-back, freeze and export.
 - The Deck on Main: THRU, TAPE with a typed loop length in Session view, print.
 
 ### 13.7 Validators and the synth matrix
@@ -2290,7 +2316,7 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
 - **pluginval 2.0** (beta 3 of 2026-10-14 or newer; from strictness 5 it runs the copy of Steinberg's validator built into pluginval, version 3.7.14, and it has no `--vst3validator` option to run another) at strictness 10, headless with `--skip-gui-tests`, on: the Host empty; the Host with `TestSynth` loaded by `SPOOL_TEST_AUTOLOAD` (an environment switch compiled only into development builds, because pluginval cannot preload a state [rev-host m5]); and the Deck. Once per milestone, it also runs without `--skip-gui-tests` on the desktop, which is the only way its background-thread state test runs [rev-host H7].
 - **Steinberg's validator** from the pinned 3.8.1 SDK therefore runs separately, through `tools\validator.ps1`, with `-e`.
 - **A known false alarm.** State-restore tests at level 8 and above flag JUCE boolean parameters. Every two-state parameter is a two-step choice parameter (6.14) [R-host 7.3].
-- **The real-synth matrix** runs each VST3 instrument on this PC **in a child process with a 60 s time-out**:
+- **The real-synth matrix** (parked with MS2, 2026-12-11) runs each VST3 instrument on this PC **in a child process with a 60 s time-out**:
   - load it into the Host through the fake host, prepare, and play A4;
   - check that the fundamental is `440 * r` at r = 1 and 1.12 and that the note ends;
   - save and restore state;
@@ -2299,6 +2325,8 @@ Per-milestone checklists for FL 2026 and Live 12 are in PLAN.md. The core of the
   A stall is recorded as "inconclusive (dialog?)", not as incompatible [J-tech 5].
 
 ### 13.8 The Clock experiment (E1)
+
+Parked (2026-12-11): the user parked it (question 1 of section 15), so it is not started.
 
 Runs only if the user agrees to a driver (section 15). Time box: two to three days to a written go or no-go. Nothing else waits for it.
 
@@ -2316,13 +2344,13 @@ Go: transparent at 1.0; no dropouts for 30 minutes at r = 1.12 and 0.93 at the u
 
 | # | Risk | Likelihood / impact | Mitigation |
 |---|---|---|---|
-| 1 | Hosting lifecycle: a host callback reaches hosted prepare or state code off the message thread and deadlocks; the gate works on an instance the audio thread is inside; the audio thread spins while JUCE re-prepares a hosted plugin | Medium / high (hang or crash on load, save, preset change or export) | The state machine and seq_cst gate of 6.5.2, which never works while `inAudio` is set; the restart patch of 6.5.3; raw-VST3 threading scenarios, also under `FLFakeHost.exe`; the gate stress test; JUCE assertions logged inside FL; thread measurements first. In FL 26.2 every lifecycle and state call came on the message thread, and FL's main thread made no call into a plugin during a render [FL 26.2 M1, M26]; the risk stays for Live (MS5) and for long renders with heavy plugins |
-| 2 | An export starts before the hosted synth exists | Low after 6.5.5 / high (a silent part) | Synchronous load on the message thread; one bounded offline wait; sticky error and notification; the cold-start render test |
-| 3 | A synth misbehaves inside a JUCE-based host (copy protection, host-name checks, editor) | Low to medium / high for that synth | Real-synth matrix; Serum 2, Nexus, Spire as the acceptance set; a synth that cannot be hosted is simply used unwrapped |
-| 4 | Hosted editor inside FL's wrapper window: scaling, resizing, focus, OpenGL | Medium / medium | Floating window first, tied to the Host's window; embedded only after it passes; per-plugin memory of the choice |
-| 5 | Automation feel in FL: slot names not refreshing, last-tweaked forwarding, preset loads filling slots, undo floods | Medium / medium | Nothing depends on names; slot numbers always shown; touch rules and Learn; driven slots protected; measured in the first in-host session [measure M8, M22, M23] |
-| 6 | A hosted plugin crash takes FL down | As when hosted natively | Per-call crash markers; pinned modules; owned threads; FL's bridged mode once M13 passes; exception guard in MS5 |
-| 7 | CPU: `r` times the synth | Certain / low to medium | The multiplier is on the strip |
+| 1 | Parked (2026-12-11): with MS2. Hosting lifecycle: a host callback reaches hosted prepare or state code off the message thread and deadlocks; the gate works on an instance the audio thread is inside; the audio thread spins while JUCE re-prepares a hosted plugin | Medium / high (hang or crash on load, save, preset change or export) | The state machine and seq_cst gate of 6.5.2, which never works while `inAudio` is set; the restart patch of 6.5.3; raw-VST3 threading scenarios, also under `FLFakeHost.exe`; the gate stress test; JUCE assertions logged inside FL; thread measurements first. In FL 26.2 every lifecycle and state call came on the message thread, and FL's main thread made no call into a plugin during a render [FL 26.2 M1, M26]; the risk stays for Live (MS5) and for long renders with heavy plugins |
+| 2 | Parked (2026-12-11): with MS2. An export starts before the hosted synth exists | Low after 6.5.5 / high (a silent part) | Synchronous load on the message thread; one bounded offline wait; sticky error and notification; the cold-start render test |
+| 3 | Parked (2026-12-11): with MS2. A synth misbehaves inside a JUCE-based host (copy protection, host-name checks, editor) | Low to medium / high for that synth | Real-synth matrix; Serum 2, Nexus, Spire as the acceptance set; a synth that cannot be hosted is simply used unwrapped |
+| 4 | Parked (2026-12-11): with MS2. Hosted editor inside FL's wrapper window: scaling, resizing, focus, OpenGL | Medium / medium | Floating window first, tied to the Host's window; embedded only after it passes; per-plugin memory of the choice |
+| 5 | Parked (2026-12-11): with MS2. Automation feel in FL: slot names not refreshing, last-tweaked forwarding, preset loads filling slots, undo floods | Medium / medium | Nothing depends on names; slot numbers always shown; touch rules and Learn; driven slots protected; measured in the first in-host session [measure M8, M22, M23] |
+| 6 | Parked (2026-12-11): with MS2. A hosted plugin crash takes FL down | As when hosted natively | Per-call crash markers; pinned modules; owned threads; FL's bridged mode once M13 passes; exception guard in MS5 |
+| 7 | Parked (2026-12-11): with MS2. CPU: `r` times the synth | Certain / low to medium | The multiplier is on the strip |
 | 8 | Scope against the stated goal: the Host does nothing for the master by itself, and R5 is never complete in a typical project (FL-native EQs cannot be scaled; this user's most-used effect is one) | Certain / medium | The Deck from MS1; TAPE and Print scale everything; R5 recommended per project type with an ordered checklist and the audit tool, which say what R5 leaves unscaled |
 | 9 | The Deck's lag confuses: the sound and FL's playhead disagree | Likely at first / medium | The corridor meter with "hearing bar X, FL at Y" is the centre of the window; HOLDING and Return; hold-to-hear-live; stop flushes; the instruction line |
 | 10 | Loop slip plays the previous pass after an edit | By design / low | Age always shown; bounded by one loop; Re-prime |
@@ -2332,12 +2360,12 @@ Go: transparent at 1.0; no dropouts for 30 minutes at r = 1.12 and 0.93 at the u
 | 14 | The sidecar differs from FL's file: head offset by upstream latency, or the Master fader, EQ or pan not neutral | Medium / medium | Head trim from presentation latency or PPQ, never from sample values; the pre-fader line in the Print panel; the file print of FL's file is the exact reference; a test that proves the warning |
 | 15 | Inter-sample overs in prints and in TAPE's live output | Certain on this user's clipped masters / low | Float, or the 24-bit rule the user chose (stated trim in the name); print and source peaks shown; TAPE output peak and monitor trim |
 | 16 | Main pitch shifts wrapped channels or Resample clips twice in route R5 | Possible / medium | Main pitch is not in the R5 recipe (M11 did not clear it: it resamples Resample-mode clips [FL 26.2 M11]); the constant-bend hint; the audit tool lists Main pitch opt-ins |
-| 17 | The same module loaded natively and nested | Low / medium | Tested with Serum 2 both ways in the acceptance list; modules pinned |
-| 18 | The hosted plugin sees our host name, not FL's, and skips its FL-specific workarounds | Low / medium | We hand out blocks as irregular as FL's, so it is exercised early; matrix |
-| 19 | The JUCE patch stops applying when JUCE is updated | Low (JUCE is pinned) / medium | The patch is small and in one file; any JUCE update is a deliberate task that re-applies it and reruns scenarios n and o; the unpatched fallback (64-channel buffers, a logging listener) is specified (6.5.3) |
-| 20 | Clock: FL cannot take the cadence, the device switch disturbs the Voicemeeter chain, a driver bug crashes FL | Unknown / high if it were on the critical path | It is not on the critical path. Consent-gated, staged, time-boxed, hygiene rules of 6.10 |
+| 17 | Parked (2026-12-11): with MS2. The same module loaded natively and nested | Low / medium | Tested with Serum 2 both ways in the acceptance list; modules pinned |
+| 18 | Parked (2026-12-11): with MS2. The hosted plugin sees our host name, not FL's, and skips its FL-specific workarounds | Low / medium | We hand out blocks as irregular as FL's, so it is exercised early; matrix |
+| 19 | Parked (2026-12-11): with MS2. The JUCE patch stops applying when JUCE is updated | Low (JUCE is pinned) / medium | The patch is small and in one file; any JUCE update is a deliberate task that re-applies it and reruns scenarios n and o; the unpatched fallback (64-channel buffers, a logging listener) is specified (6.5.3) |
+| 20 | Parked (2026-12-11): with E1. Clock: FL cannot take the cadence, the device switch disturbs the Voicemeeter chain, a driver bug crashes FL | Unknown / high if it were on the critical path | It is not on the critical path. Consent-gated, staged, time-boxed, hygiene rules of 6.10 |
 | 21 | Effort underestimated, mostly in the in-host fix loop | Likely / medium | Milestones that are each useful alone; MS1 is small; ranges already widened; measurements first |
-| 22 | Live support is verified on a two-year-old build | Certain until updated / medium | No Live acceptance before the update |
+| 22 | Live support is verified on a two-year-old build | Certain until updated / medium | Was: no Live acceptance before the update. Since 2026-12-11 Live is checked on the installed 12.1, by the user's decision (question 3 of section 15). Plug-in fixes landed between 12.1 and 12.4 [R-host 9], so a later Live update may change results (10.2) |
 | 23 | Detector accuracy on real music | Certain / low | Typed key first; provisional marks; rekordbox comparison before trusting |
 | 24 | JUCE or ASIO licence terms if this is ever distributed | Low today / medium | 12.1; no GPL code in the plugins; the driver is a separate component; the JUCE patch is ours to publish with the source under AGPLv3 |
 | 25 | Prints pile up: at this user's 96 kHz float export settings a print is 123 to 149 MB | Likely / low | Explicit arming; renders under 10 s skipped; per-project folders; folder size shown; a 24-bit print is three quarters the size of a float one |
@@ -2354,10 +2382,17 @@ Only questions whose answers change what gets built, and that the design cannot 
    - It means one elevated install, and selecting "Spool Clock" as FL's audio device in front of the current Voicemeeter chain, on a machine where changing FL's device has reset mixer output routing before.
    - If yes: experiment E1 runs in parallel from MS1, on the plain Focusrite driver first, and touches the real chain only when you say so.
    - If no: nothing else changes. The master has Print, TAPE with loop slip, pre-roll and lookahead, and route R5.
+   - **Answered on 2026-12-11 (D1):** "maybe not idk lets park this idea temporarilyt". E1 is parked: it is not started, and it may come back later. Nothing else depends on it (6.10).
 2. **When you render a synth part today, is it the dry channel or the channel with its mixer-insert effects?**
    - If the effects are part of the sound you render, FX slots inside the Host (6.5.10) are built in MS4.
    - If you render dry, or your effects live inside the synth, they wait for a request.
+   - **Answered on 2026-12-11 (D2):** "i tend to do full exports of everything to slow down temporarily, so practically everythign is post effects". The user's real workflow is full-mix exports, effects included, which they slow down. The Deck's print covers it (R1, 6.8). FX slots are moot while there is no Host (MS2 is parked, below).
 3. **Live.** The installed Live is 12.1 from 2024, and verification needs 12.4.x, which only you can install. Do you want Live checked in MS5 as planned, earlier, or not at all for now?
+   - **Answered on 2026-12-11 (D3):** "i dont think version number matters here". Live is checked in MS5, as planned, on the installed Live 12.1 (Ableton Live 12 Suite 12.1), and no update is needed. Plug-in fixes landed between 12.1 and 12.4 [R-host 9], so a later Live update may change results (10.2).
+
+The same day the user answered on the milestones after MS1, and 12.5 records each answer in their words: MS2, the Host, is parked; MS3 is next; MS5 is kept, with Live on 12.1 and without the structured-exception guard, which is parked with MS2 (6.5.6).
+
+**Still open: is MS4 still wanted?** The user said "yeah" to MS4, but it is built on the parked Host: only the `spool-audit` tool (T4.02) needs no Host (12.5). The user has been asked whether to drop MS4 too, and has not answered yet.
 
 Everything else has a decided default that can be changed later without redesign:
 
@@ -2417,7 +2452,7 @@ Corrections from the judgments that this document carries: the banked audio afte
 
 ## Appendix B. Measurements
 
-A logging probe (instrument and effect), FL's scripting transport through the FL MCP bridge, and FL's command-line render answer the MS1 items in an afternoon with FL. The others are taken when the plugin they need exists. They decide details and defaults, not the architecture: the design states what happens in either outcome. Results go to `docs/measurements/fl-26.2.md` (and `live-12.4.md`), written by the measuring task. The FL 26.2 session of 2026-12-11 answered M1 to M7, M11, M12, M15, M16 (WAV, except the drop from Explorer), M17, M20, M21 and M25 to M28; their rows say so, and the design's tags for them read [FL 26.2 Mn]. Their gaps, and what is left for a next FL session, are listed in the answers and in `docs/measurements/fl-26.2-followups.md`.
+A logging probe (instrument and effect), FL's scripting transport through the FL MCP bridge, and FL's command-line render answer the MS1 items in an afternoon with FL. The others are taken when the plugin they need exists. They decide details and defaults, not the architecture: the design states what happens in either outcome. Results go to `docs/measurements/fl-26.2.md` (and `live-12.1.md`), written by the measuring task. The FL 26.2 session of 2026-12-11 answered M1 to M7, M11, M12, M15, M16 (WAV, except the drop from Explorer), M17, M20, M21 and M25 to M28; their rows say so, and the design's tags for them read [FL 26.2 Mn]. Their gaps, and what is left for a next FL session, are listed in the answers and in `docs/measurements/fl-26.2-followups.md`. Since 2026-12-11 the Live rows are measured on the installed Live 12.1 (question 3 of section 15). Parked (2026-12-11): with MS2, the Host's rows (M8 to M10, M13, M14, M22 to M24), M16's `.vst3` and `.vstpreset` drops, and M18's MPE pass-through.
 
 | # | Milestone | Question | Decides |
 |---|---|---|---|
@@ -2438,7 +2473,7 @@ A logging probe (instrument and effect), FL's scripting transport through the FL
 | M15 | MS1, answered for FL 26.2 | Tempo automation: step size seen per block; is the reported PPQ quantised to ticks? | Bounds in 7.3; the Deck's seek threshold |
 | M16 | MS1 (WAV): answered for FL 26.2, except the drop from Explorer. MS2 (`.vst3`, `.vstpreset`) | Drops from Explorer and FL's Browser; dragging a print onto FL's Playlist (and Live's Arrangement at MS5) | The drag tile, or its fallbacks |
 | M17 | MS1, answered for FL 26.2 | How often `getState` is called with autosave on | State-cache cost |
-| M18 | MS5 | Live 12.4: read-back after restore, latency handling, MPE pass-through, the offline flag in export and freeze, flush calls with samples but no buses | Live defaults; whether the patch needs a flush flag |
+| M18 | MS5 | Live 12.1, as installed (question 3 of section 15; written for 12.4): read-back after restore, latency handling, MPE pass-through, the offline flag in export and freeze, flush calls with samples but no buses | Live defaults; whether the patch needs a flush flag |
 | M19 | - | v1's Direct probe at odd rates. Dropped with the Direct engine | - |
 | M20 | MS1, answered for FL 26.2 | Does the audio in a block belong to that block's reported PPQ on the Master behind latent plugins (a click on bar lines)? | The tag table's PPQ; head-trim source 2 |
 | M21 | MS1, answered for FL 26.2 | `FL64.exe /R /Ewav /F<folder>`: does FL exit, with which exit code; which `WAVRenderForm` values give 32-bit float, no dither and "Leave remainder"; timing. Known already: it runs unattended and forwards to a running FL [local] | The test runner's settings (13.5) |

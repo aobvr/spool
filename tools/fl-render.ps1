@@ -8,7 +8,7 @@
   -ExecutionPolicy Bypass for this one run (nothing is changed):
 
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\probe_master.flp
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\equiv_B.flp -Out build\fl-renders\equiv_B
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\probe_gen.flp -Out build\fl-renders\probe_gen
 
   -Project     the .flp to render. Use test projects only, never the user's own projects or default
                template (it holds the OTT VST2, which hangs a headless render)

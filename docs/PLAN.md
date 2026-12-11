@@ -4,6 +4,8 @@ Date: 2026-12-09. Source of truth: `docs/DESIGN.md` v2. Section numbers like "6.
 
 This plan is for the team building Spool on this PC, with the user available for FL Studio sessions and decisions. It is organised as five milestones (MS1 to MS5) plus one optional experiment (E1). Every milestone ends in something the user can load in FL Studio 2026. Every task names its goal, its files, the exact commands, its automated checks and its done criteria, and says what it depends on and what can run beside it.
 
+**Re-scoped on 2026-12-11** to the user's answers (section 11). MS1 is done and released as 0.1.0. MS2 (the Host) and E1 are parked; MS3 is next, then MS5. MS4 depends on the Host, and its fate is open with the user.
+
 ---
 
 ## 0. Ground rules
@@ -70,11 +72,11 @@ This plan is for the team building Spool on this PC, with the user available for
 | Milestone | The user gets | Elapsed days (3 to 4 in parallel) | Gate | Starts after |
 |---|---|---|---|---|
 | **MS1 Spool Deck 0.1** | A Deck on the Master that passes audio untouched, shows every number (BPM pair, %, cents, st, ratio, Hz, resulting key and Camelot), plays the live master **slower** as true varispeed with a visible lag, and writes the **exact varispeeded file** in both directions from a dropped export. Exports are safe | 4 to 6 | 13.3 and the MS1 scenarios green; pluginval and validator pass; MS1 checklist in FL 26.2 | - |
-| **MS2 Spool Host 0.1** | The synth re-render removed: Serum 2 (and Nexus, Spire) inside a Host plays in tape time at any ratio, live, edits heard at once, automatable from FL, saved with the project, exported correctly | 8 to 12 (its core tasks start on day 2, in parallel with MS1) | Serum 2 acceptance in FL 26.2; equivalence and cold-start renders; all Host scenarios including raw-VST3 threading | MS1's T1.01 to T1.06 |
-| **MS3 The live master** | The **faster** live master on a loop (a short pre-roll, then true varispeed for as long as the loop runs) and from a lookahead; tape stop, dip, bend and return; the armed export print named after the project; the key of dropped files and exports | 6 to 9 | All Deck scenarios; FL print checks; MS3 checklist | MS1 |
-| **MS4 The whole-project route** | FL's tempo as the tape speed (route R5) with a guided checklist and the `spool-audit` tool; existing Serum channels adopted by one drop; key from the notes; FL's right-click items on hosted knobs; FX slots if wanted | 5 to 8 | R5 end to end on a synth project and an audio-only project | MS2, MS3 |
-| **MS5 Live and refinements** | Verified in Live 12.4 (after the user updates it); live key detection on the master; tempo helpers; a crash guard around hosted plugins | 3 to 5, plus the update | Live checklist; detector check against rekordbox | MS4 |
-| E1 Spool Clock | Only with consent: a driver experiment for a playhead-locked, sped-up, everything-included live master | 2 to 3 for the spike | Written go or no-go | User's consent |
+| **MS2 Spool Host 0.1**: parked (2026-12-11) | The synth re-render removed: Serum 2 (and Nexus, Spire) inside a Host plays in tape time at any ratio, live, edits heard at once, automatable from FL, saved with the project, exported correctly | 8 to 12 (its core tasks start on day 2, in parallel with MS1) | Serum 2 acceptance in FL 26.2; equivalence and cold-start renders; all Host scenarios including raw-VST3 threading | Not built now. The user: "i think this is good where its at i dont think it needs to host individual items" (section 4). Planned after MS1's T1.01 to T1.06 |
+| **MS3 The live master** | The **faster** live master on a loop (a short pre-roll, then true varispeed for as long as the loop runs) and from a lookahead; tape stop, dip, bend and return; the armed export print named after the project; the key of dropped files and exports | 6 to 9 | All Deck scenarios; FL print checks; MS3 checklist | MS1 (done: released as 0.1.0). The next milestone (section 11) |
+| **MS4 The whole-project route** | FL's tempo as the tape speed (route R5) with a guided checklist and the `spool-audit` tool; existing Serum channels adopted by one drop; key from the notes; FL's right-click items on hosted knobs; FX slots if wanted | 5 to 8 | R5 end to end on a synth project and an audio-only project | MS2, MS3. Depends on the Host (MS2, parked): fate open with the user, asked 2026-12-11 (section 6) |
+| **MS5 Live and refinements** | Verified in the installed Live 12.1 (decision D3); live key detection on the master; tempo helpers. The crash guard around hosted plugins is parked with MS2 | 3 to 5 | Live checklist; detector check against rekordbox | MS3, and MS4 if MS4 is kept |
+| E1 Spool Clock: parked (2026-12-11) | Only with consent: a driver experiment for a playhead-locked, sped-up, everything-included live master | 2 to 3 for the spike | Written go or no-go | User's consent. Parked by decision D1 (section 8) |
 
 ### Lanes
 
@@ -100,6 +102,8 @@ D            T1.02 | T1.03 ...... | T1.12 | T2.02 | T2.09 | T2.10 | T2.11 | T3.0
 E            T1.13 (probe, then one FL session with the user) .......... | T2.12 with C ...
 F            T1.11 ............................................................ | T4.02 ...
 ```
+
+Parked (2026-12-11): lane C (the Host) is parked with MS2, and none of the T2.xx cells above runs; MS3 follows MS1 directly.
 
 ---
 
@@ -190,7 +194,7 @@ All commands are run from PowerShell in `<repo>`. PowerShell scripts run as `pow
 | Steinberg validator | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\validator.ps1 -Preset dev -Plugin Deck` |
 | Install (development) | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev` |
 | Install (release) | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity release -Preset release -Version 0.1.0` (and `-Rollback` to restore the previous release) |
-| FL command-line render | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\equiv_B.flp -Out build\fl-renders\equiv_B` |
+| FL command-line render | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-render.ps1 -Project tests\fl\probe_master.flp -Out build\fl-renders\probe_master` |
 | Synth matrix | `powershell -NoProfile -ExecutionPolicy Bypass -File tools\matrix.ps1 -Preset dev` (report in `build\dev\matrix\report.md`) |
 | Check the static runtime | `cmd /c "tools\env.cmd && dumpbin /dependents <path to the .vst3 DLL inside the bundle>"`. It must not list `MSVCP140.dll` or `VCRUNTIME140*.dll` |
 
@@ -205,7 +209,7 @@ JUCE places each built bundle under `build\<preset>\plugins\<name>\<Target>_arte
   4. In the list, tick the star next to "Spool Deck (dev)" (and later "Spool Host (dev)") so they appear in the mixer slot menu (effects) and the Channel rack's add menu (generators).
   
   The release identities are starred at their release tasks.
-- **Ableton Live 12:** Preferences > Plug-Ins, "Use VST3 Plug-in System Folder" on, then Rescan (hold Alt while clicking for a full rescan). Live acceptance waits for 12.4 (decision D3); on 12.1 only a smoke load, labelled as such.
+- **Ableton Live 12:** Preferences > Plug-Ins, "Use VST3 Plug-in System Folder" on, then Rescan (hold Alt while clicking for a full rescan). Live checks run on the installed Live 12.1, smoke loads and MS5's verification alike (decision D3, answered 2026-12-11; section 11).
 
 ---
 
@@ -510,7 +514,7 @@ FL Studio 2026, in a test project, with the Deck on Master slot 10:
 7. **Print.** Drop FL's export on the Print panel. The format question appears once. PRINT writes `Documents\Spool\Prints\<project>\<project> <date> [140-150bpm +119c ...].wav`, 2:48.000 long for a 3:00 export. The tile shows both peaks and can be dragged to the Playlist (M16).
 8. **Reopening.** Save with TAPE engaged and reopen: the Deck is in THRU with "TAPE ...: resume".
 9. **Automation.** An automation clip on Speed: +/-8 % takes about half the clip's height.
-10. **FL 2025 smoke.** Load, THRU, TAPE slow-down, save and reopen.
+10. **FL 2025 smoke.** Load, THRU, TAPE slow-down, save and reopen. Dropped (2026-12-11): FL 2025 is not installed here, and the user accepted the drop: "yeah if fl 2026 works then fl 2025 is assumed to be working". The same holds for later FL 2025 smoke items.
 
 Live 12.1 (smoke only, labelled 12.1):
 
@@ -522,6 +526,8 @@ Live 12.1 (smoke only, labelled 12.1):
 ---
 
 ## 4. MS2: Spool Host 0.1 (synth parts in tape time)
+
+**Parked (2026-12-11).** Asked whether to build the Host, the user answered: "i think this is good where its at i dont think it needs to host individual items". MS2 is not built now. Its tasks and checklist are kept below for the record, and none of them is scheduled. MS3 follows MS1 directly: the part of T2.11 it needs, the FL render checks harness, is now part of T3.09.
 
 **What the user can do at the end.**
 
@@ -713,6 +719,7 @@ The core tasks T2.01 to T2.04 start during MS1, in lanes A, C and D.
 
 ### T2.11 FL automated renders
 
+- **Parked (2026-12-11) with MS2.** Its harness, `tools\fl-checks.ps1` with `tests\fl\expect.json`, moved to T3.09 for the Deck's print rows of 13.5, without this task's projects. Equivalence and cold start are the Host's and stay parked here.
 - **Lane** D with E. **Depends on** T2.09, T1.13.
 - **Goal.** The 13.5 tests "Equivalence" and "Cold start".
 - **Steps:**
@@ -901,7 +908,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
   - the lookahead and loop controls, and the gesture buttons;
   - the Print panel v2 (arming with the target, project, role, folder size);
   - the "speed automation not rendered" lines;
-  - Windows notifications for RENDER INCOMPLETE and PRINT INCOMPLETE (8.8).
+  - Windows notifications for RENDER INCOMPLETE and PRINT INCOMPLETE (8.8). With MS2 parked (2026-12-11), this task builds the notification window that T2.08 was to build first for the Host: `Shell_NotifyIcon` from a hidden message-only window the module owns, removed after display, in `plugins\common\Notifications.*` (MS1's stub only logs). RENDER INCOMPLETE is the Host's (6.5.5) and is parked with it; the Deck raises PRINT INCOMPLETE.
 - **Files:** `plugins\deck\Editor.*`, `plugins\common\*`.
 - **Commands:** `cmd /c tools\build.cmd dev SpoolDeck`.
 - **Automated checks:**
@@ -923,9 +930,14 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 
 ### T3.09 FL print checks and acceptance
 
-- **Lanes** D and E, with the user. **Depends on** T3.08, T2.11.
+- **Lanes** D and E, with the user. **Depends on** T3.08, and T1.13 (`tools\fl-render.ps1`). It depended on T2.11 for the FL render harness; T2.11 is parked with MS2 (2026-12-11), so this task builds the harness, without the Host's projects (`equiv_*.flp`, `coldstart.flp`) and fixtures (`TestSynth`, `SlowLoadSynth`).
 - **Goal.** The 13.5 rows "Print, neutral Master", "Print, Master fader automated" and "No render notification", plus the MS3 checklist.
 - **Test projects:** `tests\fl\print_neutral.flp` (audio clips, the Deck (dev) last on the Master, armed, MASTER role, +119.44 c), `print_fade.flp` (the same with a Master fader fade-out) and `print_nonotify.flp` (the Deck's wrapper option off).
+- **The harness** (moved from T2.11). Writing the script and its thresholds needs nothing from MS3, so lane D can start them beside T3.01 to T3.07.
+  1. Build each test project once with desktop control, from scratch.
+  2. Render each with `tools\fl-render.ps1` while FL is closed. Ask the user first.
+  3. Compare with `spool_wavtool compare --lowpass 18000 --align subsample`: the sidecar against FL's file resampled at the same speed with our reader.
+- **Files:** the test projects, `tests\fl\expect.json` (thresholds) and `tools\fl-checks.ps1`, with the `ms3` set only.
 - **Commands:** `powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3`, with FL closed and the user asked first.
 - **Done when:**
   - neutral: the sidecar matches the resample of FL's file below 18 kHz, head aligned;
@@ -935,7 +947,7 @@ Live 12.1 (smoke only): the Host on a MIDI track with Serum 2; play; save and re
 
 ### T3.10 MS3 release
 
-As T1.14, with version 0.3.0.
+As T1.14, with version 0.2.0. (0.2.0 was planned for MS2; with MS2 parked on 2026-12-11, MS3 takes the next minor version.)
 
 ### MS3 manual checklist
 
@@ -963,6 +975,8 @@ Live 12.1 (smoke): TAPE with a typed 4-bar loop in Session view. A wrong typed l
 ---
 
 ## 6. MS4: the whole-project route
+
+**Open (2026-12-11): MS4 depends on the Host, which is parked with MS2 (section 4).** The user answered "yeah" to MS4, but route R5 needs Hosts so that synth parts follow FL's tempo as tape. T4.01 (Link) is Deck-to-Host; T4.03 (Adopt), T4.04 (key from notes), T4.05 (the JUCE patch, part 2), T4.06 (the embedded editor) and T4.07 (FX slots) are Host features; T4.08's synth project is built on three Hosts. Only T4.02 (`spool-audit`) needs no Host. The user has been asked whether to drop MS4 too, with no answer yet, so MS4 is neither scheduled nor removed, and the text below is unchanged.
 
 **What the user can do at the end.**
 
@@ -1090,12 +1104,14 @@ Live 12.1 (smoke only):
 
 ## 7. MS5: Live and refinements
 
-### T5.01 Live 12.4 verification (after the user updates Live; decision D3)
+### T5.01 Live 12.1 verification (the installed Live; decision D3)
 
-- **Lanes** E and C, with the user.
+- **Lanes** E and B, with the user (C while the Host was planned; it is parked with MS2).
+- **Live 12.1 (decision D3, 2026-12-11).** The user: "i dont think version number matters here". So this runs on the installed Live 12.1, with no update first. Plug-in fixes landed between 12.1 and 12.4 (R-host 9), so a later Live update may change these results.
 - **Goal:** M18, the Live half of M23, the Live loop brace of M4, M1 in Live, and M16 in Live, then the Live checklist below. Fix what fails. Add the patch's flush flag only if M18 shows flushes with samples and no buses.
-- **Commands:** as T2.12, with `tests\live\*.als` made by hand.
-- **Done when** the checklist passes and `docs\measurements\live-12.4.md` is written.
+- **Parked with MS2 (2026-12-11):** the Live half of M23 and M18's MPE pass-through, which are the Host's, and item 1 of the checklist. The JUCE patch is T2.03's and is parked too, so a flush flag would be the patch's first change.
+- **Commands:** as T2.12, but for the Deck: `cmd /c tools\build.cmd dev SpoolDeck`, `cmd /c tools\test.cmd dev fakehost-deck`, then `powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev -Preset dev` with Live closed, because the installer refuses while Live has the DLL loaded. `tests\live\*.als` are made by hand.
+- **Done when** the checklist passes and `docs\measurements\live-12.1.md` is written.
 
 ### T5.02 Streaming key detection and the rekordbox comparison
 
@@ -1113,6 +1129,7 @@ Live 12.1 (smoke only):
 
 ### T5.04 Crash guard around hosted calls
 
+- **Parked (2026-12-11) with MS2.** It guards only calls into a hosted plugin, and there is no Host. The task is kept for the record.
 - **Lane** C.
 - **Goal:** a structured-exception guard (`__try` / `__except`) around every call into the hosted plugin. On an access violation:
   - the instance is abandoned without further calls;
@@ -1124,13 +1141,13 @@ Live 12.1 (smoke only):
 
 ### T5.05 Release 1.0
 
-As T1.14, with version 1.0.0, after the Live checklist (if D3 allows) and a final full run of every label.
+As T1.14, with version 1.0.0, after the Live checklist (on Live 12.1, decision D3) and a final full run of every label. While MS2 is parked, 1.0.0 is the Deck's alone.
 
 ### MS5 manual checklist
 
-Live 12.4:
+Live 12.1, the installed version (decision D3):
 
-1. **The Host** on a MIDI track with Serum 2:
+1. **The Host** on a MIDI track with Serum 2 (parked with MS2, 2026-12-11):
    - notes and MPE pass-through;
    - slot automation;
    - save and reopen with Live's read-back: nothing jumps;
@@ -1147,6 +1164,8 @@ FL Studio 2026: the streaming key on the master converges within about 30 s on a
 ---
 
 ## 8. E1: the Clock experiment (only with the user's consent, decision D1)
+
+**Parked (2026-12-11), decision D1.** The user: "maybe not idk lets park this idea temporarilyt". E1 is not started and may come back later; its tasks are kept below for that.
 
 | Task | Goal | Done when |
 |---|---|---|
@@ -1167,8 +1186,10 @@ FL Studio 2026: the streaming key on the master converges within about 30 s on a
 | **A5** Percent, cents, semitones, Hz | One cents value per plugin with a taper; every unit a view; CDJ ranges 6, 8, 10, 16, WIDE, custom | 6.14, 8.1 to 8.5 | T1.04, T1.09, T1.10, T2.08 | 13.3 units and taper; view-model tests; MS1 items 2 and 9 |
 | **A6** Key detection, "etc." | Resulting key, cents, Camelot, A4 by arithmetic from a typed key; detection from files and exports (MS3), from notes (MS4), from the stream (MS5) | 9 | T1.04, T1.10, T3.06, T4.04, T5.02 | 13.3 key maths; analysis tests; MS3 item 9; the rekordbox comparison |
 | **A7** A better architecture | Generation in tape time for parts, a buffer for existing audio, a file for the master, FL's tempo where every source can follow it | 1.4, 5, 6.1 | All | The milestones' gates |
-| **A8** FL Resample as a plugin, no re-render: **synth parts** | Spool Host | 2.2, 4.3, 6.4, 6.5 | T2.01 to T2.13, T4.03, T4.07 | Host scenarios a to p; the equivalence render (T2.11); MS2 checklist |
+| **A8** FL Resample as a plugin, no re-render: **synth parts** | Spool Host. Parked (2026-12-11) with MS2 (section 4) | 2.2, 4.3, 6.4, 6.5 | T2.01 to T2.13, T4.03, T4.07 | Host scenarios a to p; the equivalence render (T2.11); MS2 checklist |
 | **A8**: **the full master** | R1 print (file and sidecar); R2 to R4 TAPE; R5 FL's tempo with Hosts, Resample clips and pitched Samplers; R6 approximation with the user's shifter (numbers only); R7 Clock | 2.2, 4.1 to 4.5, 6.6 to 6.10, 7.7 | T1.07 to T1.10, T3.01 to T3.09, T4.01, T4.02, T4.08, E1 | Deck scenarios 1 to 18; FL print checks (T3.09); MS1, MS3 and MS4 checklists |
+
+Parked (2026-12-11): the T2.xx tasks, Host scenarios and MS2 checklist items named in the other rows are parked with MS2, and E1 with decision D1. The T4.xx tasks that need the Host wait for the user's answer on MS4 (section 6).
 
 ---
 
@@ -1179,9 +1200,9 @@ Each measurement of DESIGN Appendix B is taken by one task, and its result goes 
 | Task | Measurements |
 |---|---|
 | T1.13 (FL session 1, probe) | M1 (FL), M2, M3, M4 (FL), M5, M6, M7, M11, M12, M15, M16 (WAV), M17, M20, M21, M25, M26, M27, M28 |
-| T2.10 (matrix) | M22 |
-| T2.12 (FL sessions with the Host) | M8, M9, M10, M13, M14, M16 (`.vst3`, `.vstpreset`), M23 (FL), M24 |
-| T5.01 (Live 12.4) | M1 (Live), M4 (Live loop brace), M16 (Live), M18, M23 (Live) |
+| T2.10 (matrix) | M22. Parked (2026-12-11) with MS2 |
+| T2.12 (FL sessions with the Host) | M8, M9, M10, M13, M14, M16 (`.vst3`, `.vstpreset`), M23 (FL), M24. Parked (2026-12-11) with MS2 |
+| T5.01 (Live 12.1, decision D3) | M1 (Live), M4 (Live loop brace), M16 (Live), M18, M23 (Live). M23 (Live) is the Host's: parked with MS2 (2026-12-11) |
 
 M19 is dropped with the Direct engine.
 
@@ -1189,11 +1210,23 @@ M19 is dropped with the Direct engine.
 
 ## 11. Decisions still open, and what each changes in this plan
 
+**Answered on 2026-12-11.** D1 to D3 are no longer open. The first table keeps the options as they were planned; the second records the user's answers in their own words, with the milestone answers given at the same time, and what each changes in this plan. One question is still open: whether to drop MS4 (asked 2026-12-11).
+
 | Decision (DESIGN 15) | If yes | If no | Default until answered |
 |---|---|---|---|
 | D1. A driver for the live sped-up master (E1) | E1 runs in parallel from MS1, on the plain Focusrite driver first | E1 is never started | Not started |
 | D2. Synth parts rendered with their insert effects today | T4.07 FX slots are built in MS4 | T4.07 waits for a request | Deferred |
 | D3. When to check Live (needs the user's update to 12.4) | Earlier: T5.01 moves to after MS2. As planned: MS5 | Not at all: T5.01 dropped; Live stays smoke-only | As planned (MS5) |
+
+| Question | The user's answer (2026-12-11) | What it changes in this plan |
+|---|---|---|
+| D1. A driver for the live sped-up master (E1) | "maybe not idk lets park this idea temporarilyt" | E1 is parked: not started, and it may come back later (section 8). Nothing waits for it |
+| D2. Synth parts rendered with their insert effects today | "i tend to do full exports of everything to slow down temporarily, so practically everythign is post effects" | The user's real workflow is full-mix exports, with effects, slowed down afterwards, and the Deck's Print covers it. T4.07 (FX slots) is moot while there is no Host |
+| D3. When to check Live | "i dont think version number matters here" | Live checks run on the installed Live 12.1 (Ableton Live 12 Suite 12.1), with no update to 12.4 first: T5.01 stays in MS5, on 12.1 (sections 2.4 and 7). Plug-in fixes landed between 12.1 and 12.4 (R-host 9), so a later Live update may change the results |
+| MS2 (the Host) | "i think this is good where its at i dont think it needs to host individual items" | MS2 is parked: not built now, and section 4 is kept for the record. MS3 follows MS1. T2.11's FL render harness, without the Host's projects, is now part of T3.09. T5.04 is parked with MS2 |
+| MS3 (the live master) | "right" | MS3 is the next milestone, after MS1 |
+| MS4 (the whole-project route) | "yeah" | Open, asked 2026-12-11: MS4 is built on the Host (every task but T4.02, `spool-audit`), so the user has been asked whether to drop it too. Until then it is neither scheduled nor removed (section 6) |
+| MS5 (Live and refinements) | "okay" | Kept. It starts after MS3, and after MS4 if MS4 is kept. T5.01 runs on Live 12.1 (D3); T5.04 is parked with MS2 |
 
 ---
 
@@ -1201,9 +1234,9 @@ M19 is dropped with the Direct engine.
 
 | Risk | Effect | Absorbed by |
 |---|---|---|
-| The JUCE patch does not apply or misbehaves | T2.04 stalls | 6.5.3's unpatched fallback (64-channel buffers, a logging listener) lets MS2 ship. The patch becomes a follow-up task |
+| Parked (2026-12-11) with MS2. The JUCE patch does not apply or misbehaves | T2.04 stalls | 6.5.3's unpatched fallback (64-channel buffers, a logging listener) lets MS2 ship. The patch becomes a follow-up task |
 | A user unticks FL's render notification (on by default in FL 26.2, M7) | Users could export TAPE output | MS1 already ships the three detectors and the standing warning |
-| A synth fails inside the Host | That synth stays unwrapped | The matrix (T2.10) says which. Serum 2, Nexus and Spire are the acceptance set |
-| The in-FL fix loop is slow (serial, needs the user) | MS2 slips | Fake-host coverage first (T2.09). FL sessions are batched, and each fix is checked headless before the next FL session |
+| Parked (2026-12-11) with MS2. A synth fails inside the Host | That synth stays unwrapped | The matrix (T2.10) says which. Serum 2, Nexus and Spire are the acceptance set |
+| The in-FL fix loop is slow (serial, needs the user) | MS2 slips. With MS2 parked (2026-12-11): MS3's FL checks (T3.09) and MS5's Live checks (T5.01) | Fake-host coverage first (T2.09; for the Deck, T3.08). FL sessions are batched, and each fix is checked headless before the next FL session |
 | Measurements contradict an assumption | A default changes | DESIGN states the behaviour for either outcome. Only defaults and texts change |
 | The user is unavailable for FL sessions | E-lane tasks wait | Lanes A to D and F continue. MS1's Deck can be validated headless up to its checklist |
