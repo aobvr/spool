@@ -24,6 +24,10 @@ The MS1 checklist of PLAN 3 (T1.14 step 5), walked by desktop control on 2026-12
 | 10 | FL 2025 smoke | **Dropped, accepted by the user.** FL Studio 2025 is not installed on this PC. The user accepted the drop on 2026-12-11 at 18:51: "if fl 2026 works then fl 2025 is assumed to be working" | |
 | Live | Live 12.1 smoke: load on Main, THRU, a TAPE slow-down, a file print, save and reopen | **Pass**, with the release Deck. **Load:** Live's scan lists "Spool Deck" and "Spool Deck (dev)" as separate plugins; on Main it opens in THRU with "latency 66 smp 1.38 ms" (66 / 48000). **THRU:** output peak -25.6 dBFS, the clip through its -23 dB fader. **TAPE:** RESULT 140 with Live at 150 gives the same readouts as FL (-6.667 %, -1.194 st, -119.44 c); BEHIND 0.13 -> 5.05 s in 73.9 s = **3.99 s per minute**; Return catches up. **File print** of FL's `deck-thru.wav`: one format question, 1:50.214, and the file is **bit-identical to the FL print** of the same file and ratio (data SHA-256 8cb51a95...). **Save and reopen:** back in THRU with "TAPE -119.44 c: resume"; RESULT and "prints for" kept | `live-12.1-tape-behind.png`, `live-12.1-reopened-resume.png`; prints and set in `build\fl-session\2026-12-11\live\` |
 
+## The user's own test
+
+On 2026-12-11 at about 18:55 the user tried the Deck themselves, on the master of one of their own projects with a full export, and reported: "it works amazingly in tape mode".
+
 ## Findings
 
 1. **The Deck's log repeats "track name 'Master'"** for every one of FL's repeated name callbacks: about 20 lines in 50 ms at load, and again on each state change. FL repeats unchanged track-name calls in bursts of up to 28 (M28), so the Deck should log, and act, only when the name or colour changes (`fl-26.2-followups.md`, O3).
