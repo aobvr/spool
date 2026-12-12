@@ -1,0 +1,160 @@
+{
+  "about": "Thresholds and expectations of tools\\fl-checks.ps1 (PLAN T3.09; DESIGN 13.5). One set per milestone. ms3 is the only one: the ms2 set (the Host's equivalence and cold-start renders) was parked with the Host on 2026-12-11. Paths are relative to the repository unless rooted; {repo} is the repository, {deck_default} the folder a Deck without its own print folder prints to (settings.json's printFolder, else Documents\\Spool\\Prints). dB thresholds are relative to the reference over the compared frames (dBr), after the 18 kHz measurement low-pass. They are provisional until the first renders at the FL session: then set each to the measured value plus a margin, as T1.05 did, and say so in PROGRESS.md.",
+  "version": 1,
+  "sets": {
+    "ms3": {
+      "about": "The 13.5 rows 'Print, neutral Master', 'Print, Master fader automated' and 'No render notification' (PLAN T3.09). The projects are built from scratch with desktop control at the FL session, never from the user's own projects or template (its OTT VST2 hangs a headless render), in FL 26.2 at 48 kHz from the Empty template, and saved in tests\\fl. Each 'holds' line says what the project must contain. A command-line render loads each project fresh, so every Deck is saved with TAPE engaged and restoreTape on (11.2), and each Deck project's first check (*.reopened) reads that from the Deck's log.",
+      "prerequisites": [
+        "The Deck's window must let the user turn restoreTape on (6.14, 11.2) before these projects can be saved as their holds lines say. MS1's editor has no control for it and DESIGN 8.7 shows none: the window T3.07 builds needs one, or DESIGN must say where it lives. Until then a command-line render reopens each Deck in THRU waiting for its resume button, its print arming suspended: no sidecar is made, and the *.reopened checks fail with that reason."
+      ],
+      "project_dir": "tests\\fl",
+      "render_sample_rate": 48000,
+      "print_roots": ["{repo}\\build\\fl-checks\\prints", "{deck_default}"],
+      "projects": [
+        {
+          "name": "print_neutral",
+          "file": "print_neutral.flp",
+          "holds": "140 BPM, 4/4. Audio clips only: tests\\fl\\print_clip_140.wav (4 bars at 140, made by: spool_wavtool generate --out tests\\fl\\print_clip_140.wav --rate 48000 --frames 329143 --channels 2 --random-partials 48 --rms 0.15 --noise 0.003 --seed 3109 --format float32) on the Playlist at bars 2, 6 and 10, bar 1 silent, so the song is 13 bars (22.286 s). Spool Deck (dev) last on the Master, saved with TAPE engaged and restoreTape on (11.2: a Deck saved in TAPE without restoreTape reopens in THRU with its print arming suspended until its resume button, which no command-line render can press, and one saved in THRU reopens with its arming off; either prints nothing, and neutral.reopened fails). MASTER role, PRINT ON EXPORT armed, RESULT 150 typed with FL at 140 (+119.44 c), its project field 'print_neutral' and its print folder <repo>\\build\\fl-checks\\prints. The Master's fader, EQ, pan and stereo separation at their defaults. The Deck's wrapper at its defaults ('Notify about rendering mode' ticked). Export settings: 'Trim PDC silence' on (FL's default here).",
+          "speed": { "from_bpm": 140, "to_bpm": 150 },
+          "deck": true,
+          "print_project": "print_neutral"
+        },
+        {
+          "name": "print_nodeck",
+          "file": "print_nodeck.flp",
+          "holds": "print_neutral.flp with the Deck removed from the Master, saved under this name: the same project with nothing on the Master (13.5 'Print, neutral Master': 'and the same project with the Deck removed').",
+          "deck": false
+        },
+        {
+          "name": "print_fade",
+          "file": "print_fade.flp",
+          "holds": "print_neutral.flp with a fade-out automated on the Master fader: from its default level at bar 9 (13.714 s) down to zero at bar 11 (17.143 s), staying down to the end. The Deck's project field 'print_fade', the Deck still in TAPE with restoreTape on when saved. Saved under this name.",
+          "speed": { "from_bpm": 140, "to_bpm": 150 },
+          "deck": true,
+          "print_project": "print_fade",
+          "fade_start_seconds": 13.714285714285714,
+          "fade_end_seconds": 17.142857142857142
+        },
+        {
+          "name": "print_nonotify",
+          "file": "print_nonotify.flp",
+          "holds": "print_neutral.flp with 'Notify about rendering mode' unticked in the Deck's wrapper (FL's plugin wrapper settings), the Deck's project field 'print_nonotify', the Deck still in TAPE with restoreTape on when saved, so that the head before the late detection is TAPE output (6.8.4). Saved under this name.",
+          "speed": { "from_bpm": 140, "to_bpm": 150 },
+          "deck": true,
+          "print_project": "print_nonotify"
+        }
+      ],
+      "log": {
+        "about": "The development Deck's log lines (plugins\\deck\\Processor.cpp): when it finds a render (logEvent, RenderStarted; the detectors' names are detectorName's), and the state it was reopened with (setStateInformation: 'state restored: TAPE, speed +119.44 c', with ' (reopened in THRU, resume offered)' after TAPE while it waits for its resume button).",
+        "detected_pattern": "render detected by (?<detector>.+?) at w=",
+        "restored_pattern": "state restored: (?<mode>TAPE|THRU)(?<resume> \\(reopened in THRU, resume offered\\))?, speed (?<speed>[-+]?[0-9.]+) c"
+      },
+      "checks": [
+        {
+          "id": "neutral.reopened",
+          "row": "Print, neutral Master",
+          "kind": "log_reopened",
+          "project": "print_neutral",
+          "about": "The row's precondition: the render reopened the Deck in TAPE, so its print arming is as saved (11.2, restoreTape on). Otherwise no print is made, and neutral.sidecar fails quoting this line's reason."
+        },
+        {
+          "id": "neutral.deck_removed",
+          "row": "Print, neutral Master",
+          "kind": "identical",
+          "test": "print_neutral",
+          "reference": "print_nodeck",
+          "expect_extra_frames": 66,
+          "extra_frames_required": false,
+          "about": "FL's file is the original (MASTER role: the held speed never gets into FL's file, 6.8.4): identical to the render with the Deck removed over the frames both have (dither off). FL trims the Deck's 66 samples of Master PDC from the head and renders 66 more at the end, so the file with the Deck should be 66 frames longer (M5; not measured with the Deck removed, so the length is reported, not required)."
+        },
+        {
+          "id": "neutral.sidecar",
+          "row": "Print, neutral Master",
+          "kind": "sidecar",
+          "project": "print_neutral",
+          "lowpass_hz": 18000,
+          "max_lag_frames": 4800,
+          "max_rms_dbr": -100,
+          "max_peak_dbr": -90,
+          "max_abs_lag": 0.05,
+          "max_length_difference_seconds": 0.5,
+          "about": "The sidecar matches FL's file resampled at the same speed (spool_wavtool print: the Deck's own print code) below 18 kHz, head aligned (6.8.3 step 5, M7). With a neutral Master the capture is FL's file, so both are the same resample of the same frames: expect an exact null or FL's float rounding, far below these limits. The residual limits catch a content error with the head in place (a gain, a dropped or zeroed block, a click: the peak limit catches a lone click the rms limit averages away). A whole source frame of head error moves the head by about 1 / r of a print frame, which the subsample alignment hides from the residual, so max_abs_lag is what catches it; a wrong speed or a dropped block leaves a residual near 0 dBr. The capture may hold up to L more input frames than FL's file (FL renders L more than it keeps, M5): only the resample's last kernel reach differs there, which the comparison leaves out with its edges (the low-pass half-length and the shift reach)."
+        },
+        {
+          "id": "neutral.detector",
+          "row": "Print, neutral Master",
+          "kind": "log_detector",
+          "project": "print_neutral",
+          "detectors": ["the host's offline flag"],
+          "about": "With Notify on (FL 26.2's default) the Deck finds the render by the host's offline flag, detector 1 (6.8.4, M7)."
+        },
+        {
+          "id": "fade.reopened",
+          "row": "Print, Master fader automated",
+          "kind": "log_reopened",
+          "project": "print_fade",
+          "about": "As neutral.reopened, for the fade project."
+        },
+        {
+          "id": "fade.sidecar",
+          "row": "Print, Master fader automated",
+          "kind": "sidecar_fade",
+          "project": "print_fade",
+          "lowpass_hz": 18000,
+          "max_lag_frames": 4800,
+          "max_rms_dbr": -100,
+          "max_peak_dbr": -90,
+          "max_abs_lag": 0.05,
+          "max_length_difference_seconds": 0.5,
+          "fade_margin_seconds": 0.05,
+          "min_fade_rms_dbr": -20,
+          "about": "The capture is taken before the Master fader (6.8.3 step 4), so the sidecar matches the resample of FL's file before the fade, as in neutral.sidecar, and differs exactly in the fade: there the residual is at least min_fade_rms_dbr. The Print panel's pre-fader line is seen at the FL session."
+        },
+        {
+          "id": "fade.file_print",
+          "row": "Print, Master fader automated",
+          "kind": "file_print",
+          "project": "print_fade",
+          "about": "The file print of FL's own file matches the resample: the built Deck's file print (6.8.2), run outside FL by spool_deckprint, equals spool_wavtool print of FL's faded file, every sample. This is the route the Print panel's pre-fader line points to."
+        },
+        {
+          "id": "nonotify.reopened",
+          "row": "No render notification",
+          "kind": "log_reopened",
+          "project": "print_nonotify",
+          "about": "As neutral.reopened. It also guards nonotify.fl_file: a Deck reopened in THRU plays no TAPE before the late detection, so FL's file would equal the Deck-free render from the first frame and pass without testing 6.8.4."
+        },
+        {
+          "id": "nonotify.detector",
+          "row": "No render notification",
+          "kind": "log_detector",
+          "project": "print_nonotify",
+          "detectors": ["calls faster than real time for 2 s", "process() on the message thread"],
+          "about": "With Notify off FL sends no offline flag (M7), so the log names detector 3 (or 2, which FL 26.2 never fired, M1)."
+        },
+        {
+          "id": "nonotify.fl_file",
+          "row": "No render notification",
+          "kind": "head_then_identical",
+          "test": "print_nonotify",
+          "reference": "print_nodeck",
+          "max_head_seconds": 2.5,
+          "about": "FL's file follows 6.8.4: detector 3 is late by design and can leave up to 2 s of TAPE output at the head; after the head (2 s, the resync's crossfade and room) FL's file is the original, identical to the render with the Deck removed."
+        },
+        {
+          "id": "nonotify.sidecar",
+          "row": "No render notification",
+          "kind": "sidecar_info",
+          "project": "print_nonotify",
+          "required": false,
+          "about": "Information: whether the Deck printed a sidecar when it found the render late, and its length (13.5 sets no rule for it)."
+        }
+      ],
+      "not_checked_here": [
+        "The Print panel's pre-fader line ('Print, Master fader automated'; 8.7): seen in the Deck's window at the FL session.",
+        "The sticky note when detector 3 found the render ('No render notification'; 6.8.4): seen in the Deck's window at the FL session.",
+        "The MS3 manual checklist (PLAN section 5)."
+      ]
+    }
+  }
+}

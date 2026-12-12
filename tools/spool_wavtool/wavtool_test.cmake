@@ -151,4 +151,190 @@ expect_equal("info: format" "${format}" "int24")
 wavtool(2 compare --ref missing.wav --test b.wav)
 wavtool(2 compare --ref a.wav --test b.wav --no-such-option 1)
 
+# ---- print: the Deck's print of a file (PLAN T3.09, the harness's resample) ----
+# Its bit-for-bit parity with the Deck's own file print is tests/flchecks' print_parity test; here the
+# command itself: lengths, the three ways to give the speed, the 24-bit rule, and the refusals.
+
+# 1 s at 48 kHz up from 140 to 150 BPM (15/14): ceil(48000 * 14 / 15) = 44,800 frames.
+wavtool(0 print --in a.wav --out up.wav --from-bpm 140 --to-bpm 150 --json up.json)
+read_json(up up.json)
+string(JSON frames GET "${up}" output frames)
+expect_equal("print 140 -> 150: frames" "${frames}" "44800")
+string(JSON expected GET "${up}" expected_frames)
+expect_equal("print 140 -> 150: expected frames" "${expected}" "44800")
+string(JSON ratio GET "${up}" speed ratio)
+expect_between("print 140 -> 150: ratio" "${ratio}" 1.07142857142 1.07142857143)
+string(JSON cents GET "${up}" speed cents)
+expect_between("print 140 -> 150: cents" "${cents}" 119.4428 119.4429)
+string(JSON cents_text GET "${up}" speed cents_text)
+string(JSON format GET "${up}" output format)
+expect_equal("print 140 -> 150: format" "${format}" "float32")
+string(JSON kernel GET "${up}" kernel)
+expect_equal("print: kernel" "${kernel}" "print")
+wavtool(0 info up.wav --json up-info.json)
+read_json(upinfo up-info.json)
+string(JSON complete GET "${upinfo}" file header_complete)
+expect_equal("print 140 -> 150: header complete" "${complete}" "ON")
+string(JSON rate GET "${upinfo}" file sample_rate)
+expect_equal("print 140 -> 150: rate" "${rate}" "48000")
+string(JSON channels GET "${upinfo}" file channels)
+expect_equal("print 140 -> 150: channels" "${channels}" "2")
+
+# The same speed as cents (the text the report gives) makes the same file, byte for byte.
+wavtool(0 print --in a.wav --out up-cents.wav --cents "${cents_text}")
+file(SHA256 "${WORK}/up.wav" up_hash)
+file(SHA256 "${WORK}/up-cents.wav" up_cents_hash)
+expect_equal("print: --cents ${cents_text} gives the bytes of --from-bpm 140 --to-bpm 150" "${up_cents_hash}" "${up_hash}")
+
+# Down from 150 to 140 (14/15): ceil(48000 * 15 / 14) = 51,429 frames; a ratio as given.
+wavtool(0 print --in a.wav --out down.wav --from-bpm 150 --to-bpm 140 --json down.json)
+read_json(down down.json)
+string(JSON frames GET "${down}" output frames)
+expect_equal("print 150 -> 140: frames" "${frames}" "51429")
+wavtool(0 print --in a.wav --out ratio.wav --ratio 1.0714285714285714 --json ratio.json)
+read_json(ratio_report ratio.json)
+string(JSON frames GET "${ratio_report}" output frames)
+expect_equal("print --ratio 15/14: frames" "${frames}" "44800")
+
+# It resamples: a 440 Hz tone printed at 15/14 sounds at 471.428571 Hz (within 0.01 cent: 0.00272 Hz).
+wavtool(0 print --in tone.wav --out tone-up.wav --from-bpm 140 --to-bpm 150)
+wavtool(0 fundamental tone-up.wav --begin 4800 --end 40000 --json tone-up.json)
+read_json(toneup tone-up.json)
+string(JSON hz GET "${toneup}" hz)
+expect_between("print 140 -> 150: 440 Hz becomes (Hz)" "${hz}" 471.42585 471.43130)
+
+# The 24-bit rule, as the Deck's file print applies it: a hot file (peaks of 1.4) is trimmed by the
+# overshoot (3.0 dB here), or written as 32-bit float with --overs float; --trim-db gives a trim as stated.
+wavtool(0 generate --out hot.wav --rate 48000 --seconds 1 --channels 2 --sine 440:1.4 --format float32)
+wavtool(0 print --in hot.wav --out hot-trim.wav --cents 100 --format int24 --overs trim --json hot-trim.json)
+read_json(hottrim hot-trim.json)
+string(JSON format GET "${hottrim}" output format)
+expect_equal("print int24, trim: format" "${format}" "int24")
+string(JSON tenths GET "${hottrim}" trim_tenths_db)
+expect_between("print int24, trim: tenths of a dB" "${tenths}" 29 40)
+string(JSON peak GET "${hottrim}" peak)
+expect_between("print int24, trim: peak as written" "${peak}" 0.9 1.0)
+wavtool(0 info hot-trim.wav --json hot-trim-info.json)
+read_json(hottriminfo hot-trim-info.json)
+string(JSON format GET "${hottriminfo}" file format)
+expect_equal("print int24, trim: file format" "${format}" "int24")
+wavtool(0 print --in hot.wav --out hot-float.wav --cents 100 --format int24 --overs float --json hot-float.json)
+read_json(hotfloat hot-float.json)
+string(JSON format GET "${hotfloat}" output format)
+expect_equal("print int24, overs float: format" "${format}" "float32")
+string(JSON clip GET "${hotfloat}" clip_db)
+expect_between("print int24, overs float: clip dB" "${clip}" 2.0 4.0)
+wavtool(0 print --in hot.wav --out hot-given.wav --cents 100 --format int24 --trim-db 3.5 --json hot-given.json)
+read_json(hotgiven hot-given.json)
+string(JSON tenths GET "${hotgiven}" trim_tenths_db)
+expect_equal("print --trim-db 3.5: tenths" "${tenths}" "35")
+
+# --trim-db with 32-bit float output (no --format): the harness's reference for a sidecar whose name states a
+# 24-bit trim. It is the untrimmed float print (hot-float.wav, the same frames) times 10^(-35 / 200): the residual
+# against it is 1 - 10^(-35 / 200) of it, -9.58624 dB. And it is the 24-bit trimmed print before that print's
+# rounding: they differ by at most half a 24-bit step (2^-24) plus float's own rounding (2^-25 below full scale),
+# under 1e-7.
+wavtool(0 print --in hot.wav --out hot-given-float.wav --cents 100 --trim-db 3.5 --json hot-given-float.json)
+read_json(hotgivenfloat hot-given-float.json)
+string(JSON format GET "${hotgivenfloat}" output format)
+expect_equal("print --trim-db 3.5, float32: format" "${format}" "float32")
+string(JSON tenths GET "${hotgivenfloat}" trim_tenths_db)
+expect_equal("print --trim-db 3.5, float32: tenths" "${tenths}" "35")
+wavtool(0 compare --ref hot-float.wav --test hot-given-float.wav --align none --json hot-given-gain.json)
+read_json(hotgivengain hot-given-gain.json)
+string(JSON exact GET "${hotgivengain}" residual exact)
+expect_equal("print --trim-db 3.5, float32: equal to the untrimmed print (it must not be)" "${exact}" "OFF")
+string(JSON rms GET "${hotgivengain}" residual rms_dbr)
+expect_between("print --trim-db 3.5, float32: residual against the untrimmed print (dBr)" "${rms}" -9.5872 -9.5852)
+string(JSON peak GET "${hotgivengain}" residual peak_dbr)
+expect_between("print --trim-db 3.5, float32: peak residual against the untrimmed print (dBr)" "${peak}" -9.5872 -9.5852)
+wavtool(1 diff --a hot-given.wav --b hot-given-float.wav --json hot-given-diff.json)
+read_json(hotgivendiff hot-given-diff.json)
+string(JSON largest GET "${hotgivendiff}" max_abs_difference)
+expect_between("print --trim-db 3.5: float32 against the 24-bit print, largest difference" "${largest}" -1 0.0000001)
+string(JSON compared GET "${hotgivendiff}" compared frames)
+string(JSON given_frames GET "${hotgiven}" output frames)
+expect_equal("print --trim-db 3.5: float32 against the 24-bit print, frames compared" "${compared}" "${given_frames}")
+string(JSON extra GET "${hotgivendiff}" length_difference)
+expect_equal("print --trim-db 3.5: float32 against the 24-bit print, length difference" "${extra}" "0")
+
+# Refusals, as the Deck's: a speed of exactly 0 c ("nothing to print at 1.00x"), beyond +/-2400 c; and
+# the command's own: an output that exists (prints never overwrite), no speed or two speeds, --overs
+# without --format int24. Nothing is written for any of them.
+wavtool(2 print --in a.wav --out zero.wav --cents 0)
+wavtool(2 print --in a.wav --out far.wav --cents 2500)
+wavtool(2 print --in a.wav --out up.wav --cents 100)
+file(SHA256 "${WORK}/up.wav" up_hash_after)
+expect_equal("print onto an existing file: the file is unchanged" "${up_hash_after}" "${up_hash}")
+wavtool(2 print --in a.wav --out none.wav)
+wavtool(2 print --in a.wav --out two.wav --cents 100 --ratio 1.1)
+wavtool(2 print --in a.wav --out overs.wav --cents 100 --overs trim)
+foreach(refused zero.wav far.wav none.wav two.wav overs.wav)
+  if(EXISTS "${WORK}/${refused}")
+    message(FATAL_ERROR "a refused print wrote ${refused}")
+  endif()
+endforeach()
+
+# ---- diff: exact sample equality over the frames both files have ----
+wavtool(0 diff --a a.wav --b a-copy.wav --json diff-same.json)
+read_json(diffsame diff-same.json)
+string(JSON identical GET "${diffsame}" identical)
+expect_equal("diff identical: identical" "${identical}" "ON")
+string(JSON count GET "${diffsame}" differing_frames)
+expect_equal("diff identical: differing frames" "${count}" "0")
+string(JSON type TYPE "${diffsame}" first_differing_frame)
+expect_equal("diff identical: first differing frame" "${type}" "NULL")
+
+# One sample apart, at frame 30000: found exactly, and gone with --skip-start past it.
+wavtool(0 generate --out tone-click.wav --rate 48000 --seconds 1 --sine 440:0.5 --click 30000:-60 --format float32)
+wavtool(1 diff --a tone.wav --b tone-click.wav --json diff-click.json)
+read_json(diffclick diff-click.json)
+string(JSON identical GET "${diffclick}" identical)
+expect_equal("diff click: identical" "${identical}" "OFF")
+string(JSON first GET "${diffclick}" first_differing_frame)
+expect_equal("diff click: first differing frame" "${first}" "30000")
+string(JSON last GET "${diffclick}" last_differing_frame)
+expect_equal("diff click: last differing frame" "${last}" "30000")
+string(JSON count GET "${diffclick}" differing_frames)
+expect_equal("diff click: differing frames" "${count}" "1")
+string(JSON largest GET "${diffclick}" max_abs_difference)
+expect_between("diff click: largest difference (-60 dBFS)" "${largest}" 0.00099 0.00101)
+wavtool(0 diff --a tone.wav --b tone-click.wav --skip-start 30001 --json diff-skip.json)
+read_json(diffskip diff-skip.json)
+string(JSON begin GET "${diffskip}" compared begin)
+expect_equal("diff --skip-start: compared from" "${begin}" "30001")
+
+# Every channel is compared: in a stereo pair that differs in the right channel only (one sample at
+# frame 30000), the difference is found there, and the left channel alone would call them identical.
+wavtool(0 generate --out stereo.wav --rate 48000 --seconds 1 --channels 2 --sine 440:0.5 --format float32)
+wavtool(0 generate --out stereo-right-click.wav --rate 48000 --seconds 1 --channels 2 --sine 440:0.5 --click 30000:-60:1 --format float32)
+wavtool(1 diff --a stereo.wav --b stereo-right-click.wav --json diff-right.json)
+read_json(diffright diff-right.json)
+string(JSON identical GET "${diffright}" identical)
+expect_equal("diff, right channel only: identical" "${identical}" "OFF")
+string(JSON first GET "${diffright}" first_differing_frame)
+expect_equal("diff, right channel only: first differing frame" "${first}" "30000")
+string(JSON last GET "${diffright}" last_differing_frame)
+expect_equal("diff, right channel only: last differing frame" "${last}" "30000")
+string(JSON count GET "${diffright}" differing_frames)
+expect_equal("diff, right channel only: differing frames" "${count}" "1")
+string(JSON channel GET "${diffright}" max_abs_difference_channel)
+expect_equal("diff, right channel only: channel of the largest difference" "${channel}" "1")
+# A click channel outside the file is refused.
+wavtool(2 generate --out stereo-bad-click.wav --rate 48000 --seconds 1 --channels 2 --sine 440:0.5 --click 30000:-60:2)
+
+# Lengths may differ: the frames both have are compared, and the difference is reported.
+wavtool(0 generate --out tone-long.wav --rate 48000 --frames 48066 --sine 440:0.5 --format float32)
+wavtool(0 diff --a tone.wav --b tone-long.wav --json diff-long.json)
+read_json(difflong diff-long.json)
+string(JSON extra GET "${difflong}" length_difference)
+expect_equal("diff: length difference (b - a)" "${extra}" "66")
+string(JSON frames GET "${difflong}" compared frames)
+expect_equal("diff: compared frames" "${frames}" "48000")
+
+# Different rates or channel counts cannot be compared: exit code 2.
+wavtool(0 generate --out tone-44k.wav --rate 44100 --seconds 1 --sine 440:0.5 --format float32)
+wavtool(2 diff --a tone.wav --b tone-44k.wav)
+wavtool(2 diff --a tone.wav --b a.wav)
+
 message(STATUS "spool_wavtool end-to-end test passed")

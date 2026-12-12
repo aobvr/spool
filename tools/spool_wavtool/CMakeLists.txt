@@ -6,9 +6,13 @@
 # Its end-to-end test (wavtool_test.cmake) runs under ctest as "wavtool.end_to_end" with the label
 # "core": it generates files with the tool, compares them, and checks the JSON report. In a build
 # tree that has not built the tool it is skipped (exit code 77), not failed.
+#
+# "print" (PLAN T3.09) is the Deck's print of a file, made with spool_core's print code; "diff" is
+# exact sample equality. tests/flchecks holds "print" to the Deck's own file print, bit for bit.
 
 add_executable(spool_wavtool main.cpp)
-target_link_libraries(spool_wavtool PRIVATE spool_testaudio)
+# spool_core for "print": the Deck's own print code (print::Resampler, print::PrintFile), PLAN T3.09.
+target_link_libraries(spool_wavtool PRIVATE spool_testaudio spool_core)
 set_target_properties(spool_wavtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
 if(MSVC)
   target_compile_options(spool_wavtool PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)

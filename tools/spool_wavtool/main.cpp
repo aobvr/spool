@@ -14,10 +14,15 @@
 #include "spool_testaudio/Signals.h"
 #include "spool_testaudio/Wav.h"
 
+#include "spool_core/PrintWriter.h"
+#include "spool_core/Units.h"
+
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -31,6 +36,8 @@
 #include <vector>
 
 namespace ta = spool::testaudio;
+namespace print = spool::print;
+namespace units = spool::units;
 
 namespace
 {
@@ -73,6 +80,32 @@ namespace
                 [--max-offset <hz>] [--begin <frame>] [--end <frame>] [--json <out.json>]
       The strongest line each side of a partial, in dBc.
 
+  spool_wavtool print --in <a.wav> --out <b.wav> <speed> [--format <f>] [--overs <rule>]
+                [--trim-db <db>] [--json <out.json>]
+      The Deck's print of a file (DESIGN 6.8.1, 6.8.5), made by the Deck's own code: spool_core's
+      print::Resampler (the 128-tap print kernel) and print::PrintFile, as the Deck's file print
+      (plugins\deck\PrintService.cpp) runs them, so the output is the Deck's print bit for bit
+      (tests\flchecks, print_parity). ceil(N / r) frames at the source's rate; mono or stereo WAV in.
+        <speed>                 one of: --cents <c> (the Deck's stored unit; r = 2^(c / 1200)),
+                                --from-bpm <a> --to-bpm <b> (c = 1200 log2(b / a), as a typed RESULT),
+                                or --ratio <r> (r as given; the Deck goes through cents)
+        --format <f>            float32 or int24 (float32)
+        --overs <rule>          int24 only: trim or float, the Deck's 24-bit rule for a print that
+                                would clip (trim): a dry pass finds the exact peak, then the print is
+                                trimmed by the overshoot or written as 32-bit float
+        --trim-db <db>          this trim instead of the rule, in tenths of a dB as a print's name states
+                                it ("[24b -2.3dB]" is 2.3); with float32 it scales the floats the same
+                                way, for a reference to compare with a trimmed 24-bit print
+      Refused (exit 2), as by the Deck: a speed of exactly 0 c, rates outside 0.25 .. 4. And an output
+      that exists: prints are never overwritten.
+
+  spool_wavtool diff --a <x.wav> --b <y.wav> [--skip-start <frames>] [--skip-end <frames>]
+                [--json <out.json>]
+      Exact equality of the samples, frame by frame from frame 0 over the frames both files have
+      (less the skips): how many frames differ, the first and last that do, the largest difference,
+      and the length difference (b - a). Formats may differ; rates and channel counts may not.
+      Exit 0 when every compared frame is equal, 1 when one differs.
+
   spool_wavtool generate --out <file.wav> [options]
       Test material: the sum of the parts asked for.
         --format <f>            float32, float64, int24 or int16 (float32)
@@ -88,7 +121,8 @@ namespace
         --delay <samples>       delay the sines and partials, by a fraction of a sample if wanted
         --fade <samples>        silence, then a raised-cosine fade of this length, at each end; the
                                 fades move with --delay
-        --click <frame>:<dbfs>  add a one-sample click; repeatable
+        --click <frame>:<dbfs>[:<channel>]  add a one-sample click, on every channel or on the
+                                one given (from 0); repeatable
 
 JSON reports write dB values of an exact null as null (JSON has no -inf) and say "exact": true.
 )";
@@ -625,17 +659,37 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
         const double fade = args.number("fade", 0.0);
         if (fade < 0.0 || 4.0 * fade >= static_cast<double>(frames) + 1.0)
             throw UsageError("--fade must be positive and shorter than a quarter of the length");
-        std::vector<std::pair<std::size_t, double>> clicks;
+        struct ClickAt
+        {
+            std::size_t frame = 0;
+            double amplitude = 0.0;
+            std::optional<std::size_t> channel;  // every channel when empty
+        };
+        std::vector<ClickAt> clicks;
         for (const std::string& c : args.all("click"))
         {
             const auto colon = c.find(':');
             if (colon == std::string::npos)
-                throw UsageError(std::format("--click {}: use <frame>:<dbfs>", c));
+                throw UsageError(std::format("--click {}: use <frame>:<dbfs>[:<channel>]", c));
             const auto frame = parseInteger(std::string_view(c).substr(0, colon), "--click");
             if (frame < 0 || static_cast<std::size_t>(frame) >= frames)
                 throw UsageError(std::format("--click {}: the frame is outside the file", c));
-            clicks.emplace_back(static_cast<std::size_t>(frame),
-                                ta::dbToAmplitude(parseNumber(std::string_view(c).substr(colon + 1), "--click")));
+            const auto second = c.find(':', colon + 1);
+            ClickAt click;
+            click.frame = static_cast<std::size_t>(frame);
+            click.amplitude =
+                ta::dbToAmplitude(parseNumber(std::string_view(c).substr(colon + 1, second == std::string::npos
+                                                                                        ? std::string::npos
+                                                                                        : second - colon - 1),
+                                              "--click"));
+            if (second != std::string::npos)
+            {
+                const auto channel = parseInteger(std::string_view(c).substr(second + 1), "--click");
+                if (channel < 0 || static_cast<std::size_t>(channel) >= channels)
+                    throw UsageError(std::format("--click {}: the channel is outside the file", c));
+                click.channel = static_cast<std::size_t>(channel);
+            }
+            clicks.push_back(click);
         }
         args.finish();
 
@@ -666,14 +720,413 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
                 for (std::size_t i = 0; i < frames; ++i)
                     x[i] += n[i];
             }
-            for (const auto& [frame, amplitude] : clicks)
-                x[frame] += amplitude;
+            for (const ClickAt& click : clicks)
+                if (!click.channel || *click.channel == ch)
+                    x[click.frame] += click.amplitude;
             audio.channels.push_back(std::move(x));
         }
         const std::size_t clipped = ta::writeWav(outPath, audio, *format);
         std::printf("wrote      %s: %s, %.0f Hz, %zu ch, %zu frames%s\n", utf8(outPath).c_str(), formatText.c_str(), rate,
                     channels, frames, clipped > 0 ? std::format(", {} samples clipped", clipped).c_str() : "");
         return kExitOk;
+    }
+
+    // ---- print: the Deck's print of a file ----
+    //
+    // The Deck's file print (plugins\deck\PrintService.cpp, runOne) decodes the source with JUCE's readers and
+    // pushes it in pieces through spool_core's print::Resampler into a print::PrintFile, after a dry pass for the
+    // 24-bit rule. This is the same sequence on the same code. The decode is spool_testaudio's: for WAV it gives the
+    // same floats as JUCE's (float32 as stored; an n-bit integer s as s / 2^(n-1), exact in float), so the files
+    // are the same bit for bit. tests\flchecks' print_parity test holds the two to that.
+
+    // The pieces the Deck pushes (PrintService.cpp's kPieceFrames; the resampler's output does not depend on them)
+    // and the highest rate it takes (its kMaxSampleRate).
+    constexpr int kPrintPieceFrames = 65536;
+    constexpr double kPrintMaxSampleRate = 768000.0;
+
+    // PrintWriter.cpp's trimGain(): the gain of a 24-bit trim of `tenths` tenths of a dB, by the same expression,
+    // so a trim given with --trim-db is the Deck's to the bit.
+    double trimGain(int tenths)
+    {
+        return std::pow(10.0, -tenths / 200.0);
+    }
+
+    // Scales float frames on their way to the file: --trim-db with float32 output, a reference for a trimmed
+    // 24-bit print. (The Deck writes float prints as they are; only its 24-bit samples take a gain.)
+    class GainSink final : public print::FrameSink
+    {
+    public:
+        GainSink(print::FrameSink& next, double gain, int channels) : next_(next), gain_(gain), channels_(channels) {}
+
+        bool write(const float* const* channels, int frames) override
+        {
+            const float* scaled[2] = {nullptr, nullptr};
+            for (int c = 0; c < channels_; ++c)
+            {
+                auto& buffer = buffers_[c];
+                buffer.resize(static_cast<std::size_t>(frames));
+                for (int i = 0; i < frames; ++i)
+                    buffer[static_cast<std::size_t>(i)] = static_cast<float>(static_cast<double>(channels[c][i]) * gain_);
+                scaled[c] = buffer.data();
+            }
+            return next_.write(scaled, frames);
+        }
+
+    private:
+        print::FrameSink& next_;
+        double gain_;
+        int channels_;
+        std::vector<float> buffers_[2];
+    };
+
+    std::string dbfsText(double linear)
+    {
+        return linear > 0.0 ? std::format("{:+.1f} dBFS", 20.0 * std::log10(linear)) : std::string("-inf dBFS");
+    }
+
+    int runPrint(Args& args)
+    {
+        const auto inPath = pathFromUtf8(args.require("in"));
+        const auto outPath = pathFromUtf8(args.require("out"));
+        const auto centsText = args.get("cents");
+        const auto ratioOption = args.number("ratio");
+        const auto fromBpm = args.number("from-bpm");
+        const auto toBpm = args.number("to-bpm");
+        const std::string formatText = args.get("format").value_or("float32");
+        const auto oversText = args.get("overs");
+        const auto trimDb = args.number("trim-db");
+        const auto out = jsonPath(args);
+        args.finish();
+
+        // The speed, given once.
+        const int speeds = (centsText ? 1 : 0) + (ratioOption ? 1 : 0) + ((fromBpm || toBpm) ? 1 : 0);
+        if (speeds != 1)
+            throw UsageError("give the speed once: --cents, --ratio, or --from-bpm with --to-bpm");
+        if (fromBpm.has_value() != toBpm.has_value())
+            throw UsageError("--from-bpm and --to-bpm go together");
+        double cents = 0.0;
+        double ratio = 0.0;
+        if (centsText)
+        {
+            // The Deck stores cents and prints at 2^(c / 1200) (PrintService::startPrint).
+            cents = parseNumber(*centsText, "--cents");
+            ratio = units::ratioFromCents(cents);
+        }
+        else if (ratioOption)
+        {
+            ratio = *ratioOption;
+            cents = units::centsFromRatio(ratio);
+        }
+        else
+        {
+            if (!(*fromBpm > 0.0) || !(*toBpm > 0.0))
+                throw UsageError("--from-bpm and --to-bpm must be above 0");
+            // A typed RESULT: the Deck holds c = 1200 log2(to / from) and prints at 2^(c / 1200).
+            cents = units::centsFromRatio(*toBpm / *fromBpm);
+            ratio = units::ratioFromCents(cents);
+        }
+
+        // The format and the 24-bit rule.
+        print::SampleFormat format = print::SampleFormat::Float32;
+        if (formatText == "int24")
+            format = print::SampleFormat::Int24;
+        else if (formatText != "float32")
+            throw UsageError(std::format("--format {}: use float32 or int24", formatText));
+        print::OversRule overs = print::OversRule::Trim;
+        if (oversText)
+        {
+            if (format != print::SampleFormat::Int24)
+                throw UsageError("--overs is for --format int24");
+            if (*oversText == "float")
+                overs = print::OversRule::Float;
+            else if (*oversText != "trim")
+                throw UsageError(std::format("--overs {}: use trim or float", *oversText));
+            if (trimDb)
+                throw UsageError("give --overs or --trim-db, not both");
+        }
+        int trimTenths = 0;
+        if (trimDb)
+        {
+            const double tenths = *trimDb * 10.0;
+            if (!(tenths >= 0.0 && tenths <= 2000.0) || std::abs(tenths - std::round(tenths)) > 1e-6)
+                throw UsageError("--trim-db is a trim of 0 to 200 dB in whole tenths, as a print's name states it "
+                                 "(\"[24b -2.3dB]\" is 2.3)");
+            trimTenths = static_cast<int>(std::lround(tenths));
+        }
+
+        // The Deck's refusals (6.8.2 step 3; the parameter's range).
+        switch (print::checkRate(ratio))
+        {
+        case print::RateCheck::Ok:
+            break;
+        case print::RateCheck::Unity:
+            throw std::runtime_error("nothing to print at 1.00x (a speed of exactly 0 c), as the Deck says");
+        case print::RateCheck::OutOfRange:
+            throw std::runtime_error(std::format("the speed {} c (ratio {}) is out of range: prints take -2400 to +2400 c",
+                                                 cents, ratio));
+        }
+
+        if (outPath.extension() != ".wav")
+            throw UsageError("--out must name a .wav file");
+        std::error_code ec;
+        if (std::filesystem::exists(outPath, ec))
+            throw std::runtime_error(std::format("{} exists: prints are never overwritten", utf8(outPath)));
+
+        // The source, as the Deck takes it.
+        const ta::WavFile in = ta::readWav(inPath);
+        if (!in.headerComplete)
+            throw std::runtime_error(std::format("{}: the header is incomplete ({})", utf8(inPath), in.headerProblem));
+        const std::size_t channels = in.audio.channelCount();
+        if (channels != 1 && channels != 2)
+            throw std::runtime_error(std::format("prints are mono or stereo: {} has {} channels", utf8(inPath), channels));
+        const double whole = std::round(in.audio.sampleRate);
+        if (!(whole >= 1.0 && whole <= kPrintMaxSampleRate) || std::abs(in.audio.sampleRate - whole) > 1e-6)
+            throw std::runtime_error(std::format("unsupported sample rate: {} Hz", in.audio.sampleRate));
+        const std::size_t frames = in.audio.frames();
+        if (frames == 0)
+            throw std::runtime_error(std::format("{} has no audio", utf8(inPath)));
+        const int channelCount = static_cast<int>(channels);
+        std::vector<float> samples[2];
+        for (std::size_t c = 0; c < channels; ++c)
+        {
+            samples[c].resize(frames);
+            std::transform(in.audio.channels[c].begin(), in.audio.channels[c].end(), samples[c].begin(),
+                           [](double v) { return static_cast<float>(v); });
+        }
+
+        // The whole source through a resampler into a sink, in the Deck's pieces.
+        auto stream = [&](print::Resampler& resampler, print::FrameSink& sink) {
+            for (std::size_t at = 0; at < frames; at += kPrintPieceFrames)
+            {
+                const int count = static_cast<int>(std::min<std::size_t>(kPrintPieceFrames, frames - at));
+                const float* from[2] = {samples[0].data() + at, (channels == 2 ? samples[1].data() : samples[0].data()) + at};
+                if (!resampler.push(from, count, sink))
+                    return false;
+            }
+            return resampler.finish(sink);
+        };
+
+        // 24-bit: a dry pass finds the print's exact extremes and the rule decides (6.8.5), unless a trim is given.
+        print::Int24Decision decision;
+        decision.format = format;
+        if (trimDb)
+        {
+            decision.trimTenthsDb = trimTenths;
+            decision.gain = trimGain(trimTenths);
+        }
+        else if (format == print::SampleFormat::Int24)
+        {
+            print::Resampler dry(ratio, channelCount);
+            print::NullSink nothing;
+            stream(dry, nothing);
+            decision = print::decideInt24(dry.maxSample(), dry.minSample(), overs);
+        }
+
+        const std::int64_t expected = print::outputFrames(static_cast<std::int64_t>(frames), ratio);
+        if (!print::fitsInWav(expected, decision.format, channelCount))
+            throw std::runtime_error("the print would be longer than a WAV file can hold (4 GiB)");
+
+        std::filesystem::path folder = outPath.parent_path();
+        if (folder.empty())
+            folder = std::filesystem::current_path();
+        std::filesystem::create_directories(folder);
+
+        print::PrintFile file;
+        if (!file.open(folder, utf8(outPath.stem()),
+                       {static_cast<std::uint32_t>(whole), channelCount, decision.format, decision.gain}))
+            throw std::runtime_error(file.error());
+        print::Resampler resampler(ratio, channelCount);
+        bool streamed = false;
+        if (decision.format == print::SampleFormat::Float32 && trimTenths > 0)
+        {
+            GainSink scaled(file, decision.gain, channelCount);
+            streamed = stream(resampler, scaled);
+        }
+        else
+        {
+            streamed = stream(resampler, file);
+        }
+        if (!streamed)
+        {
+            const std::string why = file.error().empty() ? std::string("the print could not be written") : file.error();
+            file.discard();
+            throw std::runtime_error(why);
+        }
+        if (!file.finish())
+            throw std::runtime_error(file.error());
+        if (!std::filesystem::equivalent(file.finalPath(), outPath, ec))
+            throw std::runtime_error(std::format("{} appeared during the print, so the print is {}", utf8(outPath),
+                                                 utf8(file.finalPath())));
+
+        const double peak = resampler.peak() * decision.gain;
+        std::string note;
+        if (decision.wouldClip())
+            note = decision.format == print::SampleFormat::Int24
+                       ? std::format("24-bit would clip by {}.{} dB: trimmed by {}.{} dB", decision.clipTenthsDb() / 10,
+                                     decision.clipTenthsDb() % 10, decision.trimTenthsDb / 10, decision.trimTenthsDb % 10)
+                       : std::format("24-bit would clip by {}.{} dB: written as 32-bit float", decision.clipTenthsDb() / 10,
+                                     decision.clipTenthsDb() % 10);
+        else if (trimDb)
+            note = std::format("trimmed by {}.{} dB as given", trimTenths / 10, trimTenths % 10);
+        else if (decision.format == print::SampleFormat::Float32 && peak > 1.0)
+            note = std::format("peak {}: 32-bit float keeps the overs", dbfsText(peak));
+        const char* formatName = decision.format == print::SampleFormat::Int24 ? "int24" : "float32";
+
+        printFile("source", inPath, in);
+        std::printf("speed      %+.6f c, ratio %.12f\n", cents, ratio);
+        std::printf("print      %s: %s, %.0f Hz, %zu ch, %lld frames (ceil(N / r) = %lld), peak %s\n",
+                    utf8(file.finalPath()).c_str(), formatName, whole, channels,
+                    static_cast<long long>(file.framesWritten()), static_cast<long long>(expected), dbfsText(peak).c_str());
+        if (!note.empty())
+            std::printf("note       %s\n", note.c_str());
+
+        if (out)
+        {
+            ta::JsonWriter json;
+            json.beginObject();
+            json.member("tool", "spool_wavtool");
+            json.member("command", "print");
+            json.member("report_version", 1);
+            json.key("input");
+            writeFileInfo(json, inPath, in);
+            json.key("output");
+            json.beginObject();
+            json.member("path", utf8(file.finalPath()));
+            json.member("format", formatName);
+            json.member("sample_rate", whole);
+            json.member("channels", static_cast<std::uint64_t>(channels));
+            json.member("frames", static_cast<std::int64_t>(file.framesWritten()));
+            json.endObject();
+            json.key("speed");
+            json.beginObject();
+            json.member("cents", cents);
+            // The same number as text, for readers whose JSON numbers lose digits (Windows PowerShell's).
+            json.member("cents_text", std::format("{}", cents));
+            json.member("ratio", ratio);
+            json.key("from_bpm");
+            fromBpm ? json.value(*fromBpm) : json.null();
+            json.key("to_bpm");
+            toBpm ? json.value(*toBpm) : json.null();
+            json.endObject();
+            json.member("expected_frames", static_cast<std::int64_t>(expected));
+            json.member("kernel", "print");
+            json.member("peak", peak);
+            json.member("untrimmed_peak", resampler.peak());
+            json.member("trim_tenths_db", decision.trimTenthsDb);
+            json.member("clip_db", decision.clipDb);
+            json.member("clipped_samples", static_cast<std::uint64_t>(file.clippedSamples()));
+            json.member("note", note);
+            json.endObject();
+            writeText(*out, json.str());
+        }
+        return kExitOk;
+    }
+
+    // ---- diff: exact equality of the samples ----
+
+    int runDiff(Args& args)
+    {
+        const auto aPath = pathFromUtf8(args.require("a"));
+        const auto bPath = pathFromUtf8(args.require("b"));
+        const std::size_t skipStart = args.count("skip-start", 0);
+        const std::size_t skipEnd = args.count("skip-end", 0);
+        const auto out = jsonPath(args);
+        args.finish();
+
+        const ta::WavFile a = ta::readWav(aPath);
+        const ta::WavFile b = ta::readWav(bPath);
+        if (a.audio.sampleRate != b.audio.sampleRate)
+            throw std::runtime_error(std::format("the sample rates differ: {} and {} Hz", a.audio.sampleRate, b.audio.sampleRate));
+        if (a.audio.channelCount() != b.audio.channelCount())
+            throw std::runtime_error(std::format("the channel counts differ: {} and {}", a.audio.channelCount(),
+                                                 b.audio.channelCount()));
+        const std::size_t common = std::min(a.audio.frames(), b.audio.frames());
+        if (skipStart + skipEnd >= common)
+            throw std::runtime_error(std::format("nothing to compare: the files share {} frames", common));
+        const std::size_t begin = skipStart;
+        const std::size_t end = common - skipEnd;
+
+        std::size_t differing = 0;
+        std::optional<std::size_t> first;
+        std::size_t last = 0;
+        double largest = 0.0;
+        std::size_t largestFrame = 0;
+        std::size_t largestChannel = 0;
+        for (std::size_t n = begin; n < end; ++n)
+        {
+            bool differs = false;
+            for (std::size_t c = 0; c < a.audio.channelCount(); ++c)
+            {
+                const double x = a.audio.channels[c][n];
+                const double y = b.audio.channels[c][n];
+                if (x == y)
+                    continue;
+                differs = true;  // NaN against anything counts as a difference
+                const double d = std::abs(y - x);
+                if (d > largest)
+                {
+                    largest = d;
+                    largestFrame = n;
+                    largestChannel = c;
+                }
+            }
+            if (differs)
+            {
+                ++differing;
+                if (!first)
+                    first = n;
+                last = n;
+            }
+        }
+        const bool identical = differing == 0;
+        const auto lengthDifference = static_cast<std::int64_t>(b.audio.frames()) - static_cast<std::int64_t>(a.audio.frames());
+
+        printFile("a", aPath, a);
+        printFile("b", bPath, b);
+        std::printf("compared   frames %zu .. %zu (%zu); b is %lld frames %s than a\n", begin, end, end - begin,
+                    static_cast<long long>(std::llabs(lengthDifference)), lengthDifference < 0 ? "shorter" : "longer");
+        if (identical)
+            std::printf("identical  every compared frame is equal\n");
+        else
+            std::printf("different  %zu frames differ, from frame %zu to %zu; the largest difference is %s dBFS at frame %zu, "
+                        "channel %zu\n",
+                        differing, *first, last, db(ta::amplitudeToDb(largest)).c_str(), largestFrame, largestChannel);
+
+        if (out)
+        {
+            ta::JsonWriter json;
+            json.beginObject();
+            json.member("tool", "spool_wavtool");
+            json.member("command", "diff");
+            json.member("report_version", 1);
+            json.key("a");
+            writeFileInfo(json, aPath, a);
+            json.key("b");
+            writeFileInfo(json, bPath, b);
+            json.key("compared");
+            json.beginObject();
+            json.member("begin", static_cast<std::uint64_t>(begin));
+            json.member("end", static_cast<std::uint64_t>(end));
+            json.member("frames", static_cast<std::uint64_t>(end - begin));
+            json.endObject();
+            json.member("length_difference", lengthDifference);
+            json.member("identical", identical);
+            json.member("differing_frames", static_cast<std::uint64_t>(differing));
+            json.key("first_differing_frame");
+            first ? json.value(static_cast<std::uint64_t>(*first)) : json.null();
+            json.key("last_differing_frame");
+            first ? json.value(static_cast<std::uint64_t>(last)) : json.null();
+            json.member("max_abs_difference", largest);
+            json.key("max_abs_difference_dbfs");
+            identical ? json.null() : json.value(ta::amplitudeToDb(largest));
+            json.key("max_abs_difference_frame");
+            identical ? json.null() : json.value(static_cast<std::uint64_t>(largestFrame));
+            json.key("max_abs_difference_channel");
+            identical ? json.null() : json.value(static_cast<std::uint64_t>(largestChannel));
+            json.endObject();
+            writeText(*out, json.str());
+        }
+        return identical ? kExitOk : kExitThresholdFailed;
     }
 
     int run(const std::vector<std::string>& argv)
@@ -701,6 +1154,10 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
             return runSidebands(args);
         if (command == "generate")
             return runGenerate(args);
+        if (command == "print")
+            return runPrint(args);
+        if (command == "diff")
+            return runDiff(args);
         throw UsageError(std::format("unknown command '{}'", command));
     }
 
