@@ -1,7 +1,9 @@
 #pragma once
 
+#include "AnalysisService.h"
 #include "DeckSettings.h"
 #include "DeckStatus.h"
+#include "PrintService.h"
 
 #include "common/StripModel.h"
 
@@ -25,8 +27,10 @@
 //   - snap as input quantisation (8.5) and the key readout's hysteresis (9.1);
 //   - the state line, the badge and the instruction lines for each corridor state and placement (6.6.3, 6.6.6, 8.8).
 //
-// MS1 shows seconds only for the lag ("hearing bar X, FL at Y" needs the tag table, MS3). The armed export print, the
-// lookahead, loop slip, gestures, hold-to-hear-live and the monitor trim are MS3's and are not offered.
+// MS3 (T3.07) adds the window v2: the states of loop slip, PRE-ROLL, the gestures and Return with their numbers,
+// "hearing bar X, FL at Y" and the loop's span on the corridor meter, the fader's shading from the engine's reach, the
+// lookahead and loop controls, the gesture buttons' labels, the monitor trim, "reopen in TAPE", and texts that name
+// only the Deck's own routes (the Host is parked with MS2, 2026-12-11).
 //
 // UI thread only (text allocates).
 namespace spool::deck::view
@@ -59,6 +63,9 @@ namespace spool::deck::view
         DeckSettings settings;  // Processor::settings(): the stored settings and the parameters' values
         DeckStatus status;      // Processor::status()
         WindowState window;
+        AnalysisService::FileResult printAnalysis;  // Processor::printAnalysis(): the Print panel's file (T3.06)
+        PrintService::ExportResult exportPrint;     // printService().exportResult(): the last export's print (T3.05)
+        AnalysisService::CaptureResult exportAnalysis; // analysisService().captureResult(): its key, once analysed
     };
 
     // ---- the strip's arithmetic for the Deck (8.1, 6.2) ----
@@ -154,10 +161,61 @@ namespace spool::deck::view
         std::string printSpeeds;           // the further speeds: "140.000, 110.000"
         std::string printTotal;            // what PRINT prints first: "140.000 BPM (+196.20 c)", "+196.20 c"
 
+        // The analysis of the Print panel's file (6.8.2, 9.2 to 9.6; T3.06), for the panel's source line. Empty while
+        // no file is loaded.
+        std::string printKey;              // "key A min (8A), margin 0.064 over C maj (8B), A4 = 440 (assumed)"
+        Tone printKeyTone = Tone::Dim;
+        std::string printKeyNote;          // which key names the prints: the typed one, else the detected one
+        std::string printTempos;           // 9.6's suggestions: "BPM 140.000 (Deck, file name, 4 bars), 105.000 (3 bars)"
+
+        // The export print (6.8.3; T3.05): PRINT ON EXPORT with its target, the pre-fader line the panel always shows,
+        // and the last export's tile.
+        bool printArmed = false;           // the arming in effect (off while a reopened save waits, 11.2)
+        std::string printArm;              // "PRINT ON EXPORT 140.000 [armed]", "PRINT ON EXPORT +119.44 c"
+        std::string printPreFader;         // PrintService::kPreFaderLine
+        std::vector<Line> exportPrint;     // the tile: its state and file, PRINT INCOMPLETE in red, its notes; empty before one
+
         // The instruction lines (8.7, 6.6.6, 6.8.4) and the sticky notes (8.8).
         std::vector<Line> lines;
         std::vector<Note> notes;
+
+        // ---- MS3 (T3.07) ----
+
+        // The corridor meter (6.6.1, 6.6.4, 8.7): one loop's span on the ring, the bar being heard against FL's, and a
+        // note under the read head when it has nothing ahead of it (8.8).
+        double loopSeconds = 0.0;          // one loop; 0 while none is known
+        std::string loopText;              // "one loop = 7.68 s"
+        std::string hearing;               // "hearing bar 37.2, FL at 38.4"; empty while nothing under the head is tagged
+        std::string meterNote;             // "read head at the newest input: no audio ahead of it exists yet"
+        bool reprimeEnabled = false;       // Re-prime (6.6.4): TAPE engaged and playing
+        bool hearLive = false;             // hold to hear live is in effect (6.6.6)
+        std::string ring;                  // the ring's size in s, as the field shows it ("60")
+
+        // The lookahead and the loop control (6.6.2, 6.6.4, 8.7).
+        std::string lookahead;             // "2.00"
+        std::string lookaheadTag;          // "PENDING - stop the transport to apply", "capped at 0.50 s while reported"
+        Tone lookaheadTagTone = Tone::Dim;
+        std::string lookaheadBuys;         // "2.00 s buys 0:16"
+        bool reportLookahead = false;
+        DeckSettings::LoopSlip loopSetting = DeckSettings::LoopSlip::Auto;
+        std::string loopBars;              // the typed length's field: "4"
+
+        // The gesture buttons (6.7, 8.7), each also a host parameter.
+        std::string stopLabel;             // "STOP 500 ms"
+        std::string dipLabel;              // "DIP x0.5 1 bar"
+        std::string bendLabel;             // "BEND -/+ 4 %"
+        std::string returnLabel;           // "RETURN bar"
+        bool gesturesEnabled = false;      // TAPE engaged and playing in real time: gestures act (T3.04)
+        bool stopOn = false;               // the `stop` switch is on: stopped until it is let go
+
+        // The live output (6.6.6): the monitor trim; and the stored "reopen in TAPE" (6.14 restoreTape, 11.2).
+        std::size_t trimIndex = 0;         // in kTrimSteps
+        std::string trimText;              // "trim -3 dB"
+        bool restoreTape = false;
     };
+
+    // The monitor trim's steps (6.6.6, 6.14), in dB.
+    inline constexpr double kTrimSteps[] = {0.0, -1.0, -3.0, -6.0};
 
     [[nodiscard]] View makeView(const Inputs& in);
 
@@ -209,6 +267,9 @@ namespace spool::deck::view
     // The KEY row (9.2).
     [[nodiscard]] Edit typeKey(const Inputs& in, std::string_view text);
     [[nodiscard]] Edit typeTuning(const Inputs& in, std::string_view text);
+    // LOCK (9.2): the key detected in the Print panel's file, and its tuning (to 0.01 c), into the state as the typed
+    // key. A problem when no key was detected.
+    [[nodiscard]] Edit lockDetectedKey(const Inputs& in);
 
     // The fader (8.5): an absolute position in percent, put on the range's grid, then snapped (FL at the original
     // tempo only; at the new tempo the window shows snapAdvice instead).
@@ -240,8 +301,21 @@ namespace spool::deck::view
 
     // Print (6.8.2, 6.8.4).
     [[nodiscard]] Edit chooseRole(const Inputs& in, ExportRole role);
+    // PRINT ON EXPORT (6.8.3 step 1): arms or disarms the export print. The calculator never arms it.
+    [[nodiscard]] Edit setPrintArmed(const Inputs& in, bool armed);
     [[nodiscard]] Edit typeProject(const Inputs& in, std::string_view text);
     [[nodiscard]] Edit typePrintSpeeds(const Inputs& in, std::string_view text);
+
+    // MS3's controls (T3.07): the lookahead in seconds (0 .. 60; a reported one is cut to 0.5 s by the engine, and the
+    // hint says so), its report switch, the loop control (AUTO, OFF, or TYPED with 1 .. 64 bars), the ring's size
+    // (10 .. 300 s, used from the next stop), the monitor trim (one of kTrimSteps) and "reopen in TAPE" (restoreTape).
+    [[nodiscard]] Edit typeLookahead(const Inputs& in, std::string_view text);
+    [[nodiscard]] Edit setReportLookahead(const Inputs& in, bool on);
+    [[nodiscard]] Edit chooseLoop(const Inputs& in, DeckSettings::LoopSlip loop);
+    [[nodiscard]] Edit typeLoopBars(const Inputs& in, std::string_view text);
+    [[nodiscard]] Edit typeRing(const Inputs& in, std::string_view text);
+    [[nodiscard]] Edit chooseTrim(const Inputs& in, double db);
+    [[nodiscard]] Edit setRestoreTape(const Inputs& in, bool on);
 
     // A host tempo step seen by the window while the speed is not 0 (6.2), or empty:
     //   - SOURCE on "= host": "RESULT follows FL's tempo; speed held at +119.44 c";

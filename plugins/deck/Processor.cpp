@@ -1,6 +1,7 @@
 #include "Processor.h"
 
 #include "Editor.h"
+#include "Vst3Extensions.h"
 
 #include "common/AllocationCounter.h"
 #include "common/Notifications.h"
@@ -26,8 +27,22 @@ namespace spool::deck
         static_assert(static_cast<int>(EngineState::Bank) == static_cast<int>(CorridorState::Bank));
         static_assert(static_cast<int>(EngineState::Starved) == static_cast<int>(CorridorState::Starved));
         static_assert(static_cast<int>(EngineState::RingFull) == static_cast<int>(CorridorState::RingFull));
+        static_assert(static_cast<int>(EngineState::Priming) == static_cast<int>(CorridorState::Priming));
+        static_assert(static_cast<int>(EngineState::Loop) == static_cast<int>(CorridorState::Loop));
+        static_assert(static_cast<int>(EngineState::PreRoll) == static_cast<int>(CorridorState::PreRoll));
+        static_assert(static_cast<int>(EngineState::Gesture) == static_cast<int>(CorridorState::Gesture));
+        static_assert(static_cast<int>(EngineState::Returning) == static_cast<int>(CorridorState::Returning));
         static_assert(std::atomic<double>::is_always_lock_free && std::atomic<float>::is_always_lock_free,
                       "the audio thread reads these");
+        static_assert(std::atomic<std::int64_t>::is_always_lock_free, "the audio thread reads the presentation latency");
+        static_assert(static_cast<int>(ExportPrintStatus::Capturing) == static_cast<int>(PrintService::ExportResult::Status::Capturing));
+        static_assert(static_cast<int>(ExportPrintStatus::Done) == static_cast<int>(PrintService::ExportResult::Status::Done));
+        static_assert(static_cast<int>(ExportPrintStatus::Incomplete) == static_cast<int>(PrintService::ExportResult::Status::Incomplete));
+        static_assert(static_cast<int>(ExportPrintStatus::Skipped) == static_cast<int>(PrintService::ExportResult::Status::Skipped));
+        static_assert(static_cast<int>(ExportPrintStatus::Failed) == static_cast<int>(PrintService::ExportResult::Status::Failed));
+        static_assert(static_cast<int>(ExportHeadSource::Ppq) == static_cast<int>(PrintService::HeadSource::Ppq));
+        static_assert(static_cast<int>(ExportHeadSource::PresentationLatency)
+                      == static_cast<int>(PrintService::HeadSource::PresentationLatency));
 
         std::atomic<int> instanceCounter{0};
 
@@ -78,6 +93,17 @@ namespace spool::deck
             return role == static_cast<int>(ExportRole::Effect) ? "EFFECT" : "MASTER";
         }
 
+        ReturnQuant returnQuantOf(DeckSettings::ReturnQuant quant) noexcept
+        {
+            switch (quant)
+            {
+            case DeckSettings::ReturnQuant::Off: return ReturnQuant::Off;
+            case DeckSettings::ReturnQuant::Beat: return ReturnQuant::Beat;
+            case DeckSettings::ReturnQuant::Bar: break;
+            }
+            return ReturnQuant::Bar;
+        }
+
        #if SPOOL_TEST_FEATURES
         // failRingBuildsForTest(): 2^56 frames is 2^58 bytes a channel, more than any address space, so the worker's
         // allocation throws std::bad_alloc as it would when memory runs out.
@@ -109,6 +135,11 @@ namespace spool::deck
         bypass = makeSwitch("bypass", "Bypass");
         addParameter(bypass);
 
+        // The gestures' presses are latched as they happen, whichever thread sets the parameter (6.7).
+        stop->addListener(this);
+        dip->addListener(this);
+        returnParam->addListener(this);
+
         setLatencySamples(kLatency);
         {
             const std::lock_guard<std::mutex> lock(settingsMutex);
@@ -118,7 +149,12 @@ namespace spool::deck
 
        #if SPOOL_TEST_FEATURES
         testExtensions = makeTestChannelExtensions(*this);
+        // The fake host's scenarios slow the export print's writer down so a render outruns it (back-pressure, 6.8.3).
+        if (const int slow = juce::SystemStats::getEnvironmentVariable("SPOOL_TEST_SLOW_CAPTURE_MS", {}).getIntValue(); slow > 0)
+            print.slowCaptureWriterForTest(slow);
        #endif
+        vst3Extensions = makeVst3Extensions(*this, testExtensions.get());
+        loadedAt = wallSeconds();
 
         // Nothing is logged or written here: scanners create plugins only to read them (11.4 rule 8).
         startTimerHz(30);
@@ -126,6 +162,15 @@ namespace spool::deck
 
     Processor::~Processor()
     {
+        // The Print service's threads finish the print they are writing (a file print, an export capture), while
+        // everything they may use is still here (13.4 #12).
+        print.shutdown();
+        logExportResult();
+        if (vst3Extensions != nullptr)
+            detachVst3Extensions(*vst3Extensions);
+        stop->removeListener(this);
+        dip->removeListener(this);
+        returnParam->removeListener(this);
         stopTimer();
        #if SPOOL_TEST_FEATURES
         if (testExtensions != nullptr)
@@ -156,6 +201,8 @@ namespace spool::deck
             if (const RenderDetector ended = detection.reset(); ended != RenderDetector::None)
                 finishRender(ended);
             masterOverride = false;
+            gestureInRender = false;
+            gestureLatch.discard(); // presses from before the prepare are void
             havePreviousCall = false;
             previousPlaying = false;
             lastSpeedValue = speed->getValue();
@@ -164,6 +211,11 @@ namespace spool::deck
             lastRingsAdopted = 0;
             hostResetPending.store(false); // the prepare covers it
             returnRequested.store(false);
+            reprimeRequested.store(false);
+            liveMix = 0.0f;
+            trimGain = 1.0f;
+            liveTarget = 0.0f;
+            trimTarget = 1.0f;
             publishBlock(0, getTotalNumOutputChannels(), DeckControls{}, DeckTransport{}, false);
         }
         preparedRate.store(fs);
@@ -179,6 +231,15 @@ namespace spool::deck
             const std::lock_guard<std::mutex> lock(settingsMutex);
             requestRingLocked();
         }
+
+        // The export print (6.8.3): the capture FIFO, made while the print is armed. A render's own prepare (FL sends
+        // setupProcessing(offline) on the message thread just before the first block, M7, M26) is "render start" for
+        // the project-name prefill (6.8.5); the first prepare is part of a project load and never reads the title.
+        print.prepareCapture(fs, effectivePrintArmed());
+        if (prepares.fetch_add(1) == 0)
+            loadedAt = wallSeconds();
+        else if (isNonRealtime())
+            prefillProjectName();
 
        #if SPOOL_TEST_FEATURES
         // The fake host's file-print hook (scenario 13.4 #13): runs at most once per instance, on the print thread.
@@ -205,6 +266,7 @@ namespace spool::deck
             if (const RenderDetector ended = detection.reset(); ended != RenderDetector::None)
                 finishRender(ended);
             masterOverride = false;
+            gestureInRender = false;
             DeckBlockStatus b = blockStatus.load();
             b.rendering = 0;
             b.renderDetector = static_cast<std::int32_t>(RenderDetector::None);
@@ -267,11 +329,15 @@ namespace spool::deck
 
         // The host's transport at the block's first sample.
         DeckTransport transport;
+        double beatsPerBar = 4.0; // a bar for Return (6.7): the host's time signature, 4/4 without one
         if (auto* head = getPlayHead())
         {
             if (const auto position = head->getPosition())
             {
                 transport.playing = position->getIsPlaying();
+                if (const auto signature = position->getTimeSignature();
+                    signature && signature->numerator > 0 && signature->denominator > 0)
+                    beatsPerBar = 4.0 * signature->numerator / signature->denominator;
                 if (const auto ppq = position->getPpqPosition(); ppq && std::isfinite(*ppq))
                 {
                     transport.hasPpq = true;
@@ -311,6 +377,10 @@ namespace spool::deck
         const bool bypassed = isOn(*bypass);
         const bool tapeOn = tapeSelected.load(std::memory_order_acquire);
         const int role = exportRole.load(std::memory_order_relaxed);
+        // A reported lookahead is part of the latency, which FL removes from the export's head ("Trim PDC silence", FL
+        // 26.2 M5). A MASTER-role render then keeps TAPE engaged with the held speed ignored, the engine resting at its
+        // offline d0 (66 + LA), so FL's file is the input as late as the latency says, not 66 (6.3, 6.6.1; T3.03).
+        const bool reportedDelay = tapeOn && !bypassed && desiredLatency.load(std::memory_order_relaxed) > kLatency;
 
         // Knowing that an export is happening (6.8.4).
         RenderDetection::Call call;
@@ -331,16 +401,44 @@ namespace spool::deck
             renderStartedAt = engine.written();
             renderSpeed = speedCents;
             speedMovedInRender = false;
+            speedMoveNoted = false;
+            gestureInRender = false;
             renderRole = role;
             lastRenderDetector = static_cast<int>(found.detector);
+            effectLastSound = -1;
+            effectStarved = false;
             const bool atOnce = found.detector != RenderDetector::FastCalls;
             const bool master = role == static_cast<int>(ExportRole::Master);
-            masterOverride = master && atOnce;
+            masterOverride = master && atOnce && !reportedDelay;
             push({Event::Kind::RenderStarted, static_cast<int>(found.detector), role, engine.written(), 0.0});
             if (!atOnce && master && lastTapeEngaged && speedCents != 0.0)
             {
                 notes.fetch_or(kNoteLateRenderDetection, std::memory_order_acq_rel);
                 push({Event::Kind::LateNote, 0, 0, engine.written(), 0.0});
+            }
+
+            // The export print (6.8.3 step 2): an armed MASTER-role render with a speed is captured from its first
+            // block. One found late (detector 3) has lost its head, so it makes no print and the tile says why.
+            if (master && printArmedForAudio.load(std::memory_order_acquire))
+            {
+                if (!atOnce)
+                    print.skipCapture(PrintService::SkipReason::FoundLate, renders);
+                else if (speedCents == 0.0)
+                    print.skipCapture(PrintService::SkipReason::SpeedZero, renders);
+                else if (print::checkRate(units::ratioFromCents(speedCents)) != print::RateCheck::Ok)
+                    print.skipCapture(PrintService::SkipReason::OutOfRange, renders);
+                else
+                {
+                    PrintService::CaptureStart start;
+                    start.sampleRate = sampleRate;
+                    start.channels = channels;
+                    start.speedCents = speedCents;
+                    start.hostBpm = transport.hasTempo ? transport.bpm : 0.0;
+                    start.presentationLatency = freshPresentationLatency(now);
+                    start.render = renders;
+                    if (print.beginCapture(start))
+                        push({Event::Kind::CaptureStarted, 0, 0, engine.written(), static_cast<double>(start.presentationLatency)});
+                }
             }
         }
         else if (found.upgraded)
@@ -350,7 +448,46 @@ namespace spool::deck
         }
         const bool rendering = found.rendering;
         if (rendering && speedCents != renderSpeed)
+        {
             speedMovedInRender = true;
+            // 6.8.3 step 7: the print stays at the start's speed, and its tile says where the speed moved.
+            if (!speedMoveNoted && print.capturing())
+            {
+                speedMoveNoted = true;
+                print.noteSpeedMoved(transport.hasPpq ? transport.ppq : 0.0, beatsPerBar);
+            }
+        }
+
+        // The export print's capture (6.8.3 steps 3, 5, 6): the block's input as it came, before the engine works on
+        // it in place, with the transport at its first sample. In a render this may wait for room in the FIFO.
+        if (rendering && print.capturing())
+        {
+            const float* input[2] = {buffer.getReadPointer(0), buffer.getReadPointer(channels > 1 ? 1 : 0)};
+            PrintService::CaptureBlock block;
+            block.frames = frames;
+            block.playing = transport.playing;
+            block.hasPpq = transport.hasPpq;
+            block.ppq = transport.ppq;
+            block.bpm = transport.hasTempo ? transport.bpm : 0.0;
+            block.beatsPerBar = beatsPerBar;
+            print.pushCapture(input, block);
+        }
+
+        // An EFFECT render's notes (6.8.4): where its input last had sound, for "N s of slowed audio were cut".
+        if (rendering && renderRole == static_cast<int>(ExportRole::Effect))
+        {
+            for (int channel = 0; channel < channels; ++channel)
+            {
+                const float* x = buffer.getReadPointer(channel);
+                for (int n = frames - 1; n >= 0; --n)
+                    if (std::abs(x[n]) > kSilence)
+                    {
+                        effectLastSound = std::max(effectLastSound, engine.written() + n);
+                        break;
+                    }
+            }
+            effectBeatsPerBar = beatsPerBar;
+        }
 
         // The speed moving during playback without the window (6.8.4's automated-speed line).
         if (speedValue != lastSpeedValue)
@@ -378,17 +515,69 @@ namespace spool::deck
         previousBlockSeconds = static_cast<double>(frames) / sampleRate;
         previousPlaying = transport.playing;
 
+        // The gestures (6.7): the parameters as they are now, and the presses latched since the last block (the listener
+        // notes changes made between blocks; noting the levels here catches the host's automation, which JUCE applies
+        // once per block).
+        GestureControls gestures;
+        gestures.stop = isOn(*stop);
+        gestureLatch.note(GestureLatch::Trigger::Stop, gestures.stop);
+        gestureLatch.note(GestureLatch::Trigger::Dip, isOn(*dip));
+        gestureLatch.note(GestureLatch::Trigger::Return, isOn(*returnParam));
+        const GestureLatch::Edges pressed = gestureLatch.take();
+        gestures.stopPressed = pressed.stopPressed;
+        gestures.dipPressed = pressed.dipPressed;
+        gestures.returnPressed = pressed.returnPressed;
+        gestures.bend = bend->plain();
+        gestures.stopMs = stopMs.load(std::memory_order_relaxed);
+        gestures.startMs = startMs.load(std::memory_order_relaxed);
+        gestures.dipRatio = dipRatio.load(std::memory_order_relaxed);
+        gestures.dipBeats = dipBeats.load(std::memory_order_relaxed);
+        gestures.bendRangePct = bendRangePct.load(std::memory_order_relaxed);
+        gestures.returnQuant = static_cast<ReturnQuant>(returnQuant.load(std::memory_order_relaxed));
+
         DeckControls controls;
         controls.speedCents = speedCents;
-        // TAPE: the mode, not bypassed (bypass is THRU behind the 10 ms crossfade, 6.13), and not a MASTER render.
-        controls.tape = tapeOn && !bypassed && !(rendering && role == static_cast<int>(ExportRole::Master));
+        // TAPE: the mode, not bypassed (bypass is THRU behind the 10 ms crossfade, 6.13), and not a MASTER render unless
+        // a reported lookahead must stay as delay; a MASTER render ignores the held speed (6.8.4). Gestures render in a
+        // MASTER render too (6.6.3 EXPORT, 6.7): from the first press, or a move still under way, TAPE is engaged (the
+        // engine, at rest, is the delayed input bit for bit) and stays so to the render's end.
+        const bool masterRender = rendering && role == static_cast<int>(ExportRole::Master);
+        if (!rendering)
+            gestureInRender = false;
+        else if (masterRender && !gestureInRender)
+        {
+            const CorridorStatus& before = engine.status();
+            gestureInRender = gestures.stopPressed || gestures.dipPressed || gestures.returnPressed
+                              || gestures.bend != 0.0 || before.gesture != GestureKind::None || before.returnPending
+                              || before.bendFactor != 1.0;
+        }
+        controls.tape = tapeOn && !bypassed && (!masterRender || reportedDelay || gestureInRender);
+        controls.ignoreSpeed = masterRender;
+        controls.gestures = gestures;
+        controls.beatsPerBar = beatsPerBar;
         controls.glideMs = glideMs.load(std::memory_order_relaxed);
         controls.returnToRest = returnRequested.exchange(false, std::memory_order_acq_rel);
         controls.discontinuity = discontinuity;
         controls.lookaheadSeconds = lookaheadSeconds.load(std::memory_order_relaxed);
         controls.reportLookahead = reportLookahead.load(std::memory_order_relaxed);
         controls.hostTicksPerBeat = kHostTicksPerBeat;
+        // The window's loop control and Re-prime (6.6.4, 8.7).
+        controls.loop = static_cast<LoopTracker::Setting>(loopSetting.load(std::memory_order_relaxed));
+        controls.typedLoopBars = typedLoopBars.load(std::memory_order_relaxed);
+        controls.reprime = reprimeRequested.exchange(false, std::memory_order_acq_rel);
         transport.offline = rendering;
+
+        // The live output (6.6.6): hold to hear live crossfades to the input as THRU plays it, and the monitor trim
+        // scales TAPE's real-time output. Neither ever reaches a render or a bypassed Deck.
+        const bool liveOutput = tapeOn && !bypassed && !rendering;
+        liveTarget = liveOutput && hearLiveHeld.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        trimTarget = liveOutput ? static_cast<float>(std::pow(10.0, monitorTrimDb.load(std::memory_order_relaxed) / 20.0)) : 1.0f;
+        if (rendering)
+        {
+            // A render gets neither from its first sample: no glide out of them into FL's file.
+            liveMix = 0.0f;
+            trimGain = 1.0f;
+        }
         const DeckTransport blockTransport = transport;
 
         // The engine, in place. JUCE never passes more than the prepared block; longer calls are cut anyway.
@@ -401,6 +590,10 @@ namespace spool::deck
             done += chunk;
             controls.returnToRest = false;
             controls.discontinuity = false;
+            controls.reprime = false;
+            controls.gestures.stopPressed = false;
+            controls.gestures.dipPressed = false;
+            controls.gestures.returnPressed = false;
             if (transport.playing && transport.hasPpq && transport.hasTempo)
                 transport.ppq += static_cast<double>(chunk) * transport.bpm / (60.0 * sampleRate);
         }
@@ -419,6 +612,13 @@ namespace spool::deck
         // The lookahead the engine applied, and the latency that goes with it: it changes only while stopped (6.13).
         // A reported lookahead is part of the latency in TAPE, where the head rests at 66 + LA.
         const CorridorStatus& engineStatus = engine.status();
+        // An EFFECT render whose speed-up ran out of input (6.8.4): "speed-up played at 1.00x from bar X".
+        if (rendering && renderRole == static_cast<int>(ExportRole::Effect) && !effectStarved
+            && engineStatus.state == CorridorState::Starved)
+        {
+            effectStarved = true;
+            effectStarvedPpq = blockTransport.hasPpq ? blockTransport.ppq : 0.0;
+        }
         if (!engineStatus.lookaheadPending)
         {
             appliedLookahead = controls.lookaheadSeconds;
@@ -451,11 +651,28 @@ namespace spool::deck
 
         engine.process(left, right, left, right, frames, transport, controls);
 
-        if (masterOverride)
+        // A gesture in a MASTER render is the engine's (6.7): the line gives way to it.
+        if (masterOverride && !gestureInRender)
         {
             std::memcpy(left, thruLeft, static_cast<std::size_t>(frames) * sizeof(float));
             if (right != left)
                 std::memcpy(right, thruRight, static_cast<std::size_t>(frames) * sizeof(float));
+        }
+
+        // The live output (6.6.6): hold to hear live and the monitor trim, each gliding over 10 ms. At rest (nothing
+        // held, no trim) the engine's output passes untouched, bit for bit.
+        if (liveMix != 0.0f || liveTarget != 0.0f || trimGain != 1.0f || trimTarget != 1.0f)
+        {
+            const float step = static_cast<float>(1000.0 / (kLiveFadeMs * sampleRate));
+            for (int i = 0; i < frames; ++i)
+            {
+                liveMix = liveMix < liveTarget ? std::min(liveTarget, liveMix + step) : std::max(liveTarget, liveMix - step);
+                trimGain = trimGain < trimTarget ? std::min(trimTarget, trimGain + step) : std::max(trimTarget, trimGain - step);
+                const float tape = 1.0f - liveMix;
+                left[i] = (tape * left[i] + liveMix * thruLeft[i]) * trimGain;
+                if (right != left)
+                    right[i] = (tape * right[i] + liveMix * thruRight[i]) * trimGain;
+            }
         }
         written += frames;
     }
@@ -466,6 +683,33 @@ namespace spool::deck
         const bool moved = speedMovedInRender;
         if (renderRole == static_cast<int>(ExportRole::Master) && moved)
             notes.fetch_or(kNoteSpeedNotRendered, std::memory_order_acq_rel);
+
+        // The export print's capture ends here: the host left offline mode, re-prepared, reset or released the Deck
+        // (6.8.3 step 6). The writer drains what is left and writes the print.
+        print.endCapture();
+
+        // 6.8.4, after an EFFECT render: slowed audio still waiting behind the read head was cut from FL's file, and a
+        // speed-up that starved played at 1.00x from there on.
+        if (renderRole == static_cast<int>(ExportRole::Effect))
+        {
+            const CorridorStatus& s = engine.status();
+            const double head = static_cast<double>(engine.written()) - (s.lag + static_cast<double>(s.restLag));
+            const double unplayed = static_cast<double>(effectLastSound + 1) - head;
+            if (effectLastSound >= 0 && s.tapeRequested && unplayed > 0.01 * sampleRate)
+            {
+                const double rate = s.requestedRate > 0.0 ? s.requestedRate : 1.0;
+                effectCutSeconds.store(unplayed / sampleRate / rate, std::memory_order_relaxed);
+                notes.fetch_or(kNoteEffectBacklogCut, std::memory_order_acq_rel);
+            }
+            if (effectStarved)
+            {
+                effectStarvedBar.store(std::max(0.0, effectStarvedPpq) / std::max(1e-9, effectBeatsPerBar) + 1.0,
+                                       std::memory_order_relaxed);
+                notes.fetch_or(kNoteEffectStarved, std::memory_order_acq_rel);
+            }
+            effectLastSound = -1;
+            effectStarved = false;
+        }
         masterOverride = false;
         speedMovedInRender = false;
         push({Event::Kind::RenderEnded, static_cast<int>(detector), moved ? 1 : 0, engine.written(), 0.0});
@@ -513,7 +757,7 @@ namespace spool::deck
         b.speedCents = controls.speedCents;
         b.tapeEngaged = controls.tape ? 1 : 0;
         b.bypassed = bypassed ? 1 : 0;
-        b.masterOverride = masterOverride ? 1 : 0;
+        b.masterOverride = masterOverride && !gestureInRender ? 1 : 0;
         b.hostTempoValid = transport.hasTempo ? 1 : 0;
         b.hostBpm = transport.bpm;
         b.ppqValid = transport.hasPpq ? 1 : 0;
@@ -530,6 +774,53 @@ namespace spool::deck
         b.appliedLookaheadSeconds = appliedLookahead;
         b.appliedReportLookahead = appliedReport ? 1 : 0;
         b.desiredLatency = desiredLatency.load(std::memory_order_relaxed);
+
+        // MS3, for the window (T3.07).
+        b.loopStatus = static_cast<std::int32_t>(s.loopStatus);
+        b.loopSource = static_cast<std::int32_t>(s.loopSource);
+        b.loopCause = static_cast<std::int32_t>(s.loopCause);
+        b.loopFitsRing = s.loopFitsRing ? 1 : 0;
+        b.loopTempoSteady = s.loopTempoSteady ? 1 : 0;
+        b.slipReady = s.slipReady ? 1 : 0;
+        b.notRepeating = s.notRepeating ? 1 : 0;
+        b.lastSpliceRefused = s.lastSpliceRefused ? 1 : 0;
+        b.loopBeats = s.loopBeats;
+        b.loopSamples = s.loopSamples;
+        b.primingLeft = s.primingLeft;
+        b.nextSpliceIn = s.nextSpliceIn;
+        b.splices = s.splices;
+        b.refusals = s.refusals;
+        b.reprimes = s.reprimes;
+        b.lastSpliceAt = s.lastSpliceAt;
+        b.lastSpliceCorrelation = s.lastSpliceCorrelation;
+        b.heardKnown = s.heard.known ? 1 : 0;
+        b.heardHasPpq = s.heard.hasPpq ? 1 : 0;
+        b.heardPpq = s.heard.ppq;
+        b.beatsPerBar = controls.beatsPerBar;
+        b.preRoll = s.preRoll;
+        b.preRollLeft = s.preRollLeft;
+        b.lookahead = s.lookahead;
+        b.preRolls = s.preRolls;
+        b.preRollLoop = s.preRollLoop ? 1 : 0;
+        b.lookaheadCapped = s.lookaheadCapped ? 1 : 0;
+        b.reachMaxRate = s.reachMaxRate;
+        b.reachUnlimited = s.reachUnlimited ? 1 : 0;
+        b.gesture = static_cast<std::int32_t>(s.gesture);
+        b.bankLeft = s.bankLeft;
+        b.ringFullIn = s.ringFullIn;
+        b.gestureFactor = s.gestureFactor;
+        b.gestureLeft = s.gestureLeft;
+        b.bendFactor = s.bendFactor;
+        b.returnBeatsLeft = s.returnBeatsLeft;
+        b.returnIn = s.returnIn;
+        b.returnPending = s.returnPending ? 1 : 0;
+        b.hearLive = liveTarget > 0.0f ? 1 : 0;
+        b.gestureStops = s.gestureStops;
+        b.gestureStarts = s.gestureStarts;
+        b.dips = s.dips;
+        b.lateStarts = s.lateStarts;
+        b.lastLate = s.lastLate;
+        b.monitorTrimDb = trimTarget < 1.0f ? 20.0 * std::log10(static_cast<double>(trimTarget)) : 0.0;
         blockStatus.store(b);
 
         if (frames > 0 && b.engineState != lastEngineState)
@@ -610,8 +901,62 @@ namespace spool::deck
         case Event::Kind::LateNote:
             text = juce::String("note: ") + common::notifications::kLateRenderDetectionNote;
             break;
+        case Event::Kind::CaptureStarted:
+            text = "export print: capture started" + at
+                   + (e.x >= 0.0 ? ", input presentation latency " + juce::String(static_cast<juce::int64>(e.x)) + " samples"
+                                 : juce::String(", no input presentation latency"));
+            break;
         }
         common::Log::write(prefix() + text);
+    }
+
+    void Processor::logExportResult()
+    {
+        // Each change of the export print's state is logged once, and PRINT INCOMPLETE raises a notification (8.8).
+        const PrintService::ExportResult r = print.exportResult();
+        const int status = static_cast<int>(r.status);
+        if (r.status == PrintService::ExportResult::Status::None
+            || (r.render == loggedExportRender && status == loggedExportStatus && r.provisional == loggedExportProvisional))
+            return;
+        loggedExportRender = r.render;
+        loggedExportStatus = status;
+        loggedExportProvisional = r.provisional;
+        auto headText = [&r] {
+            switch (r.head)
+            {
+            case PrintService::HeadSource::PresentationLatency: return "by the presentation latency";
+            case PrintService::HeadSource::Ppq: return "by the PPQ";
+            case PrintService::HeadSource::None: break;
+            }
+            return "not trimmed";
+        };
+        juce::String text = "export print (render " + juce::String(static_cast<juce::int64>(r.render)) + "): ";
+        switch (r.status)
+        {
+        case PrintService::ExportResult::Status::Capturing:
+            text << (r.provisional ? "provisional print " + r.file.getFullPathName() + ", " + juce::String(r.frames) + " frames"
+                                   : juce::String("capturing"));
+            break;
+        case PrintService::ExportResult::Status::Done:
+        case PrintService::ExportResult::Status::Incomplete:
+            text << (r.status == PrintService::ExportResult::Status::Done ? "done " : "incomplete ") << r.file.getFullPathName()
+                 << ", " << juce::String(r.frames) << " frames from " << juce::String(r.sourceFrames) << ", head "
+                 << juce::String(r.headFrames) << " " << headText();
+            if (r.status == PrintService::ExportResult::Status::Incomplete)
+                text << "; " << r.message;
+            break;
+        case PrintService::ExportResult::Status::Skipped:
+        case PrintService::ExportResult::Status::Failed:
+            text << (r.status == PrintService::ExportResult::Status::Skipped ? "skipped: " : "failed: ") << r.message;
+            break;
+        case PrintService::ExportResult::Status::None:
+            break;
+        }
+        if (!r.notes.isEmpty())
+            text << " (" << r.notes.joinIntoString("; ") << ")";
+        common::Log::write(prefix() + text);
+        if (r.status == PrintService::ExportResult::Status::Incomplete)
+            common::notifications::show("PRINT INCOMPLETE", r.message);
     }
 
     void Processor::timerCallback()
@@ -628,6 +973,31 @@ namespace spool::deck
             setLatencySamples(latency);
             common::Log::write(prefix() + "latency reported: " + juce::String(latency) + " samples");
         }
+
+        // 9.7 (T3.06): a file loaded into the Print panel, or changed on disk since, is analysed on the worker. The
+        // panel's file is also looked at about once a second (two stat calls when it is unchanged), so a file FL
+        // exported over again is analysed again without being dropped again.
+        if (const std::uint64_t change = print.changeCount(); change != lastPrintChange)
+        {
+            lastPrintChange = change;
+            analysisFollowTicks = 0;
+            const PrintService::SourceInfo source = print.source();
+            if (source.state == PrintService::SourceInfo::State::Loading || source.state == PrintService::SourceInfo::State::Ready)
+                analysis.follow(source.file);
+            logExportResult();
+        }
+        else if (++analysisFollowTicks >= kAnalysisFollowTicks)
+        {
+            analysisFollowTicks = 0;
+            const PrintService::SourceInfo source = print.source();
+            if (source.state == PrintService::SourceInfo::State::Ready)
+                analysis.follow(source.file);
+        }
+    }
+
+    AnalysisService::FileResult Processor::printAnalysis() const
+    {
+        return analysis.resultFor(print.source().file);
     }
 
     juce::String Processor::prefix() const
@@ -650,6 +1020,138 @@ namespace spool::deck
         glideMs.store(stored.glideMs, std::memory_order_relaxed);
         lookaheadSeconds.store(stored.lookaheadSec, std::memory_order_relaxed);
         reportLookahead.store(stored.reportLookahead, std::memory_order_relaxed);
+        stopMs.store(stored.stopMs, std::memory_order_relaxed);
+        startMs.store(stored.startMs, std::memory_order_relaxed);
+        dipRatio.store(stored.dipRatio, std::memory_order_relaxed);
+        dipBeats.store(stored.dipBeats, std::memory_order_relaxed);
+        bendRangePct.store(stored.bendRangePct, std::memory_order_relaxed);
+        returnQuant.store(static_cast<int>(returnQuantOf(stored.returnQuant)), std::memory_order_relaxed);
+        // The loop control (6.6.4): AUTO, OFF, or TYPED with its bars (4 until a length is typed).
+        LoopTracker::Setting loop = LoopTracker::Setting::Auto;
+        if (stored.loopSlip == DeckSettings::LoopSlip::Off)
+            loop = LoopTracker::Setting::Off;
+        else if (stored.loopSlip == DeckSettings::LoopSlip::Typed)
+            loop = LoopTracker::Setting::Typed;
+        loopSetting.store(static_cast<int>(loop), std::memory_order_relaxed);
+        typedLoopBars.store(static_cast<double>(stored.loopBars.value_or(4)), std::memory_order_relaxed);
+        monitorTrimDb.store(stored.monitorTrimDb, std::memory_order_relaxed);
+        const bool armed = stored.printArmed && !resumePending && !armingSuspended;
+        printArmedForAudio.store(armed, std::memory_order_release);
+        print.setExportSetup(exportSetupLocked());
+        // Armed after the last prepare: the capture FIFO is made now, so a render found without a new prepare is still
+        // captured (a prepare makes it otherwise, 6.8.3).
+        if (armed && preparedRate.load() > 0.0)
+            print.ensureCaptureFifo(preparedRate.load());
+    }
+
+    PrintService::ExportSetup Processor::exportSetupLocked() const
+    {
+        // 6.8.5 and 6.14: what names and files the next export's print.
+        PrintService::ExportSetup setup;
+        setup.project = stored.projectName;
+        if (juce::File::isAbsolutePath(stored.printFolder))
+            setup.folder = juce::File(stored.printFolder);
+        if (stored.tempoRef == DeckSettings::TempoRef::Original)
+            setup.sourceBpm = stored.sourceBpm;
+        else
+            setup.sourceBpm = stored.originalBpm;
+        if (!setup.sourceBpm.has_value() && stored.manualForce)
+            setup.sourceBpm = stored.manualBpm;
+        if (stored.key.isNotEmpty())
+            setup.sourceKey = keys::parseKey(stored.key.toStdString());
+        setup.tuningCents = stored.tuningCents;
+        return setup;
+    }
+
+    PrintService::Config Processor::printConfig(AnalysisService& analysisService)
+    {
+        PrintService::Config config;
+        config.analysis = &analysisService;
+       #if SPOOL_TEST_FEATURES
+        // Development builds: SPOOL_TEST_SETTINGS names the settings file the tests use instead of the user's.
+        const juce::String path = juce::SystemStats::getEnvironmentVariable("SPOOL_TEST_SETTINGS", {});
+        if (juce::File::isAbsolutePath(path))
+        {
+            config.settingsFile = juce::File(path);
+            config.settingsMutexName = "Local\\Spool.Settings.test-" + juce::String::toHexString(path.hashCode64());
+        }
+       #endif
+        return config;
+    }
+
+    void Processor::notePresentationLatency(bool input, int busIndex, std::int64_t samples) noexcept
+    {
+        // 6.8.3 step 5, source 1 (M7): only the main input's value; the output's is the device's latency.
+        if (!input || busIndex != 0 || samples < 0)
+            return;
+        presentationLatencyAt.store(0.0, std::memory_order_release);
+        presentationLatencySamples.store(samples, std::memory_order_release);
+        presentationLatencyAt.store(wallSeconds(), std::memory_order_release);
+    }
+
+    std::int64_t Processor::freshPresentationLatency(double now) const noexcept
+    {
+        // The time is read on both sides of the value: a value stored meanwhile is not taken with another's time.
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            const double before = presentationLatencyAt.load(std::memory_order_acquire);
+            const std::int64_t samples = presentationLatencySamples.load(std::memory_order_acquire);
+            const double after = presentationLatencyAt.load(std::memory_order_acquire);
+            if (before != after)
+                continue;
+            if (before <= 0.0 || samples < 0 || now - before > kPresentationLatencyFreshSeconds)
+                return -1;
+            return samples;
+        }
+        return -1;
+    }
+
+    bool Processor::titleReadAllowedLocked() const
+    {
+        // Never during a project load (6.8.5, M28): not before the first prepare, and not until kTitleSettleSeconds after
+        // the construction, a state restore or the first prepare.
+        return prepares > 0 && wallSeconds() - loadedAt >= kTitleSettleSeconds;
+    }
+
+    bool Processor::prefillProjectName()
+    {
+        if (!onMessageThread())
+            return false;
+        {
+            const std::lock_guard<std::mutex> lock(settingsMutex);
+            if (stored.projectName.isNotEmpty() || !titleReadAllowedLocked())
+                return false;
+        }
+        const juce::String title = PrintService::flMainWindowTitle();
+        const std::optional<juce::String> name = PrintService::projectNameFromTitle(title);
+        if (!name.has_value())
+            return false;
+        {
+            const std::lock_guard<std::mutex> lock(settingsMutex);
+            if (stored.projectName.isNotEmpty())
+                return false;
+            stored.projectName = *name;
+            publishSettingsLocked();
+        }
+        common::Log::write(prefix() + "project name '" + *name + "' taken from FL's window title");
+        return true;
+    }
+
+    void Processor::parameterValueChanged(int parameterIndex, float newValue)
+    {
+        // 6.7: a rising edge of stop, dip or return is latched here, on whatever thread set the parameter, so a switch
+        // on and off again before the next block is still a press.
+        const bool on = newValue >= 0.5f;
+        if (parameterIndex == stop->getParameterIndex())
+            gestureLatch.note(GestureLatch::Trigger::Stop, on);
+        else if (parameterIndex == dip->getParameterIndex())
+            gestureLatch.note(GestureLatch::Trigger::Dip, on);
+        else if (parameterIndex == returnParam->getParameterIndex())
+            gestureLatch.note(GestureLatch::Trigger::Return, on);
+    }
+
+    void Processor::parameterGestureChanged(int, bool)
+    {
     }
 
     void Processor::requestRingLocked()
@@ -736,6 +1238,58 @@ namespace spool::deck
     void Processor::requestReturn() noexcept
     {
         returnRequested.store(true, std::memory_order_release);
+    }
+
+    void Processor::requestReprime() noexcept
+    {
+        reprimeRequested.store(true, std::memory_order_release);
+    }
+
+    void Processor::setHearLive(bool on) noexcept
+    {
+        hearLiveHeld.store(on, std::memory_order_release);
+    }
+
+    void Processor::setGestureSwitch(GestureButton button, bool on)
+    {
+        juce::AudioParameterChoice* parameter = button == GestureButton::Stop ? stop : button == GestureButton::Dip ? dip : returnParam;
+        if (isOn(*parameter) == on)
+            return;
+        parameter->beginChangeGesture();
+        setSwitch(*parameter, on);
+        parameter->endChangeGesture();
+    }
+
+    void Processor::pressGesture(GestureButton button)
+    {
+        // 6.7: Dip and Return act on the rising edge, which the latch keeps until the next block even when the switch
+        // is off again by then. One gesture, so the host records the press as automation.
+        juce::AudioParameterChoice* parameter = button == GestureButton::Stop ? stop : button == GestureButton::Dip ? dip : returnParam;
+        parameter->beginChangeGesture();
+        setSwitch(*parameter, true);
+        setSwitch(*parameter, false);
+        parameter->endChangeGesture();
+    }
+
+    bool Processor::gestureSwitch(GestureButton button) const
+    {
+        const juce::AudioParameterChoice* parameter = button == GestureButton::Stop ? stop : button == GestureButton::Dip ? dip : returnParam;
+        return isOn(*parameter);
+    }
+
+    void Processor::beginBend(double amount)
+    {
+        if (!std::exchange(bendHeld, true))
+            bend->beginChangeGesture();
+        bend->setPlain(std::clamp(amount, -1.0, 1.0));
+    }
+
+    void Processor::endBend()
+    {
+        if (!std::exchange(bendHeld, false))
+            return;
+        bend->setPlain(0.0);
+        bend->endChangeGesture();
     }
 
     void Processor::setSpeedCents(double cents)
@@ -871,6 +1425,24 @@ namespace spool::deck
         st.tailSeconds = tailSeconds.load();
         st.ringsBuilt = ringWorker.built();
         st.allocationCounter = common::allocationCounterBuilt() ? 1 : 0;
+        st.effectCutSeconds = effectCutSeconds.load(std::memory_order_relaxed);
+        st.effectStarvedBar = effectStarvedBar.load(std::memory_order_relaxed);
+
+        // The export print (6.8.3).
+        st.printArmed = printArmedForAudio.load(std::memory_order_acquire) ? 1 : 0;
+        const PrintService::ExportResult exported = print.exportResult();
+        st.exportStatus = static_cast<std::int32_t>(exported.status);
+        st.exportProvisional = exported.provisional ? 1 : 0;
+        st.exportHead = static_cast<std::int32_t>(exported.head);
+        st.exportRender = exported.render;
+        st.exportFrames = exported.frames;
+        st.exportSourceFrames = exported.sourceFrames;
+        st.exportHeadFrames = exported.headFrames;
+        st.exportMissingFrames = exported.missingFrames;
+        st.exportDroppedFrames = exported.droppedFrames;
+       #if SPOOL_TEST_FEATURES
+        st.captureWaits = print.captureWaitsForTest();
+       #endif
         return st;
     }
 
@@ -885,10 +1457,14 @@ namespace spool::deck
         return units::centsFromRatio(hostBpm / *stored.originalBpm) + speedNow;
     }
 
-    PrintService::PrintRequest Processor::makePrintRequest() const
+    PrintService::PrintRequest Processor::makePrintRequest()
     {
+        // 6.8.5: an empty project field takes the name in FL's title at a file print (M28).
+        prefillProjectName();
         const double total = stripTotalCents();
         const DeckBlockStatus block = blockStatus.load();
+        // The key detected in the Print panel's file (9.2, 9.7; T3.06), read before the settings lock.
+        const std::optional<analysis::KeyResult> detected = analysis.keyFor(print.source().file);
         PrintService::PrintRequest request;
         const std::lock_guard<std::mutex> lock(settingsMutex);
         request.speedsCents.push_back(total);
@@ -905,6 +1481,12 @@ namespace spool::deck
         if (stored.key.isNotEmpty())
             request.sourceKey = keys::parseKey(stored.key.toStdString());
         request.tuningCents = stored.tuningCents;
+        // A typed key always wins; without one the detected key and its tuning name the print (9.2).
+        if (!request.sourceKey.has_value() && detected.has_value())
+        {
+            request.sourceKey = detected->best.key;
+            request.tuningCents = detected->tuning.appliedCents();
+        }
         return request;
     }
 
@@ -955,6 +1537,8 @@ namespace spool::deck
         }
 
         bool waitsForResume = false;
+        // A state restore is part of a project load: FL's title may still name the previous project (6.8.5, M28).
+        loadedAt = wallSeconds();
         {
             const std::lock_guard<std::mutex> lock(settingsMutex);
             stored = *restored;
@@ -975,9 +1559,15 @@ namespace spool::deck
         windowSpeed.store(SpeedParameter::normalisedFor(restored->speedCents), std::memory_order_relaxed);
         speed->setCents(restored->speedCents);
         setSwitch(*bypass, restored->bypass);
+        // Restoring the gesture switches presses nothing (6.7): the latch follows their levels muted.
+        gestureLatch.mute();
         setSwitch(*stop, restored->stop);
         setSwitch(*dip, restored->dip);
         setSwitch(*returnParam, restored->returnOn);
+        gestureLatch.note(GestureLatch::Trigger::Stop, restored->stop);
+        gestureLatch.note(GestureLatch::Trigger::Dip, restored->dip);
+        gestureLatch.note(GestureLatch::Trigger::Return, restored->returnOn);
+        gestureLatch.unmute();
         bend->setPlain(restored->bend);
 
         common::Log::write(prefix() + "state restored: " + (restored->mode == DeckMode::Tape ? "TAPE" : "THRU")
@@ -1019,7 +1609,8 @@ namespace spool::deck
 
     juce::VST3ClientExtensions* Processor::getVST3ClientExtensions()
     {
-        return testExtensions.get();
+        // IAudioPresentationLatency in every build, and the test channel in development builds (Vst3Extensions.h).
+        return vst3Extensions.get();
     }
 
     juce::AudioProcessorEditor* Processor::createEditor()

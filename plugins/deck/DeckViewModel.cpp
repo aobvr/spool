@@ -3,6 +3,10 @@
 #include "common/KeyView.h"
 #include "common/Notifications.h"
 
+#include "spool_core/CorridorEngine.h"
+#include "spool_core/GesturePlan.h"
+#include "spool_core/LoopTracker.h"
+#include "spool_core/TagTable.h"
 #include "spool_core/Units.h"
 
 #include <algorithm>
@@ -131,6 +135,194 @@ namespace spool::deck::view
             return n == 0 ? std::string("0 st") : std::format("{:+d} st", n);
         }
 
+        // ---- MS3's numbers (T3.07) ----
+
+        double beatsPerBarOf(const Inputs& in) noexcept
+        {
+            const double b = in.status.block.beatsPerBar;
+            return b > 0.0 && std::isfinite(b) ? b : 4.0;
+        }
+
+        // "4 bars", "1 bar", "6 beats": a loop or a dip in whole bars when it is, else in beats.
+        std::string lengthName(double beats, double beatsPerBar)
+        {
+            const double bars = beats / beatsPerBar;
+            if (std::abs(bars - std::round(bars)) < 1e-6 && bars >= 1.0)
+                return plain(std::round(bars), 0) + (std::round(bars) == 1.0 ? " bar" : " bars");
+            return plain(beats, 2) + (beats == 1.0 ? " beat" : " beats");
+        }
+
+        // "4-bar", for "a 4-bar loop".
+        std::string lengthAdjective(double beats, double beatsPerBar)
+        {
+            const double bars = beats / beatsPerBar;
+            if (std::abs(bars - std::round(bars)) < 1e-6 && bars >= 1.0)
+                return plain(std::round(bars), 0) + "-bar";
+            return plain(beats, 2) + "-beat";
+        }
+
+        // "0:16": a duration rounded down, so a bank is never promised longer than it lasts.
+        std::string clockDown(double seconds)
+        {
+            if (!(seconds >= 0.0) || !std::isfinite(seconds))
+                return "-";
+            const long long total = static_cast<long long>(std::floor(seconds + 1e-9));
+            if (total >= 3600)
+                return std::format("{}:{:02}:{:02}", total / 3600, (total / 60) % 60, total % 60);
+            return std::format("{}:{:02}", total / 60, total % 60);
+        }
+
+        bool loopKnown(const Inputs& in) noexcept
+        {
+            const auto& b = in.status.block;
+            return b.loopBeats > 0.0 && b.loopSamples > 0.0 && b.loopStatus != static_cast<int>(LoopStatus::None);
+        }
+
+        bool loopNotRepeating(const Inputs& in) noexcept
+        {
+            return in.status.block.notRepeating != 0 || in.status.block.loopStatus == static_cast<int>(LoopStatus::NotRepeating);
+        }
+
+        bool loopTooLong(const Inputs& in) noexcept
+        {
+            const auto status = static_cast<LoopStatus>(in.status.block.loopStatus);
+            return loopKnown(in) && in.status.block.loopFitsRing == 0
+                   && (status == LoopStatus::Provisional || status == LoopStatus::Confirmed);
+        }
+
+        // "hearing bar 37.2, FL at 38.4" (6.6.1): the tag under the read head against the host's position, in bars of
+        // the host's time signature. Empty while nothing under the head is tagged.
+        std::string hearingOf(const Inputs& in)
+        {
+            const auto& b = in.status.block;
+            if (b.heardKnown == 0)
+                return {};
+            TagTable::Tag heard;
+            heard.known = true;
+            heard.hasPpq = b.heardHasPpq != 0;
+            heard.ppq = b.heardPpq;
+            HostPosition host;
+            host.playing = b.playing != 0;
+            host.hasPpq = b.ppqValid != 0;
+            host.ppq = b.ppq;
+            return hearingText(heard, host, beatsPerBarOf(in));
+        }
+
+        // The badge while the head moves at its own rate: TRUE VARISPEED while varispeed is heard (6.2, PU16).
+        std::string rateBadge(const Inputs& in, Tone& tone)
+        {
+            const bool varispeed = std::abs(in.status.block.playedRate - 1.0) > 1e-9;
+            tone = varispeed ? Tone::Accent : Tone::Dim;
+            return varispeed ? "TRUE VARISPEED" : "1.00x";
+        }
+
+        // The loop's pre-roll a start at its start would take (6.6.4), in seconds: the known loop's, else a 4-bar
+        // loop's at the host's tempo.
+        double preRollSecondsFor(const Inputs& in, double loopBeats, double rate)
+        {
+            const double fs = sampleRate(in);
+            const double bh = hostBpm(in);
+            if (!(bh > 0.0))
+                return 0.0;
+            const double beat = 60.0 * fs / bh;
+            return std::ceil(CorridorEngine::preRollSamples(loopBeats * beat, beat, rate, fs) - 1e-9) / fs;
+        }
+
+        // ---- the analysis of the Print panel's file (9.2 to 9.6; T3.06) ----
+
+        bool keyDetected(const Inputs& in) noexcept
+        {
+            return in.printAnalysis.state == AnalysisService::FileResult::State::Done && in.printAnalysis.key.valid;
+        }
+
+        // "A min (8A) +19.4 c, margin 0.064 over C maj (8B), A4 = 445.0", or with the tuning assumed "A min (8A),
+        // margin 0.064 over C maj (8B), A4 = 440 (assumed)" (9.3 step 7, 9.4).
+        std::string detectedKeyText(const Inputs& in)
+        {
+            const analysis::KeyResult& k = in.printAnalysis.key;
+            std::string text = keys::keyText(k.best.key, in.window.notation);
+            if (k.tuning.applied)
+                text += " " + units::formatFixed(k.tuning.cents, 1, true) + " c";
+            text += ", margin " + units::formatFixed(k.margin, 3, false) + " over " + keys::keyText(k.second.key, in.window.notation);
+            text += k.tuning.applied ? ", " + keys::a4Text(units::equivalentA4Hz(k.tuning.cents)) : std::string(", A4 = 440 (assumed)");
+            return text;
+        }
+
+        // 9.6's suggestions, at most four: "BPM 140.000 (Deck, file name, 4 bars), 105.000 (3 bars)".
+        std::string temposText(const Inputs& in, double deckBpm)
+        {
+            const auto& a = in.printAnalysis;
+            const auto suggestions = analysis::tempoSuggestions(deckBpm > 0.0 ? std::optional<double>(deckBpm) : std::nullopt,
+                                                                a.metadataBpm, a.fileNameBpm, a.loopTempos);
+            std::string text;
+            for (std::size_t i = 0; i < suggestions.size() && i < 4; ++i)
+            {
+                const auto& s = suggestions[i];
+                std::string sources;
+                const auto add = [&sources](const std::string& name) { sources += (sources.empty() ? "" : ", ") + name; };
+                if ((s.sources & analysis::kFromDeck) != 0)
+                    add("Deck");
+                if ((s.sources & analysis::kFromMetadata) != 0)
+                    add("tag");
+                if ((s.sources & analysis::kFromFileName) != 0)
+                    add("file name");
+                if ((s.sources & analysis::kFromLoop) != 0)
+                    add(std::to_string(s.bars) + (s.bars == 1 ? " bar" : " bars"));
+                text += (text.empty() ? "BPM " : ", ") + bpm(s.bpm) + " (" + sources + ")";
+            }
+            return text;
+        }
+
+        // ---- the export print's tile (6.8.3, 6.8.5, 8.8; T3.05) ----
+
+        std::vector<Line> exportPrintLines(const Inputs& in)
+        {
+            using Status = PrintService::ExportResult::Status;
+            const PrintService::ExportResult& e = in.exportPrint;
+            std::vector<Line> lines;
+            const std::string file = e.file.getFileName().toStdString();
+            const double seconds = e.sampleRate > 0 ? static_cast<double>(e.frames) / e.sampleRate : 0.0;
+            const std::string size = lengthText(seconds) + ", peak " + dbfsText(e.peak);
+            switch (e.status)
+            {
+            case Status::None:
+                return lines;
+            case Status::Capturing:
+                if (e.provisional)
+                {
+                    lines.push_back({"export print, provisional: " + file, Tone::Normal});
+                    lines.push_back({size + "; written again if the export goes on", Tone::Dim});
+                }
+                else
+                {
+                    lines.push_back({"export print: capturing the export ...", Tone::Accent});
+                }
+                break;
+            case Status::Done:
+                lines.push_back({"export print: " + file, Tone::Accent});
+                lines.push_back({size, Tone::Dim});
+                break;
+            case Status::Incomplete:
+                lines.push_back({e.message.toStdString(), Tone::Warning});
+                lines.push_back({file + " (" + size + ")", Tone::Dim});
+                break;
+            case Status::Skipped:
+                lines.push_back({"export print: " + e.message.toStdString(), Tone::Dim});
+                break;
+            case Status::Failed:
+                lines.push_back({"export print failed: " + e.message.toStdString(), Tone::Warning});
+                break;
+            }
+            for (const auto& note : e.notes)
+                lines.push_back({note.toStdString(), Tone::Dim});
+            // The key of the export, once its analysis is done, when it did not name the print (9.7).
+            const auto& a = in.exportAnalysis;
+            if ((e.status == Status::Done || e.status == Status::Incomplete) && !e.keyInName && e.analysisId != 0
+                && a.id == e.analysisId && a.state == AnalysisService::CaptureResult::State::Done && a.key.valid)
+                lines.push_back({"key of the export: " + keys::keyText(a.key.best.key, in.window.notation), Tone::Dim});
+            return lines;
+        }
+
         // ---- the corridor state, its badge and its meter (6.6.3, 8.8) ----
 
         struct Corridor
@@ -216,9 +408,14 @@ namespace spool::deck::view
                 break;
             case EngineState::Behind:
             {
+                // 8.8: "BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00".
                 text = "BEHIND " + units::formatFixed(lag, 2, false) + " s";
+                if (const std::string hearing = hearingOf(in); !hearing.empty())
+                    text += " - " + hearing;
                 const double d = b.lag + static_cast<double>(b.restLag);
-                if (b.corridor > 0 && rate < 1.0)
+                if (b.ringFullIn >= 0)
+                    text += " - ring full in " + clockText(static_cast<double>(b.ringFullIn) / fs);
+                else if (b.corridor > 0 && rate < 1.0)
                     text += " - ring full in " + clockText((static_cast<double>(b.corridor) - d) / (1.0 - rate) / fs);
                 tone = Tone::Accent;
                 c.badge = "TRUE VARISPEED";
@@ -245,12 +442,104 @@ namespace spool::deck::view
                 c.returnEnabled = true;
                 break;
             case EngineState::Starved:
-                text = "1.00x (STARVED) - nothing banked";
+                // 8.8, with the reason a loop cannot help when that is the case (6.6.4).
+                text = "1.00x (STARVED) - " + std::string(loopNotRepeating(in) ? "LOOP NOT REPEATING"
+                                                          : loopTooLong(in)     ? "loop longer than the ring"
+                                                                                : "nothing banked");
                 tone = Tone::Warning;
                 c.badge = "1.00x (STARVED)";
                 c.badgeTone = Tone::Warning;
                 c.meterText = "nothing banked";
                 break;
+            case EngineState::Priming:
+            {
+                // 6.6.3: "1.00x (PRIMING 4 bars - 3.2 s left)", with the cause when it is a restart.
+                if (loopKnown(in))
+                    text = "1.00x (PRIMING " + lengthName(b.loopBeats, beatsPerBarOf(in)) + " - "
+                           + units::formatFixed(static_cast<double>(std::max<std::int64_t>(0, b.primingLeft)) / fs, 1, false) + " s left)";
+                else
+                    text = "1.00x (PRIMING) - " + std::string(toString(LoopStatus::Seeded));
+                if (b.loopCause != static_cast<int>(LoopCause::None))
+                    text += " - " + std::string(toString(static_cast<LoopCause>(b.loopCause)));
+                if (b.loopTempoSteady == 0)
+                    text += " - tempo moved";
+                tone = Tone::Normal;
+                c.badge = "1.00x (PRIMING)";
+                c.badgeTone = Tone::Dim;
+                c.meterText = "priming";
+                break;
+            }
+            case EngineState::Loop:
+            {
+                // 6.6.3: "LOOP 4 bars - audio 2.3 s old (max 7.7 s) - next splice in 0:19".
+                const double age = (b.lag + static_cast<double>(b.restLag)) / fs;
+                text = "LOOP " + lengthName(b.loopBeats, beatsPerBarOf(in));
+                if (loopNotRepeating(in))
+                {
+                    text += " - LOOP NOT REPEATING";
+                    tone = Tone::Warning;
+                }
+                else
+                {
+                    text += " - audio " + units::formatFixed(age, 1, false) + " s old (max "
+                            + units::formatFixed(b.loopSamples / fs, 1, false) + " s)";
+                    if (b.loopTempoSteady == 0)
+                        text += " - tempo moved: no splice until it holds a pass";
+                    else if (b.nextSpliceIn >= 0)
+                        text += " - next splice in " + clockText(static_cast<double>(b.nextSpliceIn) / fs);
+                    tone = Tone::Accent;
+                }
+                c.badge = rateBadge(in, c.badgeTone);
+                c.meterText = "audio " + units::formatFixed(age, 2, false) + " s old";
+                c.returnEnabled = true;
+                break;
+            }
+            case EngineState::PreRoll:
+            {
+                // 6.6.3: "PRE-ROLL 0.51 s", counting down; the lookahead's silence says so (6.6.2).
+                const double left = static_cast<double>(std::max<std::int64_t>(0, b.preRollLeft)) / fs;
+                text = "PRE-ROLL " + units::formatFixed(left, 2, false) + " s of "
+                       + units::formatFixed(static_cast<double>(b.preRoll) / fs, 2, false) + " s";
+                if (b.preRollLoop == 0)
+                    text += ": the lookahead fills";
+                tone = Tone::Normal;
+                c.badge = "PRE-ROLL";
+                c.badgeTone = Tone::Normal;
+                c.meterText = "pre-roll";
+                break;
+            }
+            case EngineState::Gesture:
+            {
+                // 6.6.3, 6.7: "STOP", "DIP" with the time left in the move.
+                const auto kind = static_cast<GestureKind>(b.gesture);
+                if (kind == GestureKind::Stopped)
+                {
+                    text = "STOPPED (tape stop): silent until STOP is let go";
+                    c.badge = "TAPE STOPPED";
+                    c.badgeTone = Tone::Dim;
+                }
+                else
+                {
+                    text = kind == GestureKind::None ? std::string("GESTURE") : std::string(toString(kind));
+                    if (b.gestureLeft >= 0)
+                        text += " - " + units::formatFixed(static_cast<double>(b.gestureLeft) / fs, 1, false) + " s left";
+                    c.badge = rateBadge(in, c.badgeTone);
+                }
+                tone = Tone::Accent;
+                c.meterText = "lag " + units::formatFixed(lag, 2, false) + " s";
+                break;
+            }
+            case EngineState::Returning:
+            {
+                // 6.6.3: "RETURN in 0.4 bar", as heard; in beats when Return quantises to the beat.
+                const bool beats = in.settings.returnQuant == DeckSettings::ReturnQuant::Beat;
+                const double left = beats ? b.returnBeatsLeft : b.returnBeatsLeft / beatsPerBarOf(in);
+                text = "RETURN in " + units::formatFixed(std::max(0.0, left), 1, false) + (beats ? " beat" : " bar");
+                tone = Tone::Accent;
+                c.badge = rateBadge(in, c.badgeTone);
+                c.meterText = "lag " + units::formatFixed(lag, 2, false) + " s";
+                break;
+            }
             case EngineState::RingFull:
                 text = "RING FULL: back to rest";
                 tone = Tone::Warning;
@@ -265,6 +554,22 @@ namespace spool::deck::view
                 text = "EXPORT (EFFECT): " + text;
             c.state = {text, tone};
             return c;
+        }
+
+        // At the new tempo, the honest options for keeping the project's tempo (9.1), in the Deck's own terms: the
+        // spool_core text names the Hosts' offset, and the Host is parked with MS2 (2026-12-11).
+        std::string keepTempoText(const keys::SpeedSetting& setting)
+        {
+            if (setting.setting != keys::Setting::DeckNewTempo)
+                return {};
+            const double total = keys::totalCentsFor(keys::totalRatio(setting), setting.tuningCents);
+            if (!std::isfinite(total))
+                return {};
+            const double residual = total - 100.0 * keys::nearestSemitone(total);
+            if (std::abs(residual) < keys::kExactCents)
+                return {};
+            return "keep " + units::formatBpm(setting.hostBpm) + ": shift the vocal " + units::formatCents(-residual)
+                   + " c (no longer pure varispeed), or retune the beat " + units::formatCents(residual) + " c (its channels' pitch)";
         }
 
         // ---- the instruction lines (8.7, 6.6.6, 6.8.4) ----
@@ -282,33 +587,79 @@ namespace spool::deck::view
             {
                 const double source = sourceBpm(in);
                 const double result = source * r;
+                const auto state = static_cast<EngineState>(in.status.block.engineState);
+                const std::string leave = "FL: leave the tempo at " + bpm(bh) + ". ";
+                const double fs = sampleRate(in);
+                const double la = in.settings.lookaheadSec;
                 if (in.status.placement == static_cast<int>(Placement::Track) && speed != 0.0)
                     lines.push_back({"On a track or bus: a held speed drifts this track "
                                          + units::formatFixed(std::abs(1.0 - r) * 60.0, 2, false)
-                                         + " s/min against the others. Use gestures (MS3), or Hosts (MS2).",
+                                         + " s/min against the others. Use the gestures for moves that come back in time.",
                                      Tone::Normal});
                 else if (speed == 0.0)
-                    lines.push_back({"FL: leave the tempo at " + bpm(bh) + ". TAPE plays at 1.00x until the speed moves.", Tone::Normal});
+                    lines.push_back({leave + "TAPE plays at 1.00x until the speed moves.", Tone::Normal});
+                else if (state == EngineState::Loop || (state == EngineState::PreRoll && in.status.block.preRollLoop != 0))
+                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, up to one loop late.", Tone::Normal});
+                else if (state == EngineState::Priming)
+                    lines.push_back({leave + "1.00x until a whole loop is recorded, then " + bpm(result)
+                                         + ", true varispeed, up to one loop late.",
+                                     Tone::Normal});
                 else if (r < 1.0)
-                    lines.push_back({"FL: leave the tempo at " + bpm(bh) + ". You hear " + bpm(result) + ", true varispeed, falling behind "
+                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, falling behind "
                                          + units::formatFixed((1.0 - r) * 60.0, 2, false) + " s per minute; Return catches up.",
                                      Tone::Normal});
-                else if (in.status.block.engineState == static_cast<int>(EngineState::Bank))
-                    lines.push_back({"FL: leave the tempo at " + bpm(bh) + ". You hear " + bpm(result) + ", true varispeed, from the bank "
-                                     "an earlier slow-down left; when it runs out the speed glides back to 1.00x.",
+                else if (state == EngineState::PreRoll)
+                    lines.push_back({leave + "Silence while the " + units::formatFixed(la, 2, false) + " s lookahead fills, then "
+                                         + bpm(result) + " from its bank for " + clockDown(CorridorEngine::bankLifetime(la, r))
+                                         + "; then the speed glides back to 1.00x.",
+                                     Tone::Normal});
+                else if (state == EngineState::Bank)
+                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, from the bank; when it runs out the speed "
+                                             "glides back to 1.00x.",
                                      Tone::Normal});
                 else
-                    lines.push_back({"To hear " + bpm(result) + " live, loop a section or set a lookahead (MS3). Until then a speed-up "
-                                     "plays at 1.00x; for the faster file now, drop FL's export on Print.",
+                {
+                    // 8.8: what a speed-up with nothing banked needs, with the Deck's own figures.
+                    const double example = la > 0.0 ? la : 2.0;
+                    const std::string lookahead = "set a lookahead (" + units::formatFixed(example, 2, false) + " s buys "
+                                                  + clockDown(CorridorEngine::bankLifetime(example, r)) + ")";
+                    std::string loop;
+                    if (loopTooLong(in))
+                    {
+                        const double loopSeconds = in.status.block.loopSamples / fs;
+                        const double needed = std::ceil((loopSeconds + 1.0) / 10.0) * 10.0;
+                        loop = "the " + lengthAdjective(in.status.block.loopBeats, beatsPerBarOf(in)) + " loop is longer than the "
+                               + ringText(in) + " ring: set the ring to " + plain(std::min(needed, 300.0), 0)
+                               + " s (used from the next stop)";
+                    }
+                    else if (loopKnown(in))
+                    {
+                        loop = "loop a section (this " + lengthAdjective(in.status.block.loopBeats, beatsPerBarOf(in))
+                               + " loop pre-rolls " + units::formatFixed(preRollSecondsFor(in, in.status.block.loopBeats, r), 2, false)
+                               + " s)";
+                    }
+                    else
+                    {
+                        loop = "loop a section (a 4-bar loop pre-rolls "
+                               + units::formatFixed(preRollSecondsFor(in, 4.0 * beatsPerBarOf(in), r), 2, false) + " s)";
+                    }
+                    lines.push_back({"To hear " + bpm(result) + " now: " + loop + ", or " + lookahead
+                                         + ". For the faster file, arm PRINT ON EXPORT or drop FL's export on Print.",
                                      Tone::Normal});
+                }
 
                 if (speed != 0.0)
                 {
                     if (in.settings.exportRole == ExportRole::Effect)
                         lines.push_back({"Export (EFFECT role): FL's file gets what TAPE plays, speed and its automation included.", Tone::Normal});
+                    else if (in.status.printArmed != 0)
+                        lines.push_back({"Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
+                                             + " BPM print (PRINT ON EXPORT is armed).",
+                                         Tone::Normal});
                     else
-                        lines.push_back({"Export: FL's file is the " + bpm(source) + " BPM original. Drop it on Print for the " + bpm(result)
-                                             + " BPM file.",
+                        // 6.8.3 step 1: the line offers to arm the print.
+                        lines.push_back({"Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
+                                             + " BPM print if armed: arm PRINT ON EXPORT, or drop FL's file on Print.",
                                          Tone::Normal});
                 }
             }
@@ -328,7 +679,7 @@ namespace spool::deck::view
             else
             {
                 lines.push_back({"FL is at " + bpm(bh) + ", original " + bpm(*in.settings.originalBpm)
-                                     + ". Hosts and Resample clips are already varispeeded; this plugin passes audio through. "
+                                     + ". Resample clips are already varispeeded; this plugin passes audio through. "
                                        "Sampler one-shot channels: set their pitch to "
                                      + units::formatFixed(total, 0, true) + " c. For a pitch shifter on the master (an approximation): "
                                      + units::formatCents(total) + " c.",
@@ -515,7 +866,7 @@ namespace spool::deck::view
         {
             const keys::SpeedSetting setting = cs::speedSetting(st);
             v.landing = keys::landingAdvice(setting, key);
-            v.keepTempo = keys::keepTempoAdvice(setting);
+            v.keepTempo = keepTempoText(setting);
             if (v.newTempo && s.snap != DeckSettings::Snap::Off)
             {
                 // 8.5: at the new tempo the ratio is fixed by two tempos, so a snap is advice about FL's tempo.
@@ -556,19 +907,23 @@ namespace spool::deck::view
         v.snap = s.snap;
         v.glide = plain(s.glideMs, 1);
 
-        // In TAPE the part of the fader that cannot be honoured now is shaded (6.6.3): above 1.00x with nothing banked.
+        // In TAPE the part of the fader that cannot be honoured now is shaded (6.6.3, PU16), from the engine's reach: above
+        // 1.00x while nothing is banked and loop slip is not ready, above the reach otherwise; never below 1.00x.
         const double bankSeconds = b.bank / fs;
         if (v.tape && b.bypassed == 0)
         {
-            if (bankSeconds < 0.001)
+            const double reach = std::max(b.reachMaxRate, bankSeconds >= 0.001 ? CorridorEngine::kMaxRatio : 1.0);
+            const double reachPercent = (reach - 1.0) * 100.0;
+            if (span.highPercent > reachPercent + 1e-9)
             {
-                if (span.highPercent > 0.0)
-                {
-                    v.shadeFrom = std::max(0.0, span.lowPercent);
-                    v.shadeTo = span.highPercent;
-                }
+                v.shadeFrom = std::max(reachPercent, span.lowPercent);
+                v.shadeTo = span.highPercent;
             }
-            else
+            if (b.reachUnlimited != 0)
+            {
+                v.bankText = "loop slip: up to 2x for as long as the loop runs";
+            }
+            else if (bankSeconds >= 0.001)
             {
                 v.bankText = "bank " + units::formatFixed(bankSeconds, 2, false) + " s";
                 const double played = units::ratioFromCents(s.speedCents);
@@ -587,6 +942,63 @@ namespace spool::deck::view
         v.returnEnabled = v.tape && corridor.returnEnabled;
         v.corridorTone = corridor.state.tone;
 
+        // MS3 (T3.07): the loop's span and the bar being heard on the meter, and the note under a starved head (8.8).
+        if (v.tape && loopKnown(in))
+        {
+            v.loopSeconds = b.loopSamples / fs;
+            v.loopText = "one loop = " + units::formatFixed(v.loopSeconds, 2, false) + " s";
+        }
+        if (v.tape)
+            v.hearing = hearingOf(in);
+        if (v.tape && b.engineState == static_cast<int>(EngineState::Starved))
+            v.meterNote = "read head at the newest input: no audio ahead of it exists yet";
+        v.reprimeEnabled = v.tape && b.tapeEngaged != 0 && b.playing != 0 && b.rendering == 0;
+        v.hearLive = b.hearLive != 0;
+        v.ring = plain(s.ringSec, 0);
+
+        // The lookahead (6.6.2): what it buys at this speed, PENDING while it waits for a stop, and its cap while reported.
+        v.lookahead = units::formatFixed(s.lookaheadSec, 2, false);
+        v.reportLookahead = s.reportLookahead;
+        if (b.lookaheadPending != 0)
+        {
+            v.lookaheadTag = "PENDING - stop the transport to apply";
+            v.lookaheadTagTone = Tone::Hint;
+        }
+        else if (s.reportLookahead && (b.lookaheadCapped != 0 || s.lookaheadSec > CorridorEngine::kMaxReportedLookaheadSeconds))
+        {
+            v.lookaheadTag = "capped at " + units::formatFixed(CorridorEngine::kMaxReportedLookaheadSeconds, 2, false) + " s while reported";
+            v.lookaheadTagTone = Tone::Dim;
+        }
+        {
+            const double played = units::ratioFromCents(s.speedCents);
+            const double la = s.lookaheadSec;
+            if (!(played > 1.0 + 1e-9))
+                v.lookaheadBuys = "a lookahead serves speed-ups only";
+            else if (la > 0.0)
+                v.lookaheadBuys = units::formatFixed(la, 2, false) + " s buys " + clockDown(CorridorEngine::bankLifetime(la, played));
+            else
+                v.lookaheadBuys = "2.00 s would buy " + clockDown(CorridorEngine::bankLifetime(2.0, played));
+        }
+        v.loopSetting = s.loopSlip;
+        v.loopBars = std::to_string(s.loopBars.value_or(4));
+
+        // The gesture buttons (6.7, 8.7): "STOP 500 ms", "DIP x0.5 1 bar", "BEND -/+ 4 %", "RETURN bar".
+        v.stopLabel = "STOP " + plain(s.stopMs, 0) + " ms";
+        v.dipLabel = "DIP x" + plain(s.dipRatio, 2) + " " + lengthName(s.dipBeats, beatsPerBarOf(in));
+        v.bendLabel = "BEND -/+ " + plain(s.bendRangePct, 1) + " %";
+        v.returnLabel = std::string("RETURN ") + (s.returnQuant == DeckSettings::ReturnQuant::Beat  ? "beat"
+                                                  : s.returnQuant == DeckSettings::ReturnQuant::Off ? "now"
+                                                                                                     : "bar");
+        v.gesturesEnabled = v.tape && b.tapeEngaged != 0 && b.playing != 0 && b.rendering == 0;
+        v.stopOn = s.stop;
+
+        // The monitor trim (6.6.6) and "reopen in TAPE" (6.14).
+        for (std::size_t i = 0; i < std::size(kTrimSteps); ++i)
+            if (std::abs(kTrimSteps[i] - s.monitorTrimDb) < std::abs(kTrimSteps[v.trimIndex] - s.monitorTrimDb))
+                v.trimIndex = i;
+        v.trimText = "trim " + plain(kTrimSteps[v.trimIndex], 0) + " dB";
+        v.restoreTape = s.restoreTape;
+
         // Print.
         v.exportRole = s.exportRole;
         v.project = s.projectName.toStdString();
@@ -595,12 +1007,60 @@ namespace spool::deck::view
         const std::string totalText = units::formatCents(units::centsFromRatio(r)) + " c";
         v.printTotal = source > 0.0 ? bpm(source * r) + " BPM (" + totalText + ")" : totalText;
 
+        // The analysis of the Print panel's file (6.8.2, 9.2, 9.6; T3.06): its key, which key names the prints, and
+        // the tempo suggestions for the name.
+        switch (in.printAnalysis.state)
+        {
+        case AnalysisService::FileResult::State::None:
+            break;
+        case AnalysisService::FileResult::State::Running:
+            v.printKey = "key: analysing ...";
+            v.printKeyTone = Tone::Dim;
+            break;
+        case AnalysisService::FileResult::State::Failed:
+            v.printKey = "key: " + in.printAnalysis.message.toStdString();
+            v.printKeyTone = Tone::Warning;
+            break;
+        case AnalysisService::FileResult::State::Done:
+            if (keyDetected(in))
+            {
+                v.printKey = "key " + detectedKeyText(in);
+                v.printKeyTone = Tone::Normal;
+                v.printKeyNote = key.has_value() ? "the typed key " + keys::keyText(*key, in.window.notation) + " names the prints"
+                                                 : std::string("it names the prints while no key is typed");
+            }
+            else
+            {
+                v.printKey = "key: not found (too little pitched material)";
+                v.printKeyTone = Tone::Dim;
+            }
+            v.printTempos = temposText(in, source);
+            break;
+        }
+
+        // The export print (6.8.3; T3.05).
+        v.printArmed = in.status.printArmed != 0;
+        {
+            const double speedRatio = units::ratioFromCents(s.speedCents);
+            const std::string target = source > 0.0 ? bpm(source * speedRatio) : units::formatCents(s.speedCents) + " c";
+            v.printArm = "PRINT ON EXPORT " + target + (v.printArmed ? " [armed]" : "");
+        }
+        v.printPreFader = PrintService::kPreFaderLine;
+        v.exportPrint = exportPrintLines(in);
+
         // The instruction lines and the sticky notes.
         v.lines = linesOf(in, v);
         if ((in.status.notes & kNoteSpeedNotRendered) != 0)
             v.notes.push_back({kNoteSpeedNotRendered, common::notifications::kSpeedNotRenderedNote});
         if ((in.status.notes & kNoteLateRenderDetection) != 0)
             v.notes.push_back({kNoteLateRenderDetection, common::notifications::kLateRenderDetectionNote});
+        // 6.8.4, after an EFFECT render.
+        if ((in.status.notes & kNoteEffectBacklogCut) != 0)
+            v.notes.push_back({kNoteEffectBacklogCut, units::formatFixed(in.status.effectCutSeconds, 1, false)
+                                                          + " s of slowed audio were cut at the end"});
+        if ((in.status.notes & kNoteEffectStarved) != 0)
+            v.notes.push_back({kNoteEffectStarved, "speed-up played at 1.00x from bar "
+                                                       + std::to_string(static_cast<long long>(std::floor(in.status.effectStarvedBar)))});
         return v;
     }
 
@@ -769,6 +1229,20 @@ namespace spool::deck::view
         return setting("tuningCents", *cents);
     }
 
+    Edit lockDetectedKey(const Inputs& in)
+    {
+        if (!keyDetected(in))
+            return problem("no detected key to lock: drop a file on Print first");
+        const analysis::KeyResult& k = in.printAnalysis.key;
+        const double tuning = std::round(k.tuning.appliedCents() * 100.0) / 100.0;
+        Edit e;
+        set(e, "key", juce::String(keys::keyName(k.best.key)));
+        set(e, "tuningCents", tuning == 0.0 ? 0.0 : tuning);
+        e.hint = "key locked: " + keys::keyText(k.best.key, in.window.notation)
+               + (tuning != 0.0 ? " " + units::formatFixed(tuning, 2, true) + " c" : std::string());
+        return e;
+    }
+
     // ---- the fader ----
 
     Edit faderTo(const Inputs& in, double percent)
@@ -904,6 +1378,11 @@ namespace spool::deck::view
         return setting("exportRole", role == ExportRole::Effect ? "EFFECT" : "MASTER");
     }
 
+    Edit setPrintArmed(const Inputs&, bool armed)
+    {
+        return setting("printArmed", armed);
+    }
+
     Edit typeProject(const Inputs&, std::string_view text)
     {
         return setting("projectName", juce::String::fromUTF8(text.data(), static_cast<int>(text.size())).trim());
@@ -918,6 +1397,95 @@ namespace spool::deck::view
         for (const double c : *list)
             values.add(std::clamp(c, kMinCents, kMaxCents));
         return setting("printSpeeds", juce::var(values));
+    }
+
+    // ---- MS3's controls (T3.07) ----
+
+    namespace
+    {
+        // A number of seconds as typed: "2", "2.5 s", "0.25s".
+        std::optional<double> parseSeconds(std::string_view text)
+        {
+            std::string t(text);
+            while (!t.empty() && (t.back() == ' ' || t.back() == 's' || t.back() == 'S'))
+                t.pop_back();
+            return cs::parseNumber(cs::Field::Ms, t);
+        }
+
+        const char* cappedHint = "reported, a lookahead is at most 0.50 s: ";
+    }
+
+    Edit typeLookahead(const Inputs& in, std::string_view text)
+    {
+        const auto seconds = parseSeconds(text);
+        if (!seconds || *seconds < 0.0)
+            return problem("not a lookahead in seconds: " + std::string(text));
+        const double value = std::clamp(*seconds, 0.0, CorridorEngine::kMaxLookaheadSeconds);
+        Edit e = setting("lookaheadSec", value);
+        if (value != *seconds)
+            e.hint = "a lookahead is 0 .. 60 s: " + units::formatFixed(value, 2, false) + " s set";
+        else if (in.settings.reportLookahead && value > CorridorEngine::kMaxReportedLookaheadSeconds)
+            e.hint = std::string(cappedHint) + units::formatFixed(value, 2, false) + " s is cut to 0.50 s";
+        else if (in.status.block.playing != 0 && tapeSelected(in))
+            e.hint = "the lookahead changes at the next stop";
+        return e;
+    }
+
+    Edit setReportLookahead(const Inputs& in, bool on)
+    {
+        Edit e = setting("reportLookahead", on);
+        if (on && in.settings.lookaheadSec > CorridorEngine::kMaxReportedLookaheadSeconds)
+            e.hint = std::string(cappedHint) + units::formatFixed(in.settings.lookaheadSec, 2, false) + " s is cut to 0.50 s";
+        return e;
+    }
+
+    Edit chooseLoop(const Inputs&, DeckSettings::LoopSlip loop)
+    {
+        switch (loop)
+        {
+        case DeckSettings::LoopSlip::Off: return setting("loopSlip", "OFF");
+        case DeckSettings::LoopSlip::Typed: return setting("loopSlip", "TYPED");
+        case DeckSettings::LoopSlip::Auto: break;
+        }
+        return setting("loopSlip", "AUTO");
+    }
+
+    Edit typeLoopBars(const Inputs&, std::string_view text)
+    {
+        std::string t(text);
+        if (const auto at = t.find("bar"); at != std::string::npos)
+            t.erase(at);
+        const auto bars = cs::parseNumber(cs::Field::Ms, t);
+        if (!bars || *bars < 1.0 || *bars > 64.0 || std::abs(*bars - std::round(*bars)) > 1e-9)
+            return problem("a loop is 1 to 64 whole bars: " + std::string(text));
+        Edit e = setting("loopSlip", "TYPED");
+        set(e, "loopBars", static_cast<int>(std::lround(*bars)));
+        return e;
+    }
+
+    Edit typeRing(const Inputs&, std::string_view text)
+    {
+        const auto seconds = parseSeconds(text);
+        if (!seconds || !(*seconds > 0.0))
+            return problem("not a ring size in seconds: " + std::string(text));
+        const double value = std::clamp(std::round(*seconds), CorridorEngine::kMinRingSeconds, CorridorEngine::kMaxRingSeconds);
+        Edit e = setting("ringSec", value);
+        e.hint = "the " + plain(value, 0) + " s ring is used from the next stop";
+        return e;
+    }
+
+    Edit chooseTrim(const Inputs&, double db)
+    {
+        double step = kTrimSteps[0];
+        for (const double s : kTrimSteps)
+            if (std::abs(s - db) < std::abs(step - db))
+                step = s;
+        return setting("monitorTrimDb", step);
+    }
+
+    Edit setRestoreTape(const Inputs&, bool on)
+    {
+        return setting("restoreTape", on);
     }
 
     std::string tempoFollowHint(const Inputs& in, double previousHostBpm)

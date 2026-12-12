@@ -44,10 +44,12 @@ set(SPOOL_COMPONENTS
   plugins/deck
   plugins/probe
   tools/spool_wavtool
+  tools/spool_keytool
   tests/core
   tests/fakehost
   tests/install
-  tests/validation)
+  tests/validation
+  tests/flchecks)
 
 foreach(component IN LISTS SPOOL_COMPONENTS)
   if(component STREQUAL "plugins/probe" AND NOT SPOOL_IDENTITY STREQUAL "dev")
