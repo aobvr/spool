@@ -1,7 +1,8 @@
 // The Deck engine and the host's transport (T1.07; DESIGN 6.6.1, 6.6.2, 6.6.5, 13.3 "Corridor", 13.4 #9 and #15):
-//   - the resting lag d0: L_D + LA playing in real time, L_D offline, L_D stopped unless the lookahead is reported;
-//     a lookahead change waits for a stop;
-//   - a lookahead bank lasts LA / (r - 1) minus the sag, within one sample;
+//   - the resting lag d0: L_D + LA playing in real time; offline L_D, or L_D + LA while the lookahead is reported
+//     (T3.03, FL 26.2 M5); L_D stopped unless the lookahead is reported; a lookahead change waits for a stop;
+//   - a lookahead bank lasts LA / (r - 1) minus the sag, within one sample, from the first note after the start's
+//     silence (T3.03, 6.6.2);
 //   - seeks: max(10 ms, 2.5 ticks), persisting into the next block; tick-quantised PPQ at 60 BPM fakes none; a
 //     one-block glitch is none; the host's loop wrap is none; a seek resyncs, and after the fade nothing older than
 //     wD - d0 is heard; a host reset is a seek at once;
@@ -44,8 +45,9 @@ namespace
 
 TEST_CASE("Corridor: the resting lag follows the offline and stopped rules", "[corridor][transport]")
 {
-    // 6.6.1: d0 = L_D + LA * fs playing in real time; L_D in an offline render; L_D while stopped unless the
-    // lookahead is reported, then L_D + LA.
+    // 6.6.1: d0 = L_D + LA * fs playing in real time; in an offline render L_D while the lookahead is not reported and
+    // L_D + LA while it is, because FL trims exactly the reported latency from the export's head [FL 26.2 M5]; L_D while
+    // stopped unless the lookahead is reported, then L_D + LA.
     Session s;
     s.frames = seconds(2.0);
     s.playing0 = false;
@@ -69,12 +71,18 @@ TEST_CASE("Corridor: the resting lag follows the offline and stopped rules", "[c
         CHECK(r.at(seconds(0.5)).restLag == CorridorEngine::kLatency + la);
         CHECK(r.at(seconds(1.5)).restLag == CorridorEngine::kLatency + la);
     }
-    SECTION("offline")
+    SECTION("offline, lookahead not reported")
+    {
+        s.offline = true;
+        const Result r = run(s, in, blocks);
+        CHECK(r.at(seconds(1.5)).restLag == CorridorEngine::kLatency);
+    }
+    SECTION("offline, lookahead reported")
     {
         s.offline = true;
         s.report = true;
         const Result r = run(s, in, blocks);
-        CHECK(r.at(seconds(1.5)).restLag == CorridorEngine::kLatency);
+        CHECK(r.at(seconds(1.5)).restLag == CorridorEngine::kLatency + la);
     }
 }
 
@@ -98,10 +106,11 @@ TEST_CASE("Corridor: a lookahead change while playing waits for the transport to
 
 TEST_CASE("Corridor: a lookahead bank lasts LA over r minus 1 minus the sag within one sample", "[corridor][transport]")
 {
-    // 13.3 "Corridor" and 4.1: at 140 -> 150 a bank of 0.5 s lasts 7.0 s. The speed-up runs at r while the bank
-    // lasts, and the sag takes the last (r - 1) T / 2 of it, so the sag starts LA / (r - 1) - T / 2 after the start.
+    // 13.3 "Corridor" and 4.1: at 140 -> 150 a bank of 0.5 s lasts 7.0 s. After the start the output is silent for
+    // L_D + LA while the bank fills (6.6.2, T3.03); from the first note the speed-up runs at r while the bank lasts, and
+    // the sag takes the last (r - 1) T / 2 of it, so the sag starts LA / (r - 1) - T / 2 after the first note.
     Session s;
-    s.frames = seconds(7.5);
+    s.frames = seconds(8.0);
     s.playing0 = false;
     s.transport = {{4800, true}};
     s.lookahead0 = 0.5;
@@ -112,11 +121,12 @@ TEST_CASE("Corridor: a lookahead bank lasts LA over r minus 1 minus the sag with
     {
         const Result r = run(s, in, spool::testaudio::fixedBlocks(s.frames, 512));
         const double rate = units::ratioFromCents(kFast);
+        const std::int64_t firstNote = 4800 + CorridorEngine::kLatency + 24000;
         const double expected = 24000.0 / (rate - 1.0) - static_cast<double>(lengths().sagLength()) / 2.0;
         const CorridorStatus& st = r.last();
         REQUIRE(st.sags == 1);
-        INFO("sag after " << (st.sagStartedAt - 4800) << " samples, expected " << expected);
-        CHECK(std::abs(static_cast<double>(st.sagStartedAt - 4800) - expected) <= 1.0);
+        INFO("sag after " << (st.sagStartedAt - firstNote) << " samples from the first note, expected " << expected);
+        CHECK(std::abs(static_cast<double>(st.sagStartedAt - firstNote) - expected) <= 1.0);
         CHECK(st.state == CorridorState::Starved);
         CHECK(st.bank == 0.0);
         CHECK(st.restLag == CorridorEngine::kLatency + 24000);
@@ -233,6 +243,26 @@ TEST_CASE("Corridor: a one-block PPQ glitch is not a seek", "[corridor][transpor
     s.speed0 = kSlow;
     s.glitches = {{seconds(1.0), 512, 8.0}, {seconds(2.0), 512, -3.0}};
     const Stereo in = noise(s.frames, 26);
+    const Result r = run(s, in, spool::testaudio::fixedBlocks(s.frames, 512));
+    CHECK(r.last().seeks == 0);
+    CHECK(std::abs(r.last().lag - static_cast<double>(s.frames) / 15.0) < 1.0);
+}
+
+TEST_CASE("Corridor: a one-block PPQ glitch just before the host's loop wrap is not a seek", "[corridor][transport][seek]")
+{
+    // 6.6.5: the glitch block (+3 beats) is held; the next block is the host's wrap, which the tag table measures from
+    // the glitched position, so it is no loop wrap there. Folded through the host's loop points the old trajectory still
+    // meets it, as in MS1: the glitch stays a glitch, and the slow-down keeps its lag. 4 bars at 140 BPM, fixed
+    // 512-sample blocks: the wrap at 329,142.857 falls inside the block that starts at 328,704, the glitch block.
+    Session s;
+    s.frames = seconds(12.0);
+    s.loop = true;
+    s.loopStart = 0.0;
+    s.loopEnd = 16.0;
+    s.speed0 = kSlow;
+    const std::size_t glitchAt = (std::size_t{329143} / 512) * 512;
+    s.glitches = {{glitchAt, 512, 3.0}};
+    const Stereo in = noise(s.frames, 32);
     const Result r = run(s, in, spool::testaudio::fixedBlocks(s.frames, 512));
     CHECK(r.last().seeks == 0);
     CHECK(std::abs(r.last().lag - static_cast<double>(s.frames) / 15.0) < 1.0);

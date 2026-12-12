@@ -151,6 +151,20 @@ namespace spool::test::deck
         double lookahead0 = 0.0;
         bool report = false;
         std::vector<At<double>> lookaheads;
+        bool ignoreSpeed = false;          // DeckControls::ignoreSpeed in every block (a MASTER-role render, T3.03)
+        LoopTracker::Setting loopSetting = LoopTracker::Setting::Auto;  // DeckControls::loop (the window's control)
+        double typedLoopBars = 4.0;        // DeckControls::typedLoopBars
+
+        // Gestures (6.7, T3.04). Every parameter change goes through a GestureLatch before the block at its sample, as
+        // the processor's parameters do, so a rising edge becomes a press that block takes.
+        GestureControls gestures0;              // the settings, and the stop level and the bend at sample 0
+        std::vector<At<bool>> stopLevels;       // the stop parameter from a sample on: on stops the tape, off starts it
+        std::vector<std::size_t> stopPulses;    // stop switched on and off again before the block at the sample: a
+                                                // pulse shorter than a block
+        std::vector<std::size_t> dipPresses;    // dip switched on and off before the block at the sample
+        std::vector<std::size_t> returnPresses; // return switched on and off before the block at the sample
+        std::vector<At<double>> bends;          // bend (-1 .. +1) from a sample on
+        double beatsPerBar = 4.0;               // DeckControls::beatsPerBar (a bar for Return)
 
         // The ring: offered before the block that starts at ringAt. corridorFrames > 0 sets C exactly;
         // otherwise ringSeconds (clamped to 10 .. 300) does; both 0 offer none.
@@ -232,6 +246,16 @@ namespace spool::test::deck
         for (const auto n : s.resets)
             edges.insert(n);
         for (const auto& e : s.lookaheads)
+            edges.insert(e.sample);
+        for (const auto& e : s.stopLevels)
+            edges.insert(e.sample);
+        for (const auto n : s.stopPulses)
+            edges.insert(n);
+        for (const auto n : s.dipPresses)
+            edges.insert(n);
+        for (const auto n : s.returnPresses)
+            edges.insert(n);
+        for (const auto& e : s.bends)
             edges.insert(e.sample);
         edges.insert(s.ringAt);
         for (const auto n : s.probes)
@@ -338,6 +362,11 @@ namespace spool::test::deck
         double speed = s.speed0;
         bool tape = s.tape0;
         double lookahead = s.lookahead0;
+        GestureLatch latch;
+        latch.mute(); // the levels at sample 0 are no press
+        latch.note(GestureLatch::Trigger::Stop, s.gestures0.stop);
+        latch.unmute();
+        double bend = s.gestures0.bend;
         std::size_t start = 0;
         for (const std::size_t frames : blocks)
         {
@@ -391,7 +420,43 @@ namespace spool::test::deck
             c.discontinuity = std::find(s.resets.begin(), s.resets.end(), start) != s.resets.end();
             c.lookaheadSeconds = lookahead;
             c.reportLookahead = s.report;
+            c.ignoreSpeed = s.ignoreSpeed;
+            c.loop = s.loopSetting;
+            c.typedLoopBars = s.typedLoopBars;
             c.hostTicksPerBeat = s.ticksPerBeat;
+            c.beatsPerBar = s.beatsPerBar;
+
+            for (const auto& e : s.stopLevels)
+                if (e.sample == start)
+                    latch.note(GestureLatch::Trigger::Stop, e.value);
+            for (const auto n : s.stopPulses)
+                if (n == start)
+                {
+                    latch.note(GestureLatch::Trigger::Stop, true);
+                    latch.note(GestureLatch::Trigger::Stop, false);
+                }
+            for (const auto n : s.dipPresses)
+                if (n == start)
+                {
+                    latch.note(GestureLatch::Trigger::Dip, true);
+                    latch.note(GestureLatch::Trigger::Dip, false);
+                }
+            for (const auto n : s.returnPresses)
+                if (n == start)
+                {
+                    latch.note(GestureLatch::Trigger::Return, true);
+                    latch.note(GestureLatch::Trigger::Return, false);
+                }
+            for (const auto& e : s.bends)
+                if (e.sample == start)
+                    bend = e.value;
+            const GestureLatch::Edges edges = latch.take();
+            c.gestures = s.gestures0;
+            c.gestures.stop = latch.level(GestureLatch::Trigger::Stop);
+            c.gestures.stopPressed = edges.stopPressed;
+            c.gestures.dipPressed = edges.dipPressed;
+            c.gestures.returnPressed = edges.returnPressed;
+            c.gestures.bend = bend;
 
             {
                 AllocationCounter counter;
