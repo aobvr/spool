@@ -237,6 +237,8 @@ namespace spool
         wD_ = 0;
         playing_ = false;
         offline_ = false;
+        playOut_ = false;
+        lastSound_ = -1;
         tapeWanted_ = false;
         ignoreSpeed_ = false;
         modeCount_ = 0;
@@ -349,6 +351,8 @@ namespace spool
             const float xl = inLeft[n];
             const float xr = inRight[n];
             const std::int64_t newest = w_;
+            if (std::abs(xl) > kSilence || std::abs(xr) > kSilence)
+                lastSound_ = newest; // the play-out's end (6.6.5)
             delayL[newest & kDelayMask] = xl;
             delayR[newest & kDelayMask] = xr;
             if (ring_ != nullptr)
@@ -427,6 +431,13 @@ namespace spool
         const bool wasPlaying = playing_;
         playing_ = transport.playing;
         offline_ = transport.offline;
+        // 6.6.5: in an EFFECT-role render a stop with slowed audio behind the head plays it out first. Decided before
+        // the rest lag is recomputed, so the lag it looks at is the one the head played with. The flag clearing (the
+        // host left offline mode or the role) or TAPE letting go ends a play-out with the stop's fade and flush.
+        if (wasPlaying && !playing_)
+            playOut_ = controls.playOut && backlogWaiting();
+        else if (playOut_ && !playing_ && (!controls.playOut || !tapeWanted_))
+            endPlayOut();
         applyLookahead(controls);
         restLag_ = computeRestLag();
 
@@ -458,11 +469,14 @@ namespace spool
 
         if (controls.discontinuity)
         {
-            // A host reset or a gap in calls: a seek at once (6.6.5). Stopped, the head is at rest anyway.
+            // A host reset or a gap in calls: a seek at once (6.6.5). Stopped, the head is at rest anyway, or goes there
+            // now from a play-out, as the stop would have taken it.
             seek_ = {};
             acceptPosition(transport);
             if (playing_)
                 onSeek(w_);
+            else if (playOut_)
+                endPlayOut();
             else
                 wD_ = w_;
             discontinuity = true;
@@ -484,7 +498,7 @@ namespace spool
         beatsPerBar_ = controls.beatsPerBar > 0.0 && std::isfinite(controls.beatsPerBar) ? controls.beatsPerBar : 4.0;
         returnQuant_ = controls.gestures.returnQuant;
         gestures_.control(controls.gestures, bpm_);
-        if (!playing_ || !tapeActive())
+        if (!running() || !tapeActive())
         {
             gestures_.reset();
             dropReturn();
@@ -514,8 +528,8 @@ namespace spool
         if (ring_ != nullptr)
         {
             // A replacement drops the history, so it waits until no TAPE backlog is heard and nothing still reads
-            // the old ring: IDLE, or stopped with the flush over.
-            const bool quiet = !tapeActive() || (!playing_ && !xfade_.active && pending_ == Relocation::None);
+            // the old ring: IDLE, or stopped with the flush over (and no play-out, 6.6.5).
+            const bool quiet = !tapeActive() || (!running() && !xfade_.active && pending_ == Relocation::None);
             if (!quiet || !mailbox_.canGiveBack())
                 return;
         }
@@ -566,9 +580,10 @@ namespace spool
         const std::int64_t samples = std::llround(seconds * fs_);
         const bool changed = samples != lookahead_ || controls.reportLookahead != reportLookahead_ ||
                              capped != lookaheadCapped_;
-        // 6.6.2: a change applies only while the transport is stopped; until then it is PENDING. The first block after
-        // prepare has played nothing yet, so it takes the setting at once (a Deck prepared while the host plays).
-        const bool hold = playing_ && w_ > 0;
+        // 6.6.2: a change applies only while the transport is stopped, and a play-out is over (6.6.5); until then it is
+        // PENDING. The first block after prepare has played nothing yet, so it takes the setting at once (a Deck
+        // prepared while the host plays).
+        const bool hold = running() && w_ > 0;
         lookaheadPending_ = changed && hold;
         if (!changed || hold)
             return;
@@ -584,9 +599,10 @@ namespace spool
     {
         // 6.6.1: L_D + LA playing in real time. Offline, L_D + LA while the lookahead is reported, because FL removes
         // exactly the reported latency from the export's head [FL 26.2 M5], and L_D while it is not, so an export is
-        // never shifted by a lookahead left set for auditioning. Stopped, L_D unless the lookahead is reported.
+        // never shifted by a lookahead left set for auditioning. Stopped, L_D unless the lookahead is reported. A play-out
+        // after a stop (6.6.5) keeps the playing rest.
         std::int64_t lag = kLatency;
-        if (playing_ ? (!offline_ || reportLookahead_) : reportLookahead_)
+        if (running() ? (!offline_ || reportLookahead_) : reportLookahead_)
             lag += lookahead_;
         // A lookahead the ring cannot hold would sit beyond the far wall: keep the rest within half the corridor.
         if (ring_ != nullptr)
@@ -697,8 +713,10 @@ namespace spool
         // 6.6.5: wD = w; then a pre-roll (6.6.4), silence for LA (6.6.2), or straight audio. Straight audio: the head
         // sits at d0 and may read the d0 samples before wD, the delayed input THRU plays too (6.6.1 [rev-dsp F18]). A
         // bank to fill (the larger of the lookahead's and the loop's pre-roll): PRE-ROLL, L_D + F behind the newest
-        // input, waiting for the song's first note.
+        // input, waiting for the song's first note. A play-out still under way (6.6.5) ends here: its backlog goes
+        // behind the start's crossfade, as the flush it waited for.
         ++status_.starts;
+        playOut_ = false;
         wD_ = w_;
         startW_ = w_;
         seek_ = {};
@@ -729,15 +747,44 @@ namespace spool
 
     void CorridorEngine::onStop() noexcept
     {
-        // 6.6.5: a 10 ms fade, a flush, STOPPED.
+        // 6.6.5: a 10 ms fade, a flush, STOPPED. In an EFFECT-role render with slowed audio behind the head (beginBlock
+        // decided it), the head plays that out first, a move of 6.7 finishing as it would play; loop slip stops
+        // planning, as the transport no longer loops. The fade and flush come where it has passed the last sound.
         ++status_.stops;
-        wD_ = w_;
         seek_ = {};
-        sag_ = {};
         slip_ = {};
         refuteAt_ = -1;
+        if (playOut_)
+        {
+            ++status_.playOuts;
+            status_.playOutAt = w_;
+            status_.playOutBacklog = toDouble(sub(fromInt(lastSound_ + 1), main_.p));
+            return;
+        }
+        wD_ = w_;
+        sag_ = {};
         gestures_.reset();
         dropReturn();
+        if (tapeActive())
+            requestRelocation(Relocation::Flush);
+    }
+
+    bool CorridorEngine::backlogWaiting() const noexcept
+    {
+        // Slowed audio waits behind the head: it plays at a ratio of at most 1 (BEHIND, or HOLDING's lag), behind its
+        // rest, and has not passed the last input sample with sound. A speed-up has none to play out (6.6.5).
+        return tapeActive() && lastRequested_ <= 1.0 && lagExact() > kZero && !(fromInt(lastSound_) < main_.p);
+    }
+
+    void CorridorEngine::endPlayOut() noexcept
+    {
+        // The play-out is over (6.6.5): the stop's 10 ms fade and flush from here, wD here, STOPPED.
+        playOut_ = false;
+        wD_ = w_;
+        sag_ = {};
+        gestures_.reset();
+        dropReturn();
+        restLag_ = computeRestLag();
         if (tapeActive())
             requestRelocation(Relocation::Flush);
     }
@@ -810,7 +857,8 @@ namespace spool
         old_ = main_;
         old_.step = lastStep_ < kZero ? kZero : lastStep_;
         old_.ceiling = kNoCeiling;
-        std::int64_t length = playing_ ? resyncOut_ : stopFade_;
+        // A play-out's own relocations (RING FULL, Return) are a playing head's; its end's flush is a stop's (6.6.5).
+        std::int64_t length = running() ? resyncOut_ : stopFade_;
         if (fills && old_.p < from)
         {
             // The old voice fades out before it reaches the new place's audio, which the head plays after its
@@ -833,7 +881,7 @@ namespace spool
         xfade_ = {};
         xfade_.active = true;
         xfade_.k = 0;
-        xfade_.law = playing_ ? Law::Resync : Law::Stop;
+        xfade_.law = running() ? Law::Resync : Law::Stop;
         xfade_.length = length;
         xfade_.ringFull = kind == Relocation::RingFull;
     }
@@ -954,6 +1002,8 @@ namespace spool
         refuteAt_ = -1;
         if (tapeActive() && playing_)
             requestSeekRelocation(Relocation::Reprime, w_);
+        else if (playOut_)
+            endPlayOut(); // a play-out (6.6.5) is flushed too
     }
 
     void CorridorEngine::refute() noexcept
@@ -1332,8 +1382,12 @@ namespace spool
                 slip_.riseK = 0;
             }
         }
+        // A play-out (6.6.5) ends where the head has passed the last input sample with sound: the stop's fade and flush
+        // start with this sample.
+        if (playOut_ && fromInt(lastSound_) < main_.p)
+            endPlayOut();
         Fix d = sub(fromInt(newest), main_.p);
-        if (playing_ && d >= fromInt(corridor_) && pending_ != Relocation::RingFull &&
+        if (running() && d >= fromInt(corridor_) && pending_ != Relocation::RingFull &&
             !(xfade_.active && xfade_.ringFull))
         {
             // RING FULL (6.6.3): d reached C. A resync to rest behind the crossfade, once.
@@ -1341,7 +1395,7 @@ namespace spool
             pending_ = Relocation::RingFull;
         }
         // An armed Return (6.7) starts where the head reaches the grid line as heard.
-        if (returnArmed_ && playing_ && pending_ == Relocation::None)
+        if (returnArmed_ && running() && pending_ == Relocation::None)
         {
             if (returnAt_ < 0 && returnSearch_)
                 resolveReturn();
@@ -1366,7 +1420,7 @@ namespace spool
         // waits for that. A start places the head (silently: it was stopped).
         GesturePlan::Step move;
         bool moving = false;
-        if (playing_ && !xfade_.active && pending_ == Relocation::None && !filling_ && gestures_.busy())
+        if (running() && !xfade_.active && pending_ == Relocation::None && !filling_ && gestures_.busy())
         {
             GesturePlan::Bounds bounds;
             bounds.wall = fromInt(newest + 1 - kLatency);
@@ -1403,9 +1457,9 @@ namespace spool
         Fix next;
         double rate = 1.0;
         CorridorState state = CorridorState::Locked;
-        if (!playing_)
+        if (!running())
         {
-            // STOPPED: the delayed input at 1.00x (6.6.3).
+            // STOPPED: the delayed input at 1.00x (6.6.3). A play-out (6.6.5) moves on below, as if playing.
             next = add(main_.p, kOne);
             state = CorridorState::Stopped;
         }
@@ -1519,7 +1573,7 @@ namespace spool
         }
         if (xfade_.active && xfade_.ringFull)
             state = CorridorState::RingFull;
-        else if (returnArmed_ && playing_ && state != CorridorState::Gesture && state != CorridorState::PreRoll)
+        else if (returnArmed_ && running() && state != CorridorState::Gesture && state != CorridorState::PreRoll)
             state = CorridorState::Returning; // "RETURN in 0.4 bar" (6.7)
         noteState(state, newest);
 
@@ -1601,7 +1655,7 @@ namespace spool
     void CorridorEngine::armReturn(ReturnQuant quant, std::int64_t newest) noexcept
     {
         ++status_.returns;
-        if (!playing_ || !tapeActive() || ring_ == nullptr)
+        if (!running() || !tapeActive() || ring_ == nullptr)
             return;
         // A head at rest with no move running is where Return would take it.
         if (main_.p == fromInt(newest - restLag_) && !gestures_.moving() && pending_ == Relocation::None)
@@ -1707,6 +1761,8 @@ namespace spool
         s.requestedRate = requested;
         s.playedRate = toDouble(lastStep_);
         s.sagLength = sagLength_;
+        s.playingOut = playOut_;
+        s.lastSound = lastSound_;
 
         // Loop slip (6.6.4) for the window: the loop, PRIMING's remaining recording, and the next splice.
         s.loopStatus = tracker_.status();

@@ -152,6 +152,8 @@ namespace spool::test::deck
         bool report = false;
         std::vector<At<double>> lookaheads;
         bool ignoreSpeed = false;          // DeckControls::ignoreSpeed in every block (a MASTER-role render, T3.03)
+        bool playOut = false;              // DeckControls::playOut in every block (an EFFECT-role render, 6.6.5)
+        std::vector<At<bool>> playOuts;    // DeckControls::playOut from a sample on (the render ends, or begins)
         LoopTracker::Setting loopSetting = LoopTracker::Setting::Auto;  // DeckControls::loop (the window's control)
         double typedLoopBars = 4.0;        // DeckControls::typedLoopBars
 
@@ -240,6 +242,8 @@ namespace spool::test::deck
             edges.insert(e.sample >= kSpeedGuard ? e.sample - kSpeedGuard : 0);
         }
         for (const auto& e : s.tape)
+            edges.insert(e.sample);
+        for (const auto& e : s.playOuts)
             edges.insert(e.sample);
         for (const auto n : s.returns)
             edges.insert(n);
@@ -361,6 +365,7 @@ namespace spool::test::deck
 
         double speed = s.speed0;
         bool tape = s.tape0;
+        bool playOut = s.playOut;
         double lookahead = s.lookahead0;
         GestureLatch latch;
         latch.mute(); // the levels at sample 0 are no press
@@ -389,6 +394,9 @@ namespace spool::test::deck
             for (const auto& e : s.tape)
                 if (e.sample == start)
                     tape = e.value;
+            for (const auto& e : s.playOuts)
+                if (e.sample == start)
+                    playOut = e.value;
             for (const auto& e : s.lookaheads)
                 if (e.sample == start)
                     lookahead = e.value;
@@ -421,6 +429,7 @@ namespace spool::test::deck
             c.lookaheadSeconds = lookahead;
             c.reportLookahead = s.report;
             c.ignoreSpeed = s.ignoreSpeed;
+            c.playOut = playOut;
             c.loop = s.loopSetting;
             c.typedLoopBars = s.typedLoopBars;
             c.hostTicksPerBeat = s.ticksPerBeat;

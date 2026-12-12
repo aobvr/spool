@@ -53,7 +53,9 @@ namespace spool::deck
     // 10 ms crossfade and a sticky note says so. With the lookahead reported (latency 66 + LA), FL removes that much from
     // the export's head, so a MASTER render instead keeps TAPE engaged with the speed ignored, the engine resting at
     // 66 + LA: the input exactly as late as the latency says (6.6.1, FL 26.2 M5). In the EFFECT role a render plays what
-    // TAPE plays (a reported lookahead stays as delay there too, an unreported one is dropped). Until any Deck in
+    // TAPE plays (a reported lookahead stays as delay there too, an unreported one is dropped), and a stop in it plays
+    // out the slowed audio behind the head before the stop's fade (6.6.5, DeckControls::playOut): FL ends a song's
+    // render with a stop and renders "Leave remainder" only while the output has sound (M27). Until any Deck in
     // this session has seen the offline flag, TAPE with a speed carries the standing export warning (status()).
     //
     // The export print (6.8.3, T3.05). An armed MASTER-role render found at once (the flag, or the message thread)
@@ -62,7 +64,8 @@ namespace spool::deck
     // presentation latency the host gave within kPresentationLatencyFreshSeconds before the render (VST3
     // IAudioPresentationLatency, Vst3Extensions.h), else from the PPQ. The capture ends where the render does (finishRender).
     // A render found late (detector 3) or at speed 0 makes no print, and the tile says why. After an EFFECT render the
-    // sticky notes say how much slowed audio was cut at the end and where a speed-up starved. The project field is
+    // sticky notes say how much slowed audio was cut at the end (the input the head had not reached when the render
+    // ended, read before any reset) and where a speed-up starved. The project field is
     // prefilled from FL's main window title at a file print and at a render's offline prepare (prefillProjectName).
     //
     // State (11.2): SPLD with a SETT chunk (DeckSettings) and LINK; unknown chunks and keys are kept. A Deck saved in
@@ -91,8 +94,9 @@ namespace spool::deck
         static constexpr double kPresentationLatencyFreshSeconds = 5.0;
         // FL's title names the previous project until about 30 ms after a reopen's first prepare (M28).
         static constexpr double kTitleSettleSeconds = 1.0;
-        // An EFFECT render's input below this level is silence for the "cut at the end" note (6.8.4): -90 dBFS.
-        static constexpr float kSilence = 3.1622777e-5f;
+        // An EFFECT render's input below this level is silence for the "cut at the end" note (6.8.4) and for the end of
+        // the play-out after a stop (6.6.5): -90 dBFS.
+        static constexpr float kSilence = CorridorEngine::kSilence;
         // Hold to hear live crossfades to the input over this, and the monitor trim glides at the same pace (6.6.6).
         static constexpr double kLiveFadeMs = 10.0;
         // The 30 Hz timer looks at the Print panel's file for a change on disk this often: about once a second (9.7).
@@ -248,6 +252,7 @@ namespace spool::deck
                 RingAdopted,     // x: the corridor in seconds
                 LateNote,        // the late-detection note was raised
                 CaptureStarted,  // the export print's capture began; x: the presentation latency taken (-1: none)
+                PlayOut,         // a stop in an EFFECT render began a play-out (6.6.5); w: the stop; x: its seconds
             };
 
             Kind kind = Kind::State;
@@ -427,6 +432,7 @@ namespace spool::deck
         bool effectStarved = false;
         double effectStarvedPpq = 0.0;
         double effectBeatsPerBar = 4.0;
+        std::uint64_t lastPlayOuts = 0;             // the engine's play-outs (6.6.5) the log has had
 
         // ---- published by the audio thread ----
         common::SeqLock<DeckBlockStatus> blockStatus;

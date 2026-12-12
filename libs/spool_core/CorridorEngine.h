@@ -55,6 +55,9 @@ namespace spool
         // The gestures (6.7): stop, dip, bend and the quantised Return, with their settings. returnToRest above stays the
         // immediate resync (the window's MS1 Return); gestures.returnPressed waits for the next beat or bar as heard.
         GestureControls gestures;
+        // An EFFECT-role render (6.6.5, 6.8.4): a transport stop with slowed audio waiting behind the head plays it out
+        // before the stop's fade and flush, so FL's "Leave remainder" renders it (FL 26.2, MS3 checklist item 10).
+        bool playOut = false;
     };
 
     // The corridor states of 6.6.3 that the Deck has. BANK is a speed-up spending audio banked by an earlier
@@ -115,6 +118,13 @@ namespace spool
         std::uint64_t ringsAdopted = 0;
         std::uint64_t floorReads = 0;    // reads whose kernel reached below wD - d0, read as silence (expected at starts and seeks)
         std::uint64_t wallViolations = 0; // must stay 0: a head nearer than L_D, or a read the ring no longer holds
+
+        // The play-out at a stop in an EFFECT-role render (6.6.5, DeckControls::playOut).
+        bool playingOut = false;         // the transport is stopped and the head plays out the slowed audio behind it
+        std::uint64_t playOuts = 0;      // play-outs begun
+        std::int64_t playOutAt = -1;     // w of the latest one's stop
+        double playOutBacklog = 0.0;     // the input it had to play at its stop: from the head to the last sound, in samples
+        std::int64_t lastSound = -1;     // the newest input sample above kSilence on either channel; -1: none since prepare
 
         // Loop slip (6.6.4): the loop as the tracker knows it and what slip makes of it, for the LOOP and PRIMING
         // lines, LOOP NOT REPEATING and the corridor meter (8.7).
@@ -231,14 +241,21 @@ namespace spool
     //
     // Transport (6.6.5). A start sets wD = w and the head reads from d0, back to wD - d0 and no further (older taps
     // read as silence), or, with a bank to fill, waits in PRE-ROLL (above). A stop flushes: the head returns to rest
-    // behind the stop fade and wD = w; with the lookahead reported nothing moves, as d0 is the same. A PPQ jump larger
-    // than max(10 ms, 2.5 host ticks) that is not the loop's wrap, whose mismatch persists into the next block, is a
-    // seek: a resync to rest, with wD at the jump. The loop's wrap is the host's (the tag table's hostLoopWrap: a jump
-    // by its loop points' length, also seen L early behind a latent plugin [FL 26.2 M20], or inside the last block),
-    // or a backward jump the loop tracker took for one (6.6.4: a provisional loop does not resync). The latter must
-    // persist into the next block too, so a one-block glitch backwards stays a glitch; if the audio after it then
-    // fails to match the audio one span earlier, the jump was a seek after all, and the head resyncs where the
-    // tracker decides it, with wD at the jump. A host reset or a gap in calls (controls.discontinuity) is a seek at once.
+    // behind the stop fade and wD = w; with the lookahead reported nothing moves, as d0 is the same. In an EFFECT-role
+    // render (DeckControls::playOut) a stop with slowed audio waiting behind the head (the ratio at most 1, the head
+    // behind rest and not past the last input sample with sound) plays it out first: the head moves on as if the
+    // transport played, at the requested ratio, a move of 6.7 finishing as it would play, until it has passed the
+    // newest input sample above kSilence (input that arrives after the stop counts too); then the stop's fade and
+    // flush, with wD there. FL's "Leave remainder" renders only while the output has sound [FL 26.2 M27], so this keeps
+    // the backlog in FL's file. A start during it is a normal start; a host reset, Re-prime, the flag clearing or TAPE
+    // letting go ends it with the flush; it never splices. A PPQ jump larger than max(10 ms, 2.5 host ticks) that is
+    // not the loop's wrap, whose mismatch persists into the next block, is a seek: a resync to rest, with wD at the
+    // jump. The loop's wrap is the host's (the tag table's hostLoopWrap: a jump by its loop points' length, also seen L
+    // early behind a latent plugin [FL 26.2 M20], or inside the last block), or a backward jump the loop tracker took
+    // for one (6.6.4: a provisional loop does not resync). The latter must persist into the next block too, so a
+    // one-block glitch backwards stays a glitch; if the audio after it then fails to match the audio one span earlier,
+    // the jump was a seek after all, and the head resyncs where the tracker decides it, with wD at the jump. A host
+    // reset or a gap in calls (controls.discontinuity) is a seek at once.
     //
     // The speed (7.3) is a knot at each block's first sample, read D samples late. A start, a seek, and a host reset or
     // a gap in calls are discontinuities: the knots before the block are dropped and the speed steps to the block's
@@ -320,6 +337,8 @@ namespace spool
         static constexpr double kSpliceCorrelation = 0.9;     // below it a splice is refused: LOOP NOT REPEATING (6.6.4)
         static constexpr int kSpliceSearch = 2;               // the jump is tuned within +/-2 samples (6.6.4)
         static constexpr std::int64_t kWallMargin = 64;       // samples between a splice's crossfade and the wall (6.6.3)
+        // Input at or below this is silence for the play-out's end (6.6.5) and the EFFECT render's note (6.8.4): -90 dBFS.
+        static constexpr float kSilence = 3.1622777e-5f;
 
         CorridorEngine();
         ~CorridorEngine();
@@ -496,6 +515,12 @@ namespace spool
         void onStart(const DeckTransport& transport, const DeckControls& controls) noexcept;
         void onStop() noexcept;
         void onSeek(std::int64_t at) noexcept;
+        // The play-out (6.6.5): slowed audio waits behind the head at a stop, so it may play out; and its end, the
+        // stop's fade and flush from the next output sample.
+        [[nodiscard]] bool backlogWaiting() const noexcept;
+        void endPlayOut() noexcept;
+        // The head moves as if the transport played: it plays, or plays out a backlog after a stop.
+        [[nodiscard]] bool running() const noexcept { return playing_ || playOut_; }
         // The lookahead's bank to fill after a start or a seek: d0 - L_D (6.6.2).
         [[nodiscard]] std::int64_t lookaheadFill() const noexcept;
         // The loop's pre-roll at this start (6.6.4), or a Fill of length 0.
@@ -572,6 +597,8 @@ namespace spool
 
         bool playing_ = false;
         bool offline_ = false;
+        bool playOut_ = false;                // the transport stopped and the head plays out the backlog (6.6.5)
+        std::int64_t lastSound_ = -1;         // the newest input sample above kSilence; -1: none since prepare
         bool tapeWanted_ = false;
         std::int64_t modeCount_ = 0;          // the THRU -> TAPE crossfade, 0 .. modeFade_
 

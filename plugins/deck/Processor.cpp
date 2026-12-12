@@ -190,6 +190,9 @@ namespace spool::deck
         {
             // A host that broke the rules and called process() now would meet a half-prepared engine: it waits.
             const juce::ScopedLock processLock(getCallbackLock());
+            // A render under way ends here, its notes read from the engine before the prepare resets it (6.8.4).
+            if (const RenderDetector ended = detection.reset(); ended != RenderDetector::None)
+                finishRender(ended);
             engine.prepare(fs, block);
             sampleRate = fs;
             scratchFrames = block;
@@ -198,8 +201,7 @@ namespace spool::deck
                 line.fill(0.0f);
             written = 0;
             blocks = 0;
-            if (const RenderDetector ended = detection.reset(); ended != RenderDetector::None)
-                finishRender(ended);
+            lastPlayOuts = 0;
             masterOverride = false;
             gestureInRender = false;
             gestureLatch.discard(); // presses from before the prepare are void
@@ -553,6 +555,11 @@ namespace spool::deck
         }
         controls.tape = tapeOn && !bypassed && (!masterRender || reportedDelay || gestureInRender);
         controls.ignoreSpeed = masterRender;
+        // An EFFECT render plays out the slowed audio a stop leaves behind the head before the stop's fade (6.6.5): FL
+        // ends the song's render with a stop and renders "Leave remainder" only while the output has sound (M27). A
+        // render found by the message thread or by fast calls has ended at that stop (RenderDetection), so it flushes.
+        // Real time and the MASTER role flush too (deck.19 checks both).
+        controls.playOut = rendering && renderRole == static_cast<int>(ExportRole::Effect);
         controls.gestures = gestures;
         controls.beatsPerBar = beatsPerBar;
         controls.glideMs = glideMs.load(std::memory_order_relaxed);
@@ -612,12 +619,20 @@ namespace spool::deck
         // The lookahead the engine applied, and the latency that goes with it: it changes only while stopped (6.13).
         // A reported lookahead is part of the latency in TAPE, where the head rests at 66 + LA.
         const CorridorStatus& engineStatus = engine.status();
-        // An EFFECT render whose speed-up ran out of input (6.8.4): "speed-up played at 1.00x from bar X".
+        // An EFFECT render whose speed-up ran out of input while the song played (6.8.4): "speed-up played at 1.00x from
+        // bar X". After the song's end the PPQ is the restart position, which names no bar of it.
         if (rendering && renderRole == static_cast<int>(ExportRole::Effect) && !effectStarved
-            && engineStatus.state == CorridorState::Starved)
+            && engineStatus.playing && engineStatus.state == CorridorState::Starved)
         {
             effectStarved = true;
             effectStarvedPpq = blockTransport.hasPpq ? blockTransport.ppq : 0.0;
+        }
+        // A stop in an EFFECT render began a play-out (6.6.5): the log says how much slowed audio it plays.
+        if (engineStatus.playOuts != lastPlayOuts)
+        {
+            lastPlayOuts = engineStatus.playOuts;
+            const double rate = engineStatus.requestedRate > 0.0 ? engineStatus.requestedRate : 1.0;
+            push({Event::Kind::PlayOut, 0, 0, engineStatus.playOutAt, engineStatus.playOutBacklog / sampleRate / rate});
         }
         if (!engineStatus.lookaheadPending)
         {
@@ -689,11 +704,13 @@ namespace spool::deck
         print.endCapture();
 
         // 6.8.4, after an EFFECT render: slowed audio still waiting behind the read head was cut from FL's file, and a
-        // speed-up that starved played at 1.00x from there on.
+        // speed-up that starved played at 1.00x from there on. The head is where the render left it: behind the last
+        // sound if the host stopped calling at the song's end or during the play-out of 6.6.5 (every caller comes here
+        // before the engine is reset), past it once the play-out ended, so then nothing was cut.
         if (renderRole == static_cast<int>(ExportRole::Effect))
         {
             const CorridorStatus& s = engine.status();
-            const double head = static_cast<double>(engine.written()) - (s.lag + static_cast<double>(s.restLag));
+            const double head = toDouble(engine.readPosition());
             const double unplayed = static_cast<double>(effectLastSound + 1) - head;
             if (effectLastSound >= 0 && s.tapeRequested && unplayed > 0.01 * sampleRate)
             {
@@ -905,6 +922,10 @@ namespace spool::deck
             text = "export print: capture started" + at
                    + (e.x >= 0.0 ? ", input presentation latency " + juce::String(static_cast<juce::int64>(e.x)) + " samples"
                                  : juce::String(", no input presentation latency"));
+            break;
+        case Event::Kind::PlayOut:
+            text = "the transport stopped" + at + " in the EFFECT render: TAPE plays out " + juce::String(e.x, 2)
+                   + " s of slowed audio, then stops";
             break;
         }
         common::Log::write(prefix() + text);
