@@ -523,7 +523,7 @@ TEST_CASE("editor: MS1's most crowded instruction lines and both sticky notes fi
         checkAllInside(*editor, 6, 2);
     }
 
-    // THRU at the new tempo with both notes: the Inspector's long line keeps its two rows.
+    // THRU at the new tempo with both notes: the Inspector's line keeps two rows if it needs them.
     view::Inputs inspector;
     inspector.status.sampleRate = kRate;
     inspector.status.latencySamples = 66;
@@ -537,15 +537,18 @@ TEST_CASE("editor: MS1's most crowded instruction lines and both sticky notes fi
     REQUIRE(v.lines.size() == 1);
     editor->linesView().setContent(v.lines, v.notes);
     checkAllInside(*editor, 3, 2);
-    CHECK(editor->linesView().placedAreas().front().getHeight() == 2 * LinesView::kRowHeight);
+    const bool longer = juce::GlyphArrangement::getStringWidth(common::ui::font(13.5f), juce::String(v.lines.front().text))
+                        > static_cast<float>(editor->linesView().getWidth() - 16);
+    CHECK(editor->linesView().placedAreas().front().getHeight() == (longer ? 2 : 1) * LinesView::kRowHeight);
 }
 
 TEST_CASE("editor: a long instruction line gives up its second row before a note is pushed out", "[deck][editor]")
 {
     const juce::ScopedJuceInitialiser_GUI juce;
-    const view::Line inspector{"FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes "
+    // A line longer than the window is wide (MS3's window is wider than MS1's, so the Inspector's own line now fits).
+    const view::Line inspector{"FL is at 140.000, original 125.000. Resample clips are already varispeeded; this plugin passes "
                                "audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the "
-                               "master (an approximation): +196.20 c.",
+                               "master (an approximation): +196.20 c. This sentence makes the line longer than the window is wide.",
                                common::strip::Tone::Normal};
     const view::Line export_{"Export: FL's file is the 125.000 BPM original. Drop it on Print for the 140.000 BPM file.",
                              common::strip::Tone::Normal};

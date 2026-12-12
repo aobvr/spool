@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/Style.h"
 #include "common/StripModel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -11,6 +12,10 @@
 // fonts, a caption, a typed value field with its tag, a row of lit buttons, the speed fader (8.5) and a question box.
 // They hold no rules: the owner feeds them texts from its view-model and turns their callbacks into edits.
 //
+// They are drawn in the style of docs/design/deck-style.md (Style.h, T3.07): night ground, light type, pills, a
+// ruler for the fader with a silver square for its thumb. The palette's names are kept from MS1 and now name the
+// style's tokens, so no part picks a colour of its own.
+//
 // Message thread only. Nothing here posts work to later: callbacks run inside the mouse or keyboard event.
 namespace spool::common::ui
 {
@@ -18,26 +23,34 @@ namespace spool::common::ui
 
     namespace palette
     {
-        inline const juce::Colour background{0xff15171b};
-        inline const juce::Colour panel{0xff1c1f25};
-        inline const juce::Colour panelEdge{0xff2b3039};
-        inline const juce::Colour field{0xff252930};
-        inline const juce::Colour fieldEdge{0xff3a414c};
-        inline const juce::Colour text{0xffe9eaec};
-        inline const juce::Colour dim{0xff9aa2ad};
-        inline const juce::Colour faint{0xff5d6570};
-        inline const juce::Colour accent{0xfff0a53c};   // TAPE, true varispeed
-        inline const juce::Colour good{0xff5cc684};     // LOCKED
-        inline const juce::Colour warning{0xffff6a57};  // STARVED, the standing export warning
-        inline const juce::Colour hint{0xff86b8ff};     // a line that follows an edit
-        inline const juce::Colour button{0xff2a2f37};
-        inline const juce::Colour buttonText{0xffcfd3d9};
+        inline const juce::Colour background = tokens::night;
+        inline const juce::Colour panel = tokens::raised;       // what sits over the window: a question, a menu
+        inline const juce::Colour panelEdge = tokens::line;
+        inline const juce::Colour field = tokens::wash;
+        inline const juce::Colour fieldEdge = tokens::line;
+        inline const juce::Colour text = tokens::light;
+        inline const juce::Colour dim = tokens::steel;
+        inline const juce::Colour faint = tokens::slate;
+        inline const juce::Colour accent = tokens::silver;      // armed and held states, the thumb, the read head
+        inline const juce::Colour good = tokens::light;         // LOCKED: monochrome (no green any more)
+        inline const juce::Colour warning = tokens::red;        // real problems only (STARVED, the standing line)
+        inline const juce::Colour hint = tokens::silver;        // a line that follows an edit
+        inline const juce::Colour button = juce::Colours::transparentBlack;
+        inline const juce::Colour buttonText = tokens::steel;
     }
 
+    // Tone::Accent (TRUE VARISPEED, BEHIND) is light, drawn in the display face where it is the status: the style keeps
+    // silver for the square marks and armed states.
     [[nodiscard]] juce::Colour toneColour(strip::Tone tone);
+    // Inter: 600 when bold (labels, buttons), else 400 (notes, lines).
     [[nodiscard]] juce::Font font(float height, bool bold = false);
+    // Inter 500 with tabular figures: values and readouts that change while playing.
+    [[nodiscard]] juce::Font valueFont(float height);
+    // Instrument Sans 700, tracking -0.03 em: the status line and the main readouts.
+    [[nodiscard]] juce::Font displayFont(float height);
 
-    // Flat buttons and text boxes in the palette.
+    // Buttons as pills, fields as washes with hairlines, in the style's tokens. A TextButton whose property "armed" is
+    // true while it is on is drawn silver (PRINT ON EXPORT armed, a held gesture), as the site's Contact pill.
     class StripLookAndFeel final : public juce::LookAndFeel_V4
     {
     public:
@@ -45,10 +58,19 @@ namespace spool::common::ui
 
         void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& background,
                                   bool highlighted, bool down) override;
+        void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted, bool down) override;
         juce::Font getTextButtonFont(juce::TextButton& button, int buttonHeight) override;
         void fillTextEditorBackground(juce::Graphics& g, int width, int height, juce::TextEditor& editor) override;
         void drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& editor) override;
         juce::Font getPopupMenuFont() override;
+        juce::Font getLabelFont(juce::Label& label) override;
+        void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
+        void drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) override;
+        juce::Rectangle<int> getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                              juce::Rectangle<int> parentArea) override;
+
+        // The state a button's pill is drawn in.
+        [[nodiscard]] static PillState pillStateOf(const juce::Button& button, bool highlighted);
     };
 
     // ---- small parts ----
@@ -164,6 +186,7 @@ namespace spool::common::ui
         [[nodiscard]] juce::Rectangle<float> trackArea() const;
         [[nodiscard]] float xForPercent(double percent) const;
         [[nodiscard]] double percentForX(float x) const;
+        [[nodiscard]] float lineY() const;  // the ruler's line
 
     private:
         void anchor(float x, bool fine);

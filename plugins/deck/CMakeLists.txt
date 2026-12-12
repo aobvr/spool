@@ -31,6 +31,21 @@ if(TARGET spool_plugin_common)
   target_link_libraries(SpoolDeck PRIVATE spool_plugin_common)
 endif()
 
+# The editor's fonts (docs/design/deck-style.md; PLAN T3.07): Inter 400/500/600 and Instrument Sans 700, each family
+# with its SIL OFL licence, embedded as binary data (DeckStyle.cpp). Without the TTFs the editor draws in Segoe UI.
+file(GLOB SPOOL_DECK_FONT_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.ttf")
+if(SPOOL_DECK_FONT_FILES)
+  file(GLOB SPOOL_DECK_FONT_LICENCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*OFL.txt")
+  juce_add_binary_data(SpoolDeckFonts HEADER_NAME SpoolDeckFonts.h NAMESPACE SpoolDeckFonts
+    SOURCES ${SPOOL_DECK_FONT_FILES} ${SPOOL_DECK_FONT_LICENCES})
+  set_target_properties(SpoolDeckFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(SpoolDeck PRIVATE SpoolDeckFonts)
+  target_compile_definitions(SpoolDeck PRIVATE SPOOL_DECK_FONTS=1)
+else()
+  message(STATUS "Spool Deck: no TTF files in plugins/deck/fonts; the editor falls back to Segoe UI")
+  target_compile_definitions(SpoolDeck PRIVATE SPOOL_DECK_FONTS=0)
+endif()
+
 # In-process tests, as plugins/probe does: the test executable links the shared code, and takes JUCE's include
 # paths and definitions from it rather than linking the JUCE modules again (which would compile them twice).
 file(GLOB SPOOL_DECK_TEST_FILES CONFIGURE_DEPENDS

@@ -1,10 +1,31 @@
 #include "EditorParts.h"
 
+#include "common/Style.h"
+
 #include <algorithm>
+#include <cmath>
 
 namespace spool::deck
 {
     namespace ui = common::ui;
+    namespace tokens = common::ui::tokens;
+    using Tone = common::strip::Tone;
+
+    namespace
+    {
+        constexpr float kHeadSize = 12.0f;
+        constexpr float kHeadLabelY = CorridorMeter::kLineY + 30.0f;
+        constexpr float kHeadLabelHeight = 16.0f;
+
+        // "20 s", "1:30" for the ring's ruler.
+        juce::String secondsLabel(double seconds)
+        {
+            const double s = std::round(seconds);
+            if (s >= 120.0)
+                return juce::String(static_cast<int>(s) / 60) + ":" + juce::String(static_cast<int>(s) % 60).paddedLeft('0', 2);
+            return juce::String(static_cast<int>(s)) + " s";
+        }
+    }
 
     // ---- CorridorMeter ----
 
@@ -15,73 +36,204 @@ namespace spool::deck
 
     void CorridorMeter::setContent(const Content& next)
     {
-        const bool same = next.tape == content.tape && next.ringSeconds == content.ringSeconds && next.headSeconds == content.headSeconds
-                          && next.restSeconds == content.restSeconds && next.text == content.text && next.ringText == content.ringText
-                          && next.tone == content.tone;
+        const bool same = next.tape == shown.tape && next.ringSeconds == shown.ringSeconds && next.headSeconds == shown.headSeconds
+                          && next.restSeconds == shown.restSeconds && next.loopSeconds == shown.loopSeconds
+                          && next.text == shown.text && next.loopText == shown.loopText && next.hearing == shown.hearing
+                          && next.note == shown.note && next.thruText == shown.thruText && next.tone == shown.tone;
         if (same)
             return;
-        content = next;
+        shown = next;
         repaint();
     }
 
     juce::Rectangle<float> CorridorMeter::barArea() const
     {
-        return {16.0f, 24.0f, std::max(10.0f, static_cast<float>(getWidth()) - 32.0f), 12.0f};
+        return {kSideInset, kLineY - 7.0f, std::max(10.0f, static_cast<float>(getWidth()) - 2.0f * kSideInset), 14.0f};
+    }
+
+    float CorridorMeter::xForSeconds(double seconds) const
+    {
+        const auto bar = barArea();
+        if (!(shown.ringSeconds > 0.0))
+            return bar.getX();
+        return bar.getX() + bar.getWidth() * static_cast<float>(std::clamp(seconds / shown.ringSeconds, 0.0, 1.0));
+    }
+
+    juce::String CorridorMeter::headLabel() const
+    {
+        if (shown.note.isNotEmpty())
+            return "^ " + shown.note;
+        juce::String label = "^ " + shown.text;
+        if (shown.hearing.isNotEmpty())
+            label << "   " << shown.hearing;
+        return label;
+    }
+
+    juce::Rectangle<float> CorridorMeter::headLabelArea() const
+    {
+        const auto bar = barArea();
+        const juce::Font f = ui::styleFont(ui::Face::Medium, 13.5f, 0.0f, true);
+        const float width = juce::GlyphArrangement::getStringWidth(f, headLabel()) + 8.0f;
+        const float head = xForSeconds(shown.headSeconds);
+        const float left = std::clamp(head - 6.0f, 0.0f, std::max(0.0f, bar.getRight() - width));
+        return {left, kHeadLabelY, std::min(width, static_cast<float>(getWidth()) - left), kHeadLabelHeight};
     }
 
     void CorridorMeter::paint(juce::Graphics& g)
     {
-        if (!content.tape)
+        if (!shown.tape)
         {
-            g.setColour(ui::palette::faint);
-            g.setFont(ui::font(13.0f));
-            g.drawText("THRU: the input passes through, 66 samples late. In TAPE the ring and the read head show here.",
-                       getLocalBounds().reduced(16, 0), juce::Justification::centredLeft);
+            g.setColour(tokens::steel);
+            g.setFont(ui::font(13.5f));
+            g.drawText(shown.thruText, getLocalBounds().reduced(static_cast<int>(kSideInset), 0), juce::Justification::centredLeft);
             return;
         }
 
         const auto bar = barArea();
-        g.setFont(ui::font(12.5f));
-        g.setColour(ui::palette::dim);
-        g.drawText("newest input", juce::Rectangle<float>(bar.getX(), 4.0f, 200.0f, 16.0f), juce::Justification::centredLeft);
-        g.drawText(content.ringText, juce::Rectangle<float>(bar.getRight() - 200.0f, 4.0f, 200.0f, 16.0f), juce::Justification::centredRight);
-
-        g.setColour(ui::palette::field);
-        g.fillRoundedRectangle(bar, 3.0f);
-        g.setColour(ui::palette::fieldEdge);
-        g.drawRoundedRectangle(bar, 3.0f, 1.0f);
-
-        const juce::Colour colour = ui::toneColour(content.tone == common::strip::Tone::Normal ? common::strip::Tone::Accent : content.tone);
-        if (content.ringSeconds > 0.0)
+        ui::drawHeading(g, "newest input", {bar.getX(), 0.0f, 200.0f, 12.0f});
+        if (!(shown.ringSeconds > 0.0))
         {
-            const auto xAt = [&](double seconds) {
-                return bar.getX() + bar.getWidth() * static_cast<float>(std::clamp(seconds / content.ringSeconds, 0.0, 1.0));
-            };
-            // The lag: from the newest input back to the head.
-            const float head = xAt(content.headSeconds);
-            g.setColour(colour.withAlpha(0.45f));
-            g.fillRoundedRectangle(bar.withRight(std::max(head, bar.getX() + 2.0f)), 3.0f);
-            g.setColour(ui::palette::dim);
-            const float rest = xAt(content.restSeconds);
-            g.drawVerticalLine(juce::roundToInt(rest), bar.getY() - 3.0f, bar.getBottom() + 3.0f);
-            g.setColour(colour);
-            g.fillEllipse(head - 6.0f, bar.getCentreY() - 6.0f, 12.0f, 12.0f);
-            g.setColour(ui::palette::background);
-            g.drawEllipse(head - 6.0f, bar.getCentreY() - 6.0f, 12.0f, 12.0f, 1.5f);
+            g.setColour(tokens::steel);
+            g.setFont(ui::font(13.5f));
+            g.drawText("no ring yet", juce::Rectangle<float>(bar.getX(), kLineY - 8.0f, 300.0f, 16.0f), juce::Justification::centredLeft);
+            return;
+        }
 
-            g.setColour(colour);
-            g.setFont(ui::font(13.5f, true));
-            const juce::String label = "^ read head: " + content.text;
-            const float width = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), label) + 8.0f;
-            const float left = std::clamp(head - 8.0f, bar.getX(), std::max(bar.getX(), bar.getRight() - width));
-            g.drawText(label, juce::Rectangle<float>(left, bar.getBottom() + 4.0f, width, 18.0f), juce::Justification::centredLeft);
-        }
-        else
+        const bool warning = shown.tone == Tone::Warning;
+        const juce::Colour mark = warning ? tokens::red : tokens::silver;
+
+        // The banked part, or the lag: a wash from the newest input back to the head.
+        const float head = xForSeconds(shown.headSeconds);
+        g.setColour(warning ? tokens::red.withAlpha(0.10f) : tokens::wash.withMultipliedAlpha(2.0f));
+        g.fillRect(juce::Rectangle<float>(bar.getX(), kLineY - 10.0f, std::max(0.0f, head - bar.getX()), 10.0f));
+
+        // The ruler: 0 at the newest input, the ring's length at the far end.
+        const auto ticks = ui::rulerTicks(0.0, shown.ringSeconds, 6, secondsLabel);
+        ui::drawRuler(g, bar.getX(), bar.getRight(), kLineY, 0.0, shown.ringSeconds, ticks, 11.5f);
+
+        // One loop's span, over the line, with its length.
+        if (shown.loopSeconds > 0.0)
         {
-            g.setColour(ui::palette::dim);
-            g.setFont(ui::font(13.0f));
-            g.drawText("no ring yet", bar.translated(0.0f, 16.0f), juce::Justification::centredLeft);
+            const float end = xForSeconds(shown.loopSeconds);
+            g.setColour(tokens::lineStrong);
+            g.fillRect(juce::Rectangle<float>(bar.getX(), kLineY - 1.0f, end - bar.getX(), 2.0f));
+            g.fillRect(juce::Rectangle<float>(end - 1.0f, kLineY - 8.0f, 2.0f, 9.0f));
+            // Its length just after the span's end, clear of the heading above it.
+            g.setColour(tokens::steel);
+            g.setFont(ui::styleFont(ui::Face::Medium, 12.0f, 0.02f, true));
+            const float width = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), shown.loopText) + 8.0f;
+            const float left = std::clamp(end + 6.0f, bar.getX(), bar.getRight() - width);
+            g.drawText(shown.loopText, juce::Rectangle<float>(left, kLineY - 19.0f, width, 13.0f), juce::Justification::centredLeft);
         }
+
+        // The resting place, and the read head: a silver square with its numbers beside it.
+        const float rest = xForSeconds(shown.restSeconds);
+        g.setColour(tokens::slate);
+        g.fillRect(juce::Rectangle<float>(std::round(rest), kLineY - 6.0f, 1.0f, 6.0f));
+        g.setColour(tokens::night);
+        g.fillRect(juce::Rectangle<float>(kHeadSize + 4.0f, kHeadSize + 4.0f).withCentre({head, kLineY + 0.5f}));
+        ui::drawSilverSquare(g, {head, kLineY + 0.5f}, kHeadSize, mark);
+
+        g.setColour(warning ? tokens::red : tokens::light);
+        g.setFont(ui::styleFont(ui::Face::Medium, 13.5f, 0.0f, true));
+        g.drawText(headLabel(), headLabelArea(), juce::Justification::centredLeft, false);
+    }
+
+    // ---- HoldButton ----
+
+    HoldButton::HoldButton(const juce::String& text)
+        : juce::TextButton(text)
+    {
+        getProperties().set("armed", true);
+        setClickingTogglesState(false);
+    }
+
+    void HoldButton::buttonStateChanged()
+    {
+        juce::TextButton::buttonStateChanged();
+        const bool down = isDown() && isEnabled();
+        if (down == isHeld)
+            return;
+        isHeld = down;
+        setToggleState(isHeld, juce::dontSendNotification);
+        if (onHold)
+            onHold(isHeld);
+    }
+
+    // ---- BendButton ----
+
+    BendButton::BendButton()
+    {
+        setTooltip("Bend: hold the left half to bend down, the right half to bend up, by the bend range; let go and it "
+                   "comes back (a host parameter)");
+    }
+
+    void BendButton::setLabel(const juce::String& newText)
+    {
+        if (newText == text)
+            return;
+        text = newText;
+        repaint();
+    }
+
+    void BendButton::paint(juce::Graphics& g)
+    {
+        const auto area = getLocalBounds().toFloat().reduced(1.0f);
+        const float radius = area.getHeight() * 0.5f;
+        if (side != 0)
+        {
+            // The half being held, silver.
+            juce::Graphics::ScopedSaveState save(g);
+            g.reduceClipRegion((side < 0 ? area.withWidth(area.getWidth() * 0.5f) : area.withTrimmedLeft(area.getWidth() * 0.5f)).toNearestInt());
+            g.setColour(tokens::silver);
+            g.fillRoundedRectangle(area, radius);
+        }
+        g.setColour(isEnabled() ? tokens::line : tokens::line.withMultipliedAlpha(0.5f));
+        g.drawRoundedRectangle(area.reduced(0.5f), radius - 0.5f, 1.0f);
+        g.fillRect(juce::Rectangle<float>(area.getCentreX(), area.getY() + 6.0f, 1.0f, area.getHeight() - 12.0f));
+
+        g.setFont(ui::font(13.0f, true));
+        const auto colourFor = [this](int s) { return !isEnabled() ? tokens::slate : side == s ? tokens::night : tokens::steel; };
+        auto leftHalf = area.withWidth(area.getWidth() * 0.5f);
+        auto rightHalf = area.withTrimmedLeft(area.getWidth() * 0.5f);
+        // "BEND -/+ 4 %": the label's two halves carry the minus and the plus.
+        const juce::String words = text.upToFirstOccurrenceOf("-/+", false, false).trim();
+        const juce::String amount = text.fromFirstOccurrenceOf("-/+", false, false).trim();
+        g.setColour(colourFor(-1));
+        g.drawText(words + "  -", leftHalf.reduced(radius * 0.6f, 0.0f), juce::Justification::centred, false);
+        g.setColour(colourFor(1));
+        g.drawText("+  " + amount, rightHalf.reduced(radius * 0.6f, 0.0f), juce::Justification::centred, false);
+    }
+
+    void BendButton::press(int sideToPress)
+    {
+        if (!isEnabled() || sideToPress == 0)
+            return;
+        side = sideToPress < 0 ? -1 : 1;
+        repaint();
+        if (onBend)
+            onBend(static_cast<double>(side));
+    }
+
+    void BendButton::release()
+    {
+        if (side == 0)
+            return;
+        side = 0;
+        repaint();
+        if (onRelease)
+            onRelease();
+    }
+
+    void BendButton::mouseDown(const juce::MouseEvent& e)
+    {
+        if (e.mods.isLeftButtonDown())
+            press(e.position.x < static_cast<float>(getWidth()) * 0.5f ? -1 : 1);
+    }
+
+    void BendButton::mouseUp(const juce::MouseEvent&)
+    {
+        release();
     }
 
     // ---- LinesView ----
@@ -92,7 +244,7 @@ namespace spool::deck
         {
             auto& button = dismiss[static_cast<std::size_t>(i)];
             button.setButtonText("dismiss");
-            button.getProperties().set("fontHeight", 12.0f);
+            button.getProperties().set("fontHeight", 11.5f);
             button.onClick = [this, i] {
                 if (onDismiss)
                     onDismiss(dismissBits[static_cast<std::size_t>(i)]);
@@ -154,7 +306,7 @@ namespace spool::deck
                 continue;
             const auto& note = notes[static_cast<std::size_t>(i)];
             dismissBits[static_cast<std::size_t>(i)] = note.bit;
-            placed.push_back({{"NOTE: " + note.text, common::strip::Tone::Warning}, {8, y, width - 80, kRowHeight}});
+            placed.push_back({{"NOTE: " + note.text, Tone::Warning}, {8, y, width - 80, kRowHeight}});
             button.setBounds(width - 64, y, 70, kRowHeight);
             y += kRowHeight + kRowGap;
         }
@@ -167,7 +319,7 @@ namespace spool::deck
         {
             g.setColour(ui::toneColour(p.line.tone));
             const juce::String text = juce::String::fromUTF8(p.line.text.data(), static_cast<int>(p.line.text.size()));
-            g.drawFittedText(text, p.area, juce::Justification::topLeft, std::max(1, p.area.getHeight() / kRowHeight), 0.9f);
+            g.drawFittedText(text, p.area, juce::Justification::centredLeft, std::max(1, p.area.getHeight() / kRowHeight), 0.9f);
         }
     }
 

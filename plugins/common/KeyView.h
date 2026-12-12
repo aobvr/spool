@@ -70,7 +70,7 @@ namespace spool::common
         void resized() override;
 
     private:
-        ui::Caption caption{"KEY"};
+        ui::Caption caption{"KEY", 12.0f, true};
         ui::ValueField key;
         ui::ValueField tuning;
         ui::Caption arrow{"->"};

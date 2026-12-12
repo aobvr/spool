@@ -77,7 +77,6 @@ namespace spool::common
 
     KeyView::KeyView()
     {
-        caption.setFont(ui::font(12.5f, true));
         addAndMakeVisible(caption);
 
         key.setValueWidth(118);
@@ -95,13 +94,13 @@ namespace spool::common
         arrow.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(arrow);
 
-        reading.setFont(ui::font(16.0f, true));
+        reading.setFont(ui::styleFont(ui::Face::SemiBold, 16.5f, 0.0f, true));
         reading.setJustificationType(juce::Justification::centredLeft);
         reading.setMinimumHorizontalScale(0.85f);
         reading.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(reading);
 
-        a4.setFont(ui::font(14.0f));
+        a4.setFont(ui::valueFont(14.0f));
         a4.setColour(juce::Label::textColourId, ui::palette::text);
         a4.setJustificationType(juce::Justification::centredLeft);
         a4.setInterceptsMouseClicks(false, false);

@@ -78,11 +78,13 @@ namespace spool::deck
 
     void DragTile::paint(juce::Graphics& g)
     {
+        // A silver-outlined pill: the one thing in the panel that is picked up and moved.
         const auto area = getLocalBounds().toFloat().reduced(1.0f);
-        g.setColour(ui::palette::accent.withAlpha(0.18f));
-        g.fillRoundedRectangle(area, 4.0f);
-        g.setColour(ui::palette::accent);
-        g.drawRoundedRectangle(area, 4.0f, 1.0f);
+        const float radius = area.getHeight() * 0.5f;
+        g.setColour(ui::tokens::silver.withAlpha(0.14f));
+        g.fillRoundedRectangle(area, radius);
+        g.setColour(ui::tokens::silver);
+        g.drawRoundedRectangle(area.reduced(0.5f), radius - 0.5f, 1.0f);
         g.setFont(ui::font(12.5f, true));
         g.drawText("drag me", area, juce::Justification::centred);
     }
@@ -123,6 +125,13 @@ namespace spool::deck
         format.setTooltip("What prints are for: change it here");
         format.onClick = [this] { askFormat(false); };
         addAndMakeVisible(format);
+        arm.getProperties().set("fontHeight", 12.5f);
+        arm.getProperties().set("armed", true);
+        arm.setClickingTogglesState(false);
+        arm.setTooltip("PRINT ON EXPORT: with this armed, FL's export of the project also writes the varispeeded print, "
+                       "named after the project (6.8.3)");
+        arm.onClick = [this] { pressArm(); };
+        addAndMakeVisible(arm);
 
         styleLabel(dropText, 13.5f, ui::palette::dim);
         dropText.setText("drop a WAV, AIFF, FLAC or MP3 here, or", juce::dontSendNotification);
@@ -135,8 +144,31 @@ namespace spool::deck
         source.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(source);
 
+        styleLabel(keyLine, 13.0f, ui::palette::text);
+        keyLine.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(keyLine);
+        lock.getProperties().set("fontHeight", 12.0f);
+        lock.setTooltip("LOCK: the detected key and its tuning become the typed key (9.2)");
+        lock.onClick = [this] {
+            if (!onEdit)
+                return;
+            view::Inputs in;
+            in.settings = processor.settings();
+            in.status = processor.status();
+            in.printAnalysis = processor.printAnalysis();
+            onEdit(view::lockDetectedKey(in));
+        };
+        addChildComponent(lock);
+        styleLabel(keyNote, 12.5f, ui::palette::dim);
+        keyNote.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(keyNote);
+        styleLabel(tempos, 12.5f, ui::palette::dim);
+        tempos.setInterceptsMouseClicks(false, false);
+        tempos.setJustificationType(juce::Justification::centredRight);
+        addAndMakeVisible(tempos);
+
         addAndMakeVisible(printAt);
-        styleLabel(total, 14.0f, ui::palette::accent, true);
+        styleLabel(total, 14.0f, ui::palette::text, true);
         total.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(total);
         addAndMakeVisible(andCaption);
@@ -145,8 +177,10 @@ namespace spool::deck
         speeds.setPlaceholder("further speeds: 110, -1 st");
         speeds.setTooltip("Further speeds to print: result BPMs (\"140 and 110\") or totals (\"+1 st\", \"-5 %\")");
         addAndMakeVisible(speeds);
+        // PRINT is the panel's action: a light pill (deck-style.md, "Shapes").
         printButton.getProperties().set("fontHeight", 14.0f);
-        printButton.setColour(juce::TextButton::buttonColourId, ui::palette::accent.withAlpha(0.35f));
+        printButton.setClickingTogglesState(false);
+        printButton.setToggleState(true, juce::dontSendNotification);
         printButton.onClick = [this] { startPrint(); };
         addAndMakeVisible(printButton);
         cancelButton.getProperties().set("fontHeight", 13.0f);
@@ -177,6 +211,15 @@ namespace spool::deck
             addChildComponent(tile.show);
             addChildComponent(tile.copy);
         }
+        for (auto& line : exportTile)
+        {
+            styleLabel(line, 13.0f, ui::palette::text);
+            line.setInterceptsMouseClicks(false, false);
+            addAndMakeVisible(line);
+        }
+        styleLabel(preFader, 12.5f, ui::palette::dim);
+        preFader.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(preFader);
         styleLabel(folder, 12.5f, ui::palette::dim);
         addAndMakeVisible(folder);
         styleLabel(partials, 12.5f, ui::palette::warning);
@@ -216,7 +259,37 @@ namespace spool::deck
     void PrintPanel::refresh(const view::View& v, const view::Inputs& in)
     {
         role.setSelected(v.exportRole == ExportRole::Effect ? 1 : 0);
+        armed = v.printArmed;
+        arm.setToggleState(v.printArmed, juce::dontSendNotification);
+        arm.setButtonText(fromStd(v.printArm).upToFirstOccurrenceOf(" [armed]", false, false) + (v.printArmed ? "  armed" : ""));
         project.setText(fromStd(v.project));
+
+        // The file's key (T3.06), LOCK while a key was detected, and the tempo suggestions.
+        setLabel(keyLine, fromStd(v.printKey));
+        keyLine.setColour(juce::Label::textColourId, ui::toneColour(v.printKeyTone));
+        lock.setVisible(!v.printKeyNote.empty());
+        setLabel(keyNote, fromStd(v.printKeyNote));
+        setLabel(tempos, fromStd(v.printTempos));
+
+        // The last export's print (6.8.3), then the pre-fader line, always.
+        for (std::size_t i = 0; i < exportTile.size(); ++i)
+        {
+            const bool shown = i < v.exportPrint.size();
+            setLabel(exportTile[i], shown ? fromStd(v.exportPrint[i].text) : juce::String());
+            exportTile[i].setColour(juce::Label::textColourId, shown ? ui::toneColour(v.exportPrint[i].tone) : ui::palette::dim);
+            exportTile[i].setFont(i == 0 ? ui::font(13.0f, true) : ui::font(12.5f));
+        }
+        // More lines than room: the last one says how many more, the tooltip has them all.
+        if (v.exportPrint.size() > exportTile.size())
+        {
+            juce::String all;
+            for (const auto& line : v.exportPrint)
+                all << fromStd(line.text) << "\n";
+            exportTile.back().setTooltip(all.trimEnd());
+            setLabel(exportTile.back(), fromStd(v.exportPrint[exportTile.size() - 1].text) + "  (+"
+                                            + juce::String(static_cast<int>(v.exportPrint.size() - exportTile.size())) + " more)");
+        }
+        setLabel(preFader, fromStd(v.printPreFader));
         speeds.setText(fromStd(v.printSpeeds));
         setLabel(total, fromStd(v.printTotal));
         if (!formatRead)
@@ -489,30 +562,71 @@ namespace spool::deck
 
     void PrintPanel::askFormat(bool thenPrint)
     {
+        juce::Component::SafePointer<PrintPanel> safe(this);
+        askFormat(thenPrint ? std::function<void()>([safe] {
+            if (safe != nullptr)
+                safe->startPrint();
+        })
+                            : std::function<void()>());
+    }
+
+    void PrintPanel::askFormat(std::function<void()> then)
+    {
         // 6.8.5: asked once, with the overs rule for 24-bit; the answer lives in the settings file.
         juce::Component::SafePointer<PrintPanel> safe(this);
         question.ask("PRINT", PrintService::kFormatQuestion,
-                     {PrintService::kFormatInt24Answer, PrintService::kFormatFloatAnswer}, [safe, thenPrint](int answer) {
+                     {PrintService::kFormatInt24Answer, PrintService::kFormatFloatAnswer}, [safe, then](int answer) {
                          if (safe == nullptr || answer < 0)
                              return;
                          if (answer == 1)
                          {
-                             safe->chooseFormat({print::SampleFormat::Float32, print::OversRule::Float}, thenPrint);
+                             safe->chooseFormat({print::SampleFormat::Float32, print::OversRule::Float}, then);
                              return;
                          }
                          safe->question.ask("PRINT: 24-bit", PrintService::kOversQuestion,
                                             {PrintService::kOversTrimAnswer, PrintService::kOversFloatAnswer},
-                                            [safe, thenPrint](int overs) {
+                                            [safe, then](int overs) {
                                                 if (safe == nullptr || overs < 0)
                                                     return;
                                                 safe->chooseFormat({print::SampleFormat::Int24,
                                                                     overs == 0 ? print::OversRule::Trim : print::OversRule::Float},
-                                                                   thenPrint);
+                                                                   then);
                                             });
                      });
     }
 
-    void PrintPanel::chooseFormat(PrintService::FormatChoice choice, bool thenPrint)
+    void PrintPanel::pressArm()
+    {
+        if (!onEdit)
+            return;
+        if (armed)
+        {
+            onEdit(view::setPrintArmed({}, false));
+            return;
+        }
+        // T3.05: an export never asks during a render, so the format is asked when arming if it never was.
+        if (!processor.printService().formatChoice().has_value())
+        {
+            juce::Component::SafePointer<PrintPanel> safe(this);
+            askFormat(std::function<void()>([safe] {
+                if (safe != nullptr && safe->onEdit)
+                    safe->onEdit(view::setPrintArmed({}, true));
+            }));
+            return;
+        }
+        onEdit(view::setPrintArmed({}, true));
+    }
+
+    juce::String PrintPanel::exportTileText() const
+    {
+        juce::StringArray texts;
+        for (const auto& line : exportTile)
+            if (line.getText().isNotEmpty())
+                texts.add(line.getText());
+        return texts.joinIntoString("\n");
+    }
+
+    void PrintPanel::chooseFormat(PrintService::FormatChoice choice, const std::function<void()>& then)
     {
         if (!processor.printService().setFormatChoice(choice))
         {
@@ -521,8 +635,8 @@ namespace spool::deck
             return;
         }
         refreshFormat();
-        if (thenPrint)
-            startPrint();
+        if (then)
+            then();
     }
 
     // ---- drops ----
@@ -556,24 +670,21 @@ namespace spool::deck
 
     juce::Rectangle<int> PrintPanel::dropArea() const
     {
-        return {10, 34, getWidth() - 20, 36};
+        return {14, 42, getWidth() - 28, 36};
     }
 
     void PrintPanel::paint(juce::Graphics& g)
     {
-        const auto area = getLocalBounds().toFloat();
-        g.setColour(ui::palette::panel);
-        g.fillRoundedRectangle(area, 6.0f);
-        g.setColour(ui::palette::panelEdge);
-        g.drawRoundedRectangle(area.reduced(0.5f), 6.0f, 1.0f);
+        // deck-style.md, "Groups": a wash panel with a 12 px radius, no border; the drop zone a dashed hairline.
+        ui::drawWashPanel(g, getLocalBounds().toFloat());
 
         const auto drop = dropArea().toFloat();
-        g.setColour(dropHighlight ? ui::palette::accent.withAlpha(0.18f) : ui::palette::background.withAlpha(0.6f));
-        g.fillRoundedRectangle(drop, 4.0f);
+        g.setColour(dropHighlight ? ui::tokens::silver.withAlpha(0.16f) : ui::tokens::night.withAlpha(0.35f));
+        g.fillRoundedRectangle(drop, 10.0f);
         const float dashes[] = {5.0f, 4.0f};
-        g.setColour(dropHighlight ? ui::palette::accent : ui::palette::fieldEdge);
+        g.setColour(dropHighlight ? ui::tokens::silver : ui::tokens::line);
         juce::Path outline;
-        outline.addRoundedRectangle(drop.reduced(0.5f), 4.0f);
+        outline.addRoundedRectangle(drop.reduced(0.5f), 10.0f);
         juce::Path dashed;
         juce::PathStrokeType(1.0f).createDashedStroke(dashed, outline, dashes, 2);
         g.fillPath(dashed);
@@ -581,58 +692,88 @@ namespace spool::deck
 
     void PrintPanel::resized()
     {
-        auto area = getLocalBounds().reduced(10, 6);
+        auto area = getLocalBounds().reduced(14, 8);
 
-        auto row = area.removeFromTop(24);
-        title.setBounds(row.removeFromLeft(52));
-        roleCaption.setBounds(row.removeFromLeft(74));
-        role.setBounds(row.removeFromLeft(156));
+        // Role, PRINT ON EXPORT, project, format.
+        auto row = area.removeFromTop(28);
+        title.setBounds(row.removeFromLeft(84));
+        roleCaption.setBounds(row.removeFromLeft(40));
+        role.setBounds(row.removeFromLeft(role.idealWidth() + 8).reduced(0, 1));
+        row.removeFromLeft(14);
+        arm.setBounds(row.removeFromLeft(250).reduced(0, 1));
         row.removeFromLeft(18);
-        projectCaption.setBounds(row.removeFromLeft(52));
+        projectCaption.setBounds(row.removeFromLeft(56));
         project.setBounds(row.removeFromLeft(170));
         row.removeFromLeft(18);
-        formatCaption.setBounds(row.removeFromLeft(66));
-        format.setBounds(row.removeFromLeft(std::min(row.getWidth(), 330)));
+        formatCaption.setBounds(row.removeFromLeft(70));
+        format.setBounds(row.removeFromLeft(std::min(row.getWidth(), 330)).reduced(0, 1));
 
-        area.removeFromTop(4);
-        auto drop = dropArea().reduced(10, 4);
+        // The drop zone, with the file's line in it.
+        area.removeFromTop(6);
+        auto drop = dropArea().reduced(12, 4);
         area.removeFromTop(dropArea().getHeight());
-        dropText.setBounds(drop.removeFromLeft(250));
-        browseButton.setBounds(drop.removeFromLeft(76).reduced(0, 2));
+        dropText.setBounds(drop.removeFromLeft(262));
+        browseButton.setBounds(drop.removeFromLeft(84).reduced(0, 2));
         drop.removeFromLeft(18);
         source.setBounds(drop);
 
-        area.removeFromTop(6);
+        // The file's key, LOCK, which key names the prints, and the tempo suggestions.
+        area.removeFromTop(4);
+        row = area.removeFromTop(22);
+        row.removeFromLeft(12);
+        tempos.setBounds(row.removeFromRight(400));
+        const int keyWidth = std::min(row.getWidth() - 300,
+                                      juce::roundToInt(juce::GlyphArrangement::getStringWidth(keyLine.getFont(), keyLine.getText())) + 10);
+        keyLine.setBounds(row.removeFromLeft(std::max(0, keyWidth)));
+        if (lock.isVisible())
+        {
+            row.removeFromLeft(6);
+            lock.setBounds(row.removeFromLeft(58).reduced(0, 1));
+        }
+        row.removeFromLeft(10);
+        keyNote.setBounds(row);
+
+        // PRINT at the total, and the further speeds.
+        area.removeFromTop(4);
         row = area.removeFromTop(28);
-        printAt.setBounds(row.removeFromLeft(60));
+        printAt.setBounds(row.removeFromLeft(84));
         total.setBounds(row.removeFromLeft(200));
         andCaption.setBounds(row.removeFromLeft(30));
         speeds.setBounds(row.removeFromLeft(176));
         row.removeFromLeft(10);
         printButton.setBounds(row.removeFromLeft(90).reduced(0, 1));
         row.removeFromLeft(6);
-        cancelButton.setBounds(row.removeFromLeft(70).reduced(0, 2));
+        cancelButton.setBounds(row.removeFromLeft(78).reduced(0, 2));
         row.removeFromLeft(10);
         message.setBounds(row);
 
-        area.removeFromTop(6);
+        // The file prints' tiles and the rule note.
+        area.removeFromTop(4);
         for (auto& tile : tiles)
         {
-            row = area.removeFromTop(24);
-            tile.copy.setBounds(row.removeFromRight(78).reduced(0, 1));
-            row.removeFromRight(4);
-            tile.show.setBounds(row.removeFromRight(54).reduced(0, 1));
-            row.removeFromRight(4);
-            tile.drag.setBounds(row.removeFromRight(80).reduced(0, 1));
+            row = area.removeFromTop(22);
+            tile.copy.setBounds(row.removeFromRight(86).reduced(0, 1));
+            row.removeFromRight(6);
+            tile.show.setBounds(row.removeFromRight(62).reduced(0, 1));
+            row.removeFromRight(6);
+            tile.drag.setBounds(row.removeFromRight(84).reduced(0, 1));
             row.removeFromRight(10);
             tile.detail.setBounds(row.removeFromRight(300));
-            tile.name.setBounds(row);
+            tile.name.setBounds(row.withTrimmedLeft(12));
         }
-        tiles[0].note.setBounds(area.removeFromTop(18));
+        tiles[0].note.setBounds(area.removeFromTop(16).withTrimmedLeft(12));
         tiles[1].note.setBounds({});
         tiles[2].note.setBounds({});
-        row = area.removeFromTop(20);
+
+        // The export's print, the pre-fader line, the folder.
+        area.removeFromTop(4);
+        for (auto& line : exportTile)
+            line.setBounds(area.removeFromTop(16).withTrimmedLeft(12));
+        area.removeFromTop(2);
+        preFader.setBounds(area.removeFromTop(16).withTrimmedLeft(12));
+        area.removeFromTop(2);
+        row = area.removeFromTop(18);
         partials.setBounds(row.removeFromRight(360));
-        folder.setBounds(row);
+        folder.setBounds(row.withTrimmedLeft(12));
     }
 }

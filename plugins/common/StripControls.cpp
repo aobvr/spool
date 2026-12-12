@@ -11,87 +11,120 @@ namespace spool::common::ui
     {
         switch (tone)
         {
-        case strip::Tone::Normal: return palette::text;
-        case strip::Tone::Dim: return palette::dim;
-        case strip::Tone::Accent: return palette::accent;
-        case strip::Tone::Good: return palette::good;
-        case strip::Tone::Warning: return palette::warning;
-        case strip::Tone::Hint: return palette::hint;
+        case strip::Tone::Normal: return tokens::light;
+        case strip::Tone::Dim: return tokens::steel;
+        case strip::Tone::Accent: return tokens::light;
+        case strip::Tone::Good: return tokens::light;
+        case strip::Tone::Warning: return tokens::red;
+        case strip::Tone::Hint: return tokens::silver;
         }
-        return palette::text;
+        return tokens::light;
     }
 
     juce::Font font(float height, bool bold)
     {
-        return juce::Font(juce::FontOptions(height, bold ? juce::Font::bold : juce::Font::plain));
+        return styleFont(bold ? Face::SemiBold : Face::Regular, height);
+    }
+
+    juce::Font valueFont(float height)
+    {
+        return styleFont(Face::Medium, height, 0.0f, true);
+    }
+
+    juce::Font displayFont(float height)
+    {
+        return styleFont(Face::Display, height, -0.03f, true);
     }
 
     StripLookAndFeel::StripLookAndFeel()
     {
-        setColour(juce::ResizableWindow::backgroundColourId, palette::background);
-        setColour(juce::Label::textColourId, palette::text);
+        setColour(juce::ResizableWindow::backgroundColourId, tokens::night);
+        setColour(juce::Label::textColourId, tokens::light);
         setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
         setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
-        setColour(juce::Label::textWhenEditingColourId, palette::text);
-        setColour(juce::Label::backgroundWhenEditingColourId, palette::field);
-        setColour(juce::Label::outlineWhenEditingColourId, palette::accent);
-        setColour(juce::TextEditor::backgroundColourId, palette::field);
-        setColour(juce::TextEditor::textColourId, palette::text);
-        setColour(juce::TextEditor::highlightColourId, palette::accent.withAlpha(0.35f));
-        setColour(juce::TextEditor::highlightedTextColourId, palette::text);
-        setColour(juce::TextEditor::outlineColourId, palette::fieldEdge);
-        setColour(juce::TextEditor::focusedOutlineColourId, palette::accent);
-        setColour(juce::CaretComponent::caretColourId, palette::accent);
-        setColour(juce::TextButton::buttonColourId, palette::button);
-        setColour(juce::TextButton::buttonOnColourId, palette::accent);
-        setColour(juce::TextButton::textColourOffId, palette::buttonText);
-        setColour(juce::TextButton::textColourOnId, juce::Colour(0xff17191d));
-        setColour(juce::PopupMenu::backgroundColourId, palette::panel);
-        setColour(juce::PopupMenu::textColourId, palette::text);
-        setColour(juce::PopupMenu::highlightedBackgroundColourId, palette::accent.withAlpha(0.8f));
-        setColour(juce::PopupMenu::highlightedTextColourId, juce::Colour(0xff17191d));
-        setColour(juce::TooltipWindow::backgroundColourId, palette::panel);
-        setColour(juce::TooltipWindow::textColourId, palette::text);
-        setColour(juce::TooltipWindow::outlineColourId, palette::fieldEdge);
+        setColour(juce::Label::textWhenEditingColourId, tokens::light);
+        setColour(juce::Label::backgroundWhenEditingColourId, tokens::wash);
+        setColour(juce::Label::outlineWhenEditingColourId, tokens::silver);
+        setColour(juce::TextEditor::backgroundColourId, tokens::wash);
+        setColour(juce::TextEditor::textColourId, tokens::light);
+        setColour(juce::TextEditor::highlightColourId, tokens::silver.withAlpha(0.30f));
+        setColour(juce::TextEditor::highlightedTextColourId, tokens::light);
+        setColour(juce::TextEditor::outlineColourId, tokens::line);
+        setColour(juce::TextEditor::focusedOutlineColourId, tokens::silver);
+        setColour(juce::CaretComponent::caretColourId, tokens::silver);
+        setColour(juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+        setColour(juce::TextButton::buttonOnColourId, tokens::light);
+        setColour(juce::TextButton::textColourOffId, tokens::steel);
+        setColour(juce::TextButton::textColourOnId, tokens::night);
+        setColour(juce::PopupMenu::backgroundColourId, tokens::raised);
+        setColour(juce::PopupMenu::textColourId, tokens::light);
+        setColour(juce::PopupMenu::headerTextColourId, tokens::slate);
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, tokens::light);
+        setColour(juce::PopupMenu::highlightedTextColourId, tokens::night);
+        setColour(juce::TooltipWindow::backgroundColourId, tokens::raised);
+        setColour(juce::TooltipWindow::textColourId, tokens::light);
+        setColour(juce::TooltipWindow::outlineColourId, tokens::line);
     }
 
-    void StripLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& background,
-                                                bool highlighted, bool down)
+    PillState StripLookAndFeel::pillStateOf(const juce::Button& button, bool highlighted)
     {
-        auto area = button.getLocalBounds().toFloat().reduced(0.5f);
-        juce::Colour fill = background;
         if (!button.isEnabled())
-            fill = fill.withMultipliedAlpha(0.45f);
-        else if (down)
-            fill = fill.brighter(0.25f);
-        else if (highlighted)
-            fill = fill.brighter(0.12f);
-        g.setColour(fill);
-        g.fillRoundedRectangle(area, 4.0f);
-        g.setColour(button.getToggleState() ? fill.brighter(0.2f) : palette::panelEdge.brighter(0.1f));
-        g.drawRoundedRectangle(area, 4.0f, 1.0f);
+            return PillState::Disabled;
+        if (button.getToggleState())
+            return static_cast<bool>(button.getProperties()["armed"]) ? PillState::Armed : PillState::Selected;
+        return highlighted ? PillState::Hovered : PillState::Unselected;
+    }
+
+    void StripLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&, bool highlighted,
+                                                bool down)
+    {
+        // deck-style.md, "Shapes": pills. The shadow of a selected pill reaches 14 px beyond it; JUCE clips it to the
+        // button, which keeps the soft part just under the pill.
+        const auto area = button.getLocalBounds().toFloat().reduced(1.0f);
+        drawPill(g, area, pillStateOf(button, highlighted), down && button.isEnabled());
+    }
+
+    void StripLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
+    {
+        const PillState state = pillStateOf(button, highlighted);
+        juce::Colour colour = tokens::steel;
+        switch (state)
+        {
+        case PillState::Selected:
+        case PillState::Armed: colour = tokens::night; break;
+        case PillState::Hovered: colour = tokens::light; break;
+        case PillState::Disabled: colour = tokens::slate; break;
+        case PillState::Unselected: break;
+        }
+        const juce::Font f = getTextButtonFont(button, button.getHeight());
+        g.setFont(f);
+        g.setColour(colour);
+        const auto area = button.getLocalBounds().reduced(std::max(4, button.getHeight() / 3), 0);
+        g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1, 0.8f);
     }
 
     juce::Font StripLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
     {
+        // Buttons are Inter 600 (deck-style.md, "Type").
         const auto stored = button.getProperties()["fontHeight"];
         const float height = stored.isVoid() ? std::min(14.0f, static_cast<float>(buttonHeight) * 0.6f)
                                              : static_cast<float>(static_cast<double>(stored));
-        return font(height, button.getToggleState());
+        return font(height, true);
     }
 
     void StripLookAndFeel::fillTextEditorBackground(juce::Graphics& g, int width, int height, juce::TextEditor& editor)
     {
         g.setColour(editor.findColour(juce::TextEditor::backgroundColourId));
-        g.fillRoundedRectangle(juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)), 3.0f);
+        g.fillRoundedRectangle(juce::Rectangle<float>(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)),
+                               std::min(10.0f, static_cast<float>(height) * 0.5f));
     }
 
     void StripLookAndFeel::drawTextEditorOutline(juce::Graphics& g, int width, int height, juce::TextEditor& editor)
     {
         const bool focused = editor.hasKeyboardFocus(true) && !editor.isReadOnly();
-        g.setColour(focused ? palette::accent : palette::fieldEdge);
+        g.setColour(focused ? tokens::silver : tokens::line);
         g.drawRoundedRectangle(juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f, static_cast<float>(height) - 1.0f),
-                               3.0f, focused ? 1.5f : 1.0f);
+                               std::min(10.0f, static_cast<float>(height) * 0.5f), 1.0f);
     }
 
     juce::Font StripLookAndFeel::getPopupMenuFont()
@@ -99,13 +132,60 @@ namespace spool::common::ui
         return font(14.0f);
     }
 
+    juce::Font StripLookAndFeel::getLabelFont(juce::Label& label)
+    {
+        return label.getFont();
+    }
+
+    void StripLookAndFeel::drawPopupMenuBackground(juce::Graphics& g, int width, int height)
+    {
+        g.fillAll(tokens::raised);
+        g.setColour(tokens::line);
+        g.drawRect(0, 0, width, height);
+    }
+
+    void StripLookAndFeel::drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height)
+    {
+        const auto area = juce::Rectangle<int>(width, height).toFloat();
+        g.setColour(tokens::raised);
+        g.fillRoundedRectangle(area, 8.0f);
+        g.setColour(tokens::line);
+        g.drawRoundedRectangle(area.reduced(0.5f), 8.0f, 1.0f);
+        g.setColour(tokens::light);
+        g.setFont(font(13.5f));
+        g.drawFittedText(text, juce::Rectangle<int>(width, height).reduced(10, 4), juce::Justification::centredLeft, 3);
+    }
+
+    juce::Rectangle<int> StripLookAndFeel::getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                                           juce::Rectangle<int> parentArea)
+    {
+        const int width = std::min(460, juce::roundToInt(juce::GlyphArrangement::getStringWidth(font(13.5f), tipText)) + 24);
+        const int lines = juce::GlyphArrangement::getStringWidth(font(13.5f), tipText) + 24 > 460 ? 2 : 1;
+        const int height = 12 + 18 * lines;
+        return juce::Rectangle<int>(screenPos.x > parentArea.getCentreX() ? screenPos.x - (width + 12) : screenPos.x + 24,
+                                    screenPos.y > parentArea.getCentreY() ? screenPos.y - (height + 6) : screenPos.y + 6, width, height)
+            .constrainedWithin(parentArea);
+    }
+
     // ---- Caption ----
 
     Caption::Caption(const juce::String& text, float height, bool bold)
         : juce::Label({}, text)
     {
-        setFont(ui::font(height, bold));
-        setColour(juce::Label::textColourId, palette::dim);
+        // A caption in bold is a section heading (deck-style.md: Inter 600, upper case, tracked, slate); otherwise a unit
+        // or a label beside a field (Inter 500, steel).
+        if (bold)
+        {
+            setFont(headingFont(std::min(12.0f, height)));
+            setText(text.toUpperCase(), juce::dontSendNotification);
+            setColour(juce::Label::textColourId, tokens::slate);
+        }
+        else
+        {
+            setFont(styleFont(Face::Medium, height, 0.02f));
+            setColour(juce::Label::textColourId, tokens::steel);
+        }
+        setMinimumHorizontalScale(0.8f);
         setJustificationType(juce::Justification::centredLeft);
         setBorderSize(juce::BorderSize<int>(0, 2, 0, 2));
         setInterceptsMouseClicks(false, false);
@@ -117,9 +197,9 @@ namespace spool::common::ui
     {
         value.setEditable(true, false, false);
         value.setJustificationType(juce::Justification::centred);
-        value.setFont(font(15.0f));
-        value.setBorderSize(juce::BorderSize<int>(1, 4, 1, 4));
-        value.setColour(juce::Label::textColourId, palette::text);
+        value.setFont(valueFont(15.0f));
+        value.setBorderSize(juce::BorderSize<int>(1, 6, 1, 6));
+        value.setColour(juce::Label::textColourId, tokens::light);
         value.onTextChange = [this] {
             if (onCommit)
                 onCommit(value.getText());
@@ -135,7 +215,7 @@ namespace spool::common::ui
         };
         addAndMakeVisible(value);
 
-        tag.setFont(font(11.5f, true));
+        tag.setFont(styleFont(Face::SemiBold, 11.5f, 0.06f));
         tag.setJustificationType(juce::Justification::centredLeft);
         tag.setBorderSize(juce::BorderSize<int>(0, 3, 0, 0));
         tag.setInterceptsMouseClicks(false, false);
@@ -183,7 +263,7 @@ namespace spool::common::ui
 
     void ValueField::setFontHeight(float height)
     {
-        value.setFont(font(height));
+        value.setFont(valueFont(height));
     }
 
     void ValueField::setTooltip(const juce::String& text)
@@ -208,23 +288,30 @@ namespace spool::common::ui
 
     void ValueField::paint(juce::Graphics& g)
     {
+        // deck-style.md, "Shapes": a wash fill, a 1 px line outline, a 10 px radius; silver while typing.
         const auto box = value.getBounds().toFloat().reduced(0.5f);
+        const float radius = std::min(10.0f, box.getHeight() * 0.5f);
         if (editable)
         {
-            g.setColour(palette::field);
-            g.fillRoundedRectangle(box, 3.0f);
-            g.setColour(palette::fieldEdge);
-            g.drawRoundedRectangle(box, 3.0f, 1.0f);
+            g.setColour(tokens::wash);
+            g.fillRoundedRectangle(box, radius);
+            g.setColour(value.isBeingEdited() ? tokens::silver : tokens::line);
+            g.drawRoundedRectangle(box, radius, 1.0f);
         }
         if (value.getText().isEmpty() && placeholder.isNotEmpty() && !value.isBeingEdited())
         {
-            g.setColour(palette::faint);
+            g.setColour(tokens::slate);
             g.setFont(font(13.0f));
             g.drawFittedText(placeholder, value.getBounds().reduced(4, 0), juce::Justification::centred, 1);
         }
     }
 
     // ---- ChoiceButtons ----
+
+    namespace
+    {
+        constexpr int kChoiceGap = 6;  // between the pills of a row
+    }
 
     ChoiceButtons::ChoiceButtons(const juce::StringArray& labels, float fontHeightIn)
         : fontHeight(fontHeightIn)
@@ -280,24 +367,24 @@ namespace spool::common::ui
     {
         int width = 0;
         for (auto* button : buttons)
-            width += juce::roundToInt(juce::GlyphArrangement::getStringWidth(font(fontHeight, true), button->getButtonText())) + 18;
-        return width + 3 * std::max(0, buttons.size() - 1);
+            width += juce::roundToInt(juce::GlyphArrangement::getStringWidth(font(fontHeight, true), button->getButtonText())) + 22;
+        return width + kChoiceGap * std::max(0, buttons.size() - 1);
     }
 
     void ChoiceButtons::resized()
     {
         // Each button as wide as its text, the spare width shared out.
         auto area = getLocalBounds();
-        const int gaps = 3 * std::max(0, buttons.size() - 1);
+        const int gaps = kChoiceGap * std::max(0, buttons.size() - 1);
         const int natural = idealWidth() - gaps;
         const int spare = std::max(0, area.getWidth() - gaps - natural);
         int x = area.getX();
         for (int i = 0; i < buttons.size(); ++i)
         {
-            const int text = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font(fontHeight, true), buttons[i]->getButtonText())) + 18;
+            const int text = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font(fontHeight, true), buttons[i]->getButtonText())) + 22;
             const int width = text + spare / std::max(1, buttons.size());
             buttons[i]->setBounds(x, area.getY(), width, area.getHeight());
-            x += width + 3;
+            x += width + kChoiceGap;
         }
     }
 
@@ -305,9 +392,12 @@ namespace spool::common::ui
 
     namespace
     {
-        constexpr float kEndLabelWidth = 40.0f;
-        constexpr float kValueTextHeight = 17.0f;
-        constexpr float kTrackHeight = 8.0f;
+        // The fader is the site's ruler (deck-style.md, "The axis motif"): the value over the thumb, the line, its ticks
+        // and their labels 19 px below it. The line's ends sit kSideInset in from the edges so the end labels fit.
+        constexpr float kSideInset = 18.0f;
+        constexpr float kValueTextHeight = 18.0f;
+        constexpr float kLineBelowText = 12.0f;
+        constexpr float kThumbSize = 12.0f;
 
         void hatch(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour colour)
         {
@@ -315,7 +405,18 @@ namespace spool::common::ui
             g.reduceClipRegion(area.toNearestInt());
             g.setColour(colour);
             for (float x = area.getX() - area.getHeight(); x < area.getRight(); x += 6.0f)
-                g.drawLine(x, area.getBottom(), x + area.getHeight(), area.getY(), 1.4f);
+                g.drawLine(x, area.getBottom(), x + area.getHeight(), area.getY(), 1.0f);
+        }
+
+        // "+5", "-2.5", "0" for the ruler's labels.
+        juce::String percentLabel(double value)
+        {
+            if (std::abs(value) < 1e-9)
+                return "0";
+            juce::String text(std::abs(value), std::abs(value - std::round(value)) < 1e-9 ? 0 : 2);
+            if (text.containsChar('.'))
+                text = text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+            return (value > 0.0 ? "+" : "-") + text;
         }
     }
 
@@ -380,12 +481,17 @@ namespace spool::common::ui
         repaint();
     }
 
+    float StripFader::lineY() const
+    {
+        return std::min(kValueTextHeight + kLineBelowText, static_cast<float>(getHeight()) - 14.0f);
+    }
+
     juce::Rectangle<float> StripFader::trackArea() const
     {
-        auto area = getLocalBounds().toFloat();
-        area.removeFromTop(kValueTextHeight);
-        area = area.withTrimmedLeft(kEndLabelWidth).withTrimmedRight(kEndLabelWidth);
-        return area.withSizeKeepingCentre(area.getWidth(), std::min(area.getHeight(), 20.0f));
+        // Where a press takes the fader: the line's length, a thumb's height around it.
+        const float y = lineY();
+        const float width = std::max(10.0f, static_cast<float>(getWidth()) - 2.0f * kSideInset);
+        return {kSideInset, y - 10.0f, width, 20.0f};
     }
 
     float StripFader::xForPercent(double percent) const
@@ -405,69 +511,47 @@ namespace spool::common::ui
     void StripFader::paint(juce::Graphics& g)
     {
         const auto track = trackArea();
-        const float mid = track.getCentreY();
-        const auto bar = juce::Rectangle<float>(track.getX(), mid - kTrackHeight * 0.5f, track.getWidth(), kTrackHeight);
+        const float y = lineY();
+        const auto band = juce::Rectangle<float>(track.getX(), y - 9.0f, track.getWidth(), 21.0f);
 
-        // The track, and the parts that cannot be reached or honoured.
-        g.setColour(palette::field);
-        g.fillRoundedRectangle(bar, 3.0f);
+        // The parts that cannot be reached (the parameter's floor) or honoured now (6.6.3, 8.8: the warning colour).
         if (unreachableBelow > low)
-        {
-            const float x = xForPercent(unreachableBelow);
-            hatch(g, track.withRight(x), palette::faint);
-        }
+            hatch(g, band.withRight(xForPercent(unreachableBelow)), tokens::slate);
         if (shadeTo > shadeFrom)
         {
             const float x0 = xForPercent(std::max(shadeFrom, low));
             const float x1 = xForPercent(std::min(shadeTo, high));
             if (x1 > x0)
             {
-                const auto shaded = juce::Rectangle<float>(x0, track.getY(), x1 - x0, track.getHeight());
-                g.setColour(palette::warning.withAlpha(0.12f));
+                const auto shaded = band.withLeft(x0).withRight(x1);
+                g.setColour(tokens::red.withAlpha(0.10f));
                 g.fillRect(shaded);
-                hatch(g, shaded, palette::warning.withAlpha(0.55f));
+                hatch(g, shaded, tokens::red.withAlpha(0.45f));
             }
         }
-        g.setColour(palette::fieldEdge);
-        g.drawRoundedRectangle(bar, 3.0f, 1.0f);
 
-        // Ticks: the ends, 0 when it is inside, and quarters.
-        g.setColour(palette::faint);
-        for (int i = 1; i < 4; ++i)
-        {
-            const float x = track.getX() + track.getWidth() * static_cast<float>(i) / 4.0f;
-            g.drawVerticalLine(juce::roundToInt(x), track.getY() + 3.0f, track.getY() + 6.0f);
-            g.drawVerticalLine(juce::roundToInt(x), track.getBottom() - 6.0f, track.getBottom() - 3.0f);
-        }
-        if (low < 0.0 && high > 0.0)
-        {
-            const float zero = xForPercent(0.0);
-            g.setColour(palette::dim);
-            g.fillRect(juce::Rectangle<float>(zero - 1.0f, track.getY(), 2.0f, track.getHeight()));
-        }
+        // The ruler: the range's ends and its major steps labelled, minor ticks between.
+        const auto ticks = rulerTicks(low, high, 4, [this](double v) {
+            if (std::abs(v - low) < 1e-9 && lowText.isNotEmpty())
+                return lowText;
+            if (std::abs(v - high) < 1e-9 && highText.isNotEmpty())
+                return highText;
+            return percentLabel(v);
+        });
+        drawRuler(g, track.getX(), track.getRight(), y, low, high, ticks, 11.5f);
 
-        // The end labels.
-        g.setColour(palette::dim);
-        g.setFont(font(13.0f));
-        g.drawText(lowText, juce::Rectangle<float>(0.0f, track.getY(), kEndLabelWidth - 4.0f, track.getHeight()),
-                   juce::Justification::centredRight);
-        g.drawText(highText, juce::Rectangle<float>(track.getRight() + 4.0f, track.getY(), kEndLabelWidth - 4.0f, track.getHeight()),
-                   juce::Justification::centredLeft);
-
-        // The thumb, at the value; dimmed at an end when the value lies outside the range.
+        // The thumb: a silver square on the line; steel at an end when the value lies outside the range.
         const bool inside = current >= low && current <= high;
         const float x = xForPercent(current);
-        const auto thumb = juce::Rectangle<float>(x - 4.0f, track.getY(), 8.0f, track.getHeight());
-        g.setColour(inside ? palette::accent : palette::dim);
-        g.fillRoundedRectangle(thumb, 2.0f);
-        g.setColour(palette::background);
-        g.drawVerticalLine(juce::roundToInt(x), thumb.getY() + 3.0f, thumb.getBottom() - 3.0f);
+        g.setColour(tokens::night);
+        g.fillRect(juce::Rectangle<float>(kThumbSize + 4.0f, kThumbSize + 4.0f).withCentre({x, y + 0.5f}));
+        drawSilverSquare(g, {x, y + 0.5f}, kThumbSize, inside ? tokens::silver : tokens::steel);
 
         // The value, over the thumb, kept inside the component.
-        g.setFont(font(14.0f, true));
+        g.setFont(styleFont(Face::SemiBold, 14.5f, 0.0f, true));
         const float textWidth = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), valueText) + 12.0f;
         const float left = std::clamp(x - textWidth * 0.5f, 0.0f, std::max(0.0f, static_cast<float>(getWidth()) - textWidth));
-        g.setColour(inside ? palette::text : palette::dim);
+        g.setColour(inside ? tokens::light : tokens::steel);
         g.drawText(valueText, juce::Rectangle<float>(left, 0.0f, textWidth, kValueTextHeight), juce::Justification::centred);
     }
 
@@ -566,7 +650,8 @@ namespace spool::common::ui
         {
             auto& button = answerButtons[i];
             button.getProperties().set("fontHeight", 14.0f);
-            button.setColour(juce::TextButton::buttonColourId, palette::accent.withAlpha(0.25f));
+            button.setClickingTogglesState(false);
+            button.setToggleState(true, juce::dontSendNotification);  // drawn as a selected pill: the answers lead
             button.onClick = [this, i] { answer(i); };
             addChildComponent(button);
         }
@@ -617,18 +702,19 @@ namespace spool::common::ui
 
     void QuestionBox::paint(juce::Graphics& g)
     {
-        g.fillAll(juce::Colours::black.withAlpha(0.55f));
+        g.fillAll(tokens::night.withAlpha(0.72f));
         const auto box = boxArea().toFloat();
-        g.setColour(palette::panel);
-        g.fillRoundedRectangle(box, 8.0f);
-        g.setColour(palette::accent);
-        g.drawRoundedRectangle(box.reduced(0.5f), 8.0f, 1.5f);
+        juce::Path outline;
+        outline.addRoundedRectangle(box, 12.0f);
+        juce::DropShadow(juce::Colours::black.withAlpha(0.35f), 24, {0, 8}).drawForPath(g, outline);
+        g.setColour(tokens::raised);
+        g.fillPath(outline);
+        g.setColour(tokens::line);
+        g.drawRoundedRectangle(box.reduced(0.5f), 12.0f, 1.0f);
 
-        auto text = box.reduced(18.0f, 14.0f);
-        g.setColour(palette::dim);
-        g.setFont(font(12.5f, true));
-        g.drawText(titleText, text.removeFromTop(16.0f), juce::Justification::centredLeft);
-        g.setColour(palette::text);
+        auto text = box.reduced(20.0f, 14.0f);
+        drawHeading(g, titleText, text.removeFromTop(16.0f));
+        g.setColour(tokens::light);
         g.setFont(font(16.0f, true));
         g.drawFittedText(questionText, text.removeFromTop(30.0f).toNearestInt(), juce::Justification::centredLeft, 2);
     }
