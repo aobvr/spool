@@ -4,8 +4,14 @@
 //
 // The Deck is in TAPE at -119.44 c in the MASTER role throughout, so TAPE's output visibly differs from the delayed
 // input, and "MASTER behaviour" (the delayed input, bit for bit) shows in the audio.
+//
+// deck.11.print (T3.05): the armed export print without the flag (6.8.3, 6.8.4). A render found at once on the message
+// thread is captured from its first block, its head from the PPQ (no presentation latency came); one found only by its
+// speed, 2 s in, has lost its head and makes no print, and the tile says why.
 
-#include "deck_support.h"
+#include "deck_export_support.h"
+
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace deckscenario;
 
@@ -102,6 +108,67 @@ TEST_CASE("deck.11", "[fakehost-deck]")
     }
 
     CHECK(host.release());
+    host.unload();
+    CHECK(host.errors().empty());
+    CHECK(host.juceAssertions() == 0);
+}
+
+TEST_CASE("deck.11.print", "[fakehost-deck]")
+{
+    useLogFolder("deck.11.print");
+    const ExportPlace place("deck.11.print");
+    const double cents = 1200.0 * std::log2(140.0 / 150.0);
+    const std::string project = "deck11";
+    const auto transport = Transport(kFs).tempo(140.0).play();
+    const std::int64_t total = 12 * 48000;
+    const Channels in = noise(static_cast<std::size_t>(total), 0.5, 1114);
+
+    FakeHost host;
+    REQUIRE(host.load(scenario::requireBundle("deck")));
+    const Channel channel(host);
+    // Armed before the prepare (the FIFO is made there), and armed after it (made at once): both capture.
+    const bool armBeforePrepare = GENERATE(true, false);
+    if (armBeforePrepare)
+        channel.settings(place.armedSettings(project));
+    openTape(host, channel, cents);
+    if (!armBeforePrepare)
+        channel.settings(place.armedSettings(project));
+
+    SECTION("process() on the message thread: printed from the first block")
+    {
+        const auto run = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total),
+                                   .threads = ThreadPlan().processOnMessageThread(), .input = InputSource::buffer(in)});
+        INFO(host.report());
+        CHECK(run.ok());
+        CHECK(firstDelayMismatch(run.output, in, kLatency) == -1);
+        REQUIRE(host.release());  // the render ends
+        const DeckStatus s = waitForExport(host, channel);
+        CHECK(s.block.lastRenderDetector == static_cast<int>(RenderDetector::MessageThread));
+        CHECK(s.exportStatus == static_cast<int>(spool::deck::ExportPrintStatus::Done));
+        CHECK(s.exportHead == static_cast<int>(spool::deck::ExportHeadSource::Ppq));
+        CHECK(s.exportHeadFrames == 0);
+        CHECK(s.exportSourceFrames == total);
+        CHECK(s.exportFrames == printFrames(total, 14.0 / 15.0));
+        const auto files = place.files(project);
+        REQUIRE(files.size() == 1);
+        CAPTURE(ExportPlace::utf8(files[0].filename()));
+        CHECK(ExportPlace::utf8(files[0].filename()).find(" [140-130.667bpm -119c") != std::string::npos);
+    }
+
+    SECTION("faster than real time only: no print, and the tile says why")
+    {
+        const auto run = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total),
+                                   .input = InputSource::buffer(in)});
+        CHECK(run.ok());
+        REQUIRE(host.release());
+        const DeckStatus s = waitForExport(host, channel, std::chrono::seconds(10));
+        CHECK(s.block.lastRenderDetector == static_cast<int>(RenderDetector::FastCalls));
+        CHECK(s.exportStatus == static_cast<int>(spool::deck::ExportPrintStatus::Skipped));
+        CHECK(place.files(project).empty());
+        host.idle(std::chrono::milliseconds(100));
+        CHECK(logged(host, "skipped: no print: the export was recognised only from its speed"));
+    }
+
     host.unload();
     CHECK(host.errors().empty());
     CHECK(host.juceAssertions() == 0);

@@ -1,0 +1,287 @@
+// DESIGN 13.4 #12 (PLAN T3.05): capture end and lifetime.
+// Pass: a 3 s pause in offline calls does not end the capture; a forced length mismatch gives PRINT INCOMPLETE; the Deck
+// destroyed 10 ms after a render and during a file print leaves complete prints and joined threads; the Spool module
+// unloaded with the process kept alive for 10 s (nothing of it runs on).
+//
+// "Complete" (decided 2026-12-11): the destroyed Deck finishes the print being written, then joins its threads, so no
+// .partial.wav is left. A pause provisionally finalises the print after 2 s (6.8.3 step 6), and the print is written
+// again, longer, when the render goes on. The length check compares each playing block's PPQ with the one before it:
+// a transport that jumps a bar during the render leaves the print a bar short, PRINT INCOMPLETE, with a notification.
+
+#include "deck_export_support.h"
+
+#include <tlhelp32.h>
+
+#include <format>
+#include <thread>
+
+using namespace deckscenario;
+
+namespace
+{
+    constexpr std::int64_t kHead = 4800;
+    const double kCents = 1200.0 * std::log2(150.0 / 140.0);
+    constexpr double kRate = 15.0 / 14.0;
+
+    // The threads this process has now.
+    int processThreads()
+    {
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+            return -1;
+        THREADENTRY32 entry{};
+        entry.dwSize = sizeof(entry);
+        int count = 0;
+        for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry))
+            count += entry.th32OwnerProcessID == GetCurrentProcessId() ? 1 : 0;
+        CloseHandle(snapshot);
+        return count;
+    }
+
+    // Whether a module of this name is loaded in the process.
+    bool moduleLoaded(const wchar_t* name)
+    {
+        return GetModuleHandleW(name) != nullptr;
+    }
+
+    // An armed Deck in TAPE at +119.44 c with its ring, released, ready for a render's offline prepare.
+    void armed(FakeHost& host, const Channel& channel, const ExportPlace& place, const std::string& project)
+    {
+        channel.settings(place.armedSettings(project));
+        channel.command(TestCommand::SetSpeedCents, kCents);
+        channel.command(TestCommand::SetMode, 1.0);
+        REQUIRE(host.prepare({.sampleRate = kFs, .maxBlock = 512}));
+        REQUIRE(channel.waitForRing(host));
+        REQUIRE(host.release());
+    }
+
+    Channels partials(const Partials& p, std::int64_t total)
+    {
+        Channels out(2, std::vector<float>(static_cast<std::size_t>(total)));
+        for (int c = 0; c < 2; ++c)
+            for (std::int64_t n = 0; n < total; ++n)
+                out[static_cast<std::size_t>(c)][static_cast<std::size_t>(n)] = static_cast<float>(p.at(c, static_cast<double>(n)));
+        return out;
+    }
+
+    std::size_t partialsIn(const std::vector<std::filesystem::path>& files)
+    {
+        std::size_t n = 0;
+        for (const auto& f : files)
+            n += ExportPlace::utf8(f.filename()).find(".partial.wav") != std::string::npos ? 1u : 0u;
+        return n;
+    }
+
+    // Measured on 2026-12-12: rms -134.9 and -136.6 dB against the exact signal (deck.10.print: -137.6 dB); the worst
+    // plus 1 dB, to the tenth above.
+    constexpr double kMaxPrintRmsDb = -133.9;
+}
+
+TEST_CASE("deck.12", "[fakehost-deck]")
+{
+    useLogFolder("deck.12");
+    const ExportPlace place("deck.12");
+    const auto transport = flRender(kHead);
+
+    SECTION("a 3 s pause in offline calls does not end the capture")
+    {
+        const std::string project = "pause";
+        const std::int64_t total = kHead + 15 * 48000;
+        const Partials signal = makePartials(static_cast<double>(total), 0.2, 1201, static_cast<double>(kHead) + 4800.0);
+        const Channels in = partials(signal, total);
+        const std::int64_t first = kHead + 11 * 48000;
+
+        FakeHost host;
+        REQUIRE(host.load(scenario::requireBundle("deck")));
+        const Channel channel(host);
+        armed(host, channel, place, project);
+        REQUIRE(presentationLatency(host, static_cast<std::uint32_t>(kHead)));
+        REQUIRE(host.prepare({.sampleRate = kFs, .maxBlock = 512, .offline = true}));
+        const BlockPlan all = BlockPlan::flLike(transport, total);
+        // The first 11 s of the song, cut at a block edge.
+        std::int64_t cut = 0;
+        for (const auto size : all.audioBlockSizes())
+        {
+            if (cut >= first)
+                break;
+            cut += static_cast<std::int64_t>(size);
+        }
+        const auto before = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, cut),
+                                      .input = InputSource::buffer(in)});
+        INFO(host.report());
+        REQUIRE(before.ok());
+
+        // 3 s without a call (a slow plugin elsewhere in the render): the render goes on, and after 2 s the print so far
+        // is there, provisionally, complete as a file.
+        host.idle(std::chrono::milliseconds(3000));
+        DeckStatus s = channel.status();
+        CHECK(s.block.rendering == 1);
+        CHECK(s.exportStatus == static_cast<int>(spool::deck::ExportPrintStatus::Capturing));
+        CHECK(s.exportProvisional == 1);
+        CHECK(s.exportFrames == printFrames(cut - kHead, kRate));
+        auto files = place.files(project);
+        CHECK(files.size() == 2);  // the provisional print and the stream it is written from
+        CHECK(partialsIn(files) == 1);
+
+        // The render goes on to its end: the print is written again, whole.
+        const auto after = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total - cut),
+                                     .input = InputSource::buffer(in), .startSample = cut});
+        REQUIRE(after.ok());
+        REQUIRE(host.release());
+        s = waitForExport(host, channel);
+        CHECK(s.exportStatus == static_cast<int>(spool::deck::ExportPrintStatus::Done));
+        CHECK(s.exportProvisional == 0);
+        CHECK(s.exportSourceFrames == total - kHead);
+        CHECK(s.exportFrames == printFrames(total - kHead, kRate));
+        files = place.files(project);
+        REQUIRE(files.size() == 1);
+        const PrintCheck print = againstExact(files[0], signal, kRate, kHead);
+        CAPTURE(print.residual.rmsDbRelative());
+        CHECK(static_cast<std::int64_t>(print.frames) == s.exportFrames);
+        CHECK(print.residual.rmsDbRelative() <= kMaxPrintRmsDb);
+        host.idle(std::chrono::milliseconds(100));
+        CHECK(logged(host, "provisional print"));
+        host.unload();
+        CHECK(host.errors().empty());
+    }
+
+    SECTION("a forced length mismatch gives PRINT INCOMPLETE")
+    {
+        // The host's PPQ jumps a bar ahead at bar 9 (the audio of that bar never comes): the print is a bar short.
+        const std::string project = "jump";
+        const double beat = 60.0 * kFs / 140.0;
+        const auto jumped = flRender(kHead).seek(kHead + static_cast<std::int64_t>(std::llround(32.0 * beat)), 36.0);
+        const std::int64_t total = kHead + 20 * 48000;
+        const Channels in = noise(static_cast<std::size_t>(total), 0.3, 1202);
+
+        FakeHost host;
+        REQUIRE(host.load(scenario::requireBundle("deck")));
+        const Channel channel(host);
+        armed(host, channel, place, project);
+        REQUIRE(presentationLatency(host, static_cast<std::uint32_t>(kHead)));
+        REQUIRE(host.prepare({.sampleRate = kFs, .maxBlock = 512, .offline = true}));
+        const auto run = host.run({.transport = &jumped, .blocks = BlockPlan::flLike(jumped, total), .input = InputSource::buffer(in)});
+        INFO(host.report());
+        CHECK(run.ok());
+        REQUIRE(host.release());
+        const DeckStatus s = waitForExport(host, channel);
+        CHECK(s.exportStatus == static_cast<int>(spool::deck::ExportPrintStatus::Incomplete));
+        CAPTURE(s.exportMissingFrames);
+        CHECK(std::abs(s.exportMissingFrames - 82286) <= 1);
+        host.idle(std::chrono::milliseconds(200));
+        CHECK(logged(host, "PRINT INCOMPLETE: 1.71 s missing at bar 9 (a jump in the PPQ)"));
+        CHECK(logged(host, "notification"));
+        // The print is there, complete as a file.
+        const auto files = place.files(project);
+        REQUIRE(files.size() == 1);
+        CHECK(spool::testaudio::readWav(files[0]).headerComplete);
+        host.unload();
+        CHECK(host.errors().empty());
+    }
+
+    SECTION("destroyed 10 ms after a render, then the module unloaded with the process alive for 10 s")
+    {
+        const std::string project = "destroy";
+        const std::int64_t total = kHead + 60 * 48000;
+        const Partials signal = makePartials(static_cast<double>(total), 0.2, 1203, static_cast<double>(kHead) + 4800.0);
+        const Channels in = partials(signal, total);
+        const int threadsBefore = processThreads();
+        {
+            FakeHost host;
+            REQUIRE(host.load(scenario::requireBundle("deck")));
+            const Channel channel(host);
+            armed(host, channel, place, project);
+            REQUIRE(presentationLatency(host, static_cast<std::uint32_t>(kHead)));
+            REQUIRE(host.prepare({.sampleRate = kFs, .maxBlock = 512, .offline = true}));
+            const auto run = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total), .input = InputSource::buffer(in)});
+            INFO(host.report());
+            REQUIRE(run.ok());
+            REQUIRE(host.release());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            host.unload();  // the Deck is destroyed and the module unloaded: the print being written is finished first
+            CHECK(host.errors().empty());
+        }
+        // The print is complete right after the unload: nothing was left to finish later.
+        auto files = place.files(project);
+        REQUIRE(files.size() == 1);
+        CHECK(partialsIn(files) == 0);
+        const auto bytes = std::filesystem::file_size(files[0]);
+        const PrintCheck print = againstExact(files[0], signal, kRate, kHead);
+        CAPTURE(print.residual.rmsDbRelative());
+        CHECK(print.headerComplete);
+        CHECK(static_cast<std::int64_t>(print.frames) == printFrames(total - kHead, kRate));
+        CHECK(print.residual.rmsDbRelative() <= kMaxPrintRmsDb);
+
+        // 10 s with the module gone: no thread of it runs on (one would crash this process), none is left, and the print
+        // does not change.
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        const int threadsAfter = processThreads();
+        CAPTURE(threadsBefore, threadsAfter);
+        CHECK(threadsAfter <= threadsBefore);
+        files = place.files(project);
+        REQUIRE(files.size() == 1);
+        CHECK(std::filesystem::file_size(files[0]) == bytes);
+    }
+
+    SECTION("destroyed during a file print")
+    {
+        // The development builds' file-print hook (deck.13's): a 3:00 source printed at 15/14 from prepareToPlay.
+        const auto dir = place.dir / "file print";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir);
+        const auto source = dir / "export 3m00.wav";
+        {
+            spool::testaudio::Audio audio;
+            audio.sampleRate = kFs;
+            const Channels x = noise(180 * 48000, 0.25, 1204);
+            for (const auto& c : x)
+                audio.channels.emplace_back(c.begin(), c.end());
+            spool::testaudio::writeWav(source, audio, spool::testaudio::SampleFormat::Float32);
+        }
+        const auto request = dir / "request.txt";
+        const auto prints = dir / "prints";
+        {
+            std::ofstream out(request, std::ios::binary);
+            out << "source=" << ExportPlace::utf8(source) << "\nfolder=" << ExportPlace::utf8(prints)
+                << "\nproject=file\nsourceBpm=140\nformat=float32\novers=trim\n"
+                << std::format("speeds={},{}", kCents, -kCents) << "\nresult=" << ExportPlace::utf8(dir / "result.txt") << "\n";
+        }
+        REQUIRE(SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", request.c_str()));
+        const int threadsBefore = processThreads();
+        {
+            FakeHost host;
+            REQUIRE(host.load(scenario::requireBundle("deck")));
+            REQUIRE(host.prepare({}));
+            // Wait until the first speed is being written (its partial is there), then destroy the Deck.
+            bool writing = false;
+            for (int i = 0; i < 2000 && !writing; ++i)
+            {
+                host.idle(std::chrono::milliseconds(5));
+                std::error_code e;
+                for (const auto& entry : std::filesystem::directory_iterator(prints / "file", e))
+                    writing = writing || ExportPlace::utf8(entry.path().filename()).find(".partial.wav") != std::string::npos;
+            }
+            SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", nullptr);
+            REQUIRE(writing);
+            REQUIRE(host.release());
+            host.unload();
+            CHECK(host.errors().empty());
+        }
+        // The print being written was finished; the second speed never started; no partial is left.
+        std::vector<std::filesystem::path> files;
+        for (const auto& entry : std::filesystem::directory_iterator(prints / "file"))
+            files.push_back(entry.path());
+        REQUIRE(files.size() == 1);
+        CHECK(partialsIn(files) == 0);
+        CHECK(ExportPlace::utf8(files[0].filename()).find("[140-150bpm +119c]") != std::string::npos);
+        const auto wav = spool::testaudio::readWav(files[0]);
+        CHECK(wav.headerComplete);
+        CHECK(wav.audio.frames() == 8064000u);
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        CHECK(processThreads() <= threadsBefore);
+        CHECK_FALSE(std::filesystem::exists(dir / "result.txt"));  // the hook's last job was dropped with the Deck
+    }
+
+    CHECK_FALSE(moduleLoaded(L"Spool Deck (dev).vst3"));
+}

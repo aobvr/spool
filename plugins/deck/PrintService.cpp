@@ -6,14 +6,24 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <limits>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace spool::deck
 {
     namespace
     {
-        // Frames decoded and resampled at a time: about a millisecond of work, so a cancel or the destructor is
-        // answered within milliseconds.
+        // Frames decoded and resampled at a time: about a millisecond of work, so a cancel is answered within
+        // milliseconds.
         constexpr int kPieceFrames = 65536;
         constexpr std::uint32_t kMaxSampleRate = 768000;
 
@@ -81,24 +91,703 @@ namespace spool::deck
             default: return {};
             }
         }
+
+        // ---- the export capture's helpers ----
+
+        // An absolute path with the \\?\ prefix, so paths longer than MAX_PATH work (as PrintFile does).
+        std::wstring win32Path(const std::filesystem::path& path)
+        {
+            std::error_code ec;
+            std::filesystem::path full = std::filesystem::absolute(path, ec);
+            if (ec)
+                full = path;
+            std::wstring w = full.lexically_normal().native();
+            std::replace(w.begin(), w.end(), L'/', L'\\');
+            if (w.rfind(L"\\\\?\\", 0) == 0)
+                return w;
+            if (w.rfind(L"\\\\", 0) == 0)
+                return L"\\\\?\\UNC\\" + w.substr(2);
+            return L"\\\\?\\" + w;
+        }
+
+        void put16(unsigned char* p, std::uint32_t v)
+        {
+            p[0] = static_cast<unsigned char>(v);
+            p[1] = static_cast<unsigned char>(v >> 8);
+        }
+
+        void put32(unsigned char* p, std::uint32_t v)
+        {
+            for (int i = 0; i < 4; ++i)
+                p[i] = static_cast<unsigned char>(v >> (8 * i));
+        }
+
+        // The capture's stream: the resample as 32-bit float in <stem>.partial.wav, appended as it comes and read back
+        // when the print is written (6.8.3). Its header keeps placeholder sizes, as PrintFile's partials do, so a crash
+        // leaves a partial the Print panel lists as incomplete (6.8.1). The header is PrintFile's float header: 58 bytes,
+        // WAVE_FORMAT_IEEE_FLOAT with an 18-byte fmt chunk and a fact chunk.
+        class StreamFile final : public print::FrameSink
+        {
+        public:
+            static constexpr std::uint32_t kHeaderBytes = 58;
+
+            ~StreamFile() override { remove(); }
+
+            bool open(const std::filesystem::path& folder, const std::string& stemUtf8, std::uint32_t rate, int channels)
+            {
+                channels_ = channels;
+                frameBytes_ = static_cast<std::size_t>(4 * channels);
+                for (int n = 1; n <= print::PrintFile::kMaxCounter; ++n)
+                {
+                    const std::filesystem::path path = print::partialName(folder, stemUtf8, n);
+                    const HANDLE h = CreateFileW(win32Path(path).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h != INVALID_HANDLE_VALUE)
+                    {
+                        handle_ = h;
+                        path_ = path;
+                        break;
+                    }
+                    const DWORD e = GetLastError();
+                    if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
+                    {
+                        error = "could not create " + print::utf8FromPath(path) + " (error " + std::to_string(e) + ")";
+                        return false;
+                    }
+                }
+                if (handle_ == INVALID_HANDLE_VALUE)
+                {
+                    error = "no free name for " + stemUtf8;
+                    return false;
+                }
+                unsigned char header[kHeaderBytes] = {};
+                const auto blockAlign = static_cast<std::uint32_t>(frameBytes_);
+                std::memcpy(header, "RIFF", 4);
+                std::memcpy(header + 8, "WAVE", 4);
+                std::memcpy(header + 12, "fmt ", 4);
+                put32(header + 16, 18);
+                put16(header + 20, 3);  // WAVE_FORMAT_IEEE_FLOAT
+                put16(header + 22, static_cast<std::uint32_t>(channels));
+                put32(header + 24, rate);
+                put32(header + 28, rate * blockAlign);
+                put16(header + 32, blockAlign);
+                put16(header + 34, 32);
+                put16(header + 36, 0);  // cbSize
+                std::memcpy(header + 38, "fact", 4);
+                put32(header + 42, 4);
+                std::memcpy(header + 50, "data", 4);
+                buffer_.resize(std::size_t{1} << 20);
+                std::memcpy(buffer_.data(), header, kHeaderBytes);
+                fill_ = kHeaderBytes;
+                return flush();
+            }
+
+            bool write(const float* const* ch, int frames) override
+            {
+                if (handle_ == INVALID_HANDLE_VALUE)
+                    return false;
+                for (int n = 0; n < frames; ++n)
+                {
+                    if (fill_ + frameBytes_ > buffer_.size() && !flush())
+                        return false;
+                    for (int c = 0; c < channels_; ++c)
+                    {
+                        std::memcpy(buffer_.data() + fill_, &ch[c][n], 4);
+                        fill_ += 4;
+                    }
+                }
+                frames_ += frames;
+                return true;
+            }
+
+            // The buffered bytes to the end of the file.
+            bool flush()
+            {
+                if (handle_ == INVALID_HANDLE_VALUE)
+                    return false;
+                LARGE_INTEGER zero{};
+                if (!SetFilePointerEx(handle_, zero, nullptr, FILE_END))
+                    return fail("could not seek");
+                std::size_t at = 0;
+                while (at < fill_)
+                {
+                    DWORD wrote = 0;
+                    const auto chunk = static_cast<DWORD>(std::min<std::size_t>(fill_ - at, std::size_t{1} << 30));
+                    if (!WriteFile(handle_, buffer_.data() + at, chunk, &wrote, nullptr) || wrote == 0)
+                        return fail("could not write the capture's stream");
+                    at += wrote;
+                }
+                fill_ = 0;
+                return true;
+            }
+
+            // Frames [from, from + count) of what was flushed, one array per channel.
+            bool read(std::int64_t from, int count, float* const* out)
+            {
+                if (handle_ == INVALID_HANDLE_VALUE || count <= 0)
+                    return count == 0;
+                LARGE_INTEGER at{};
+                at.QuadPart = static_cast<LONGLONG>(kHeaderBytes + static_cast<std::uint64_t>(from) * frameBytes_);
+                if (!SetFilePointerEx(handle_, at, nullptr, FILE_BEGIN))
+                    return fail("could not seek");
+                readBuffer_.resize(static_cast<std::size_t>(count) * frameBytes_);
+                std::size_t got = 0;
+                while (got < readBuffer_.size())
+                {
+                    DWORD read = 0;
+                    if (!ReadFile(handle_, readBuffer_.data() + got, static_cast<DWORD>(readBuffer_.size() - got), &read, nullptr)
+                        || read == 0)
+                        return fail("could not read the capture's stream back");
+                    got += read;
+                }
+                const unsigned char* p = readBuffer_.data();
+                for (int n = 0; n < count; ++n)
+                    for (int c = 0; c < channels_; ++c)
+                    {
+                        std::memcpy(&out[c][n], p, 4);
+                        p += 4;
+                    }
+                return true;
+            }
+
+            // Closes the file and deletes it.
+            void remove()
+            {
+                if (handle_ != INVALID_HANDLE_VALUE)
+                {
+                    CloseHandle(handle_);
+                    handle_ = INVALID_HANDLE_VALUE;
+                    DeleteFileW(win32Path(path_).c_str());
+                }
+            }
+
+            [[nodiscard]] bool isOpen() const noexcept { return handle_ != INVALID_HANDLE_VALUE; }
+            [[nodiscard]] std::int64_t frames() const noexcept { return frames_; }
+            [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+            std::string error;
+
+        private:
+            bool fail(const char* what)
+            {
+                if (error.empty())
+                    error = std::string(what) + " (" + print::utf8FromPath(path_) + ", error " + std::to_string(GetLastError()) + ")";
+                return false;
+            }
+
+            HANDLE handle_ = INVALID_HANDLE_VALUE;
+            std::filesystem::path path_;
+            int channels_ = 2;
+            std::size_t frameBytes_ = 8;
+            std::vector<unsigned char> buffer_;
+            std::vector<unsigned char> readBuffer_;
+            std::size_t fill_ = 0;
+            std::int64_t frames_ = 0;
+        };
+
+        // A sink that keeps what it is given (the resample's tail, a few thousand frames at most).
+        class MemorySink final : public print::FrameSink
+        {
+        public:
+            explicit MemorySink(int channels) : out(static_cast<std::size_t>(channels)) {}
+
+            bool write(const float* const* ch, int frames) override
+            {
+                for (std::size_t c = 0; c < out.size(); ++c)
+                    out[c].insert(out[c].end(), ch[c], ch[c] + frames);
+                return true;
+            }
+
+            [[nodiscard]] int frames() const noexcept { return out.empty() ? 0 : static_cast<int>(out[0].size()); }
+
+            std::vector<std::vector<float>> out;
+        };
+
+        juce::String secondsText(double seconds)
+        {
+            return juce::String(seconds, seconds < 10.0 ? 2 : 1);
+        }
+
+        juce::String barText(double bar)
+        {
+            return juce::String(static_cast<juce::int64>(std::floor(bar)));
+        }
     }
 
-    PrintService::PrintService(Config config) : settings_(std::move(config.settingsFile), std::move(config.settingsMutexName))
+    // ---- the capture FIFO (6.8.3 step 3): one writer (the audio thread), one reader (the capture writer) ----
+
+    struct PrintService::CaptureFifo
+    {
+        CaptureFifo(int capacity, double rate) : fifo(capacity), sampleRate(rate)
+        {
+            for (auto& d : data)
+                d.assign(static_cast<std::size_t>(capacity), 0.0f);
+        }
+
+        juce::AbstractFifo fifo;
+        std::vector<float> data[2];
+        double sampleRate;
+    };
+
+    // ---- one capture, on the writer's thread ----
+
+    class PrintService::CaptureJob
+    {
+    public:
+        struct AudioFacts
+        {
+            std::int64_t missing = 0;
+            int jumps = 0;
+            double firstJumpBar = 0.0;
+            std::int64_t dropped = 0;
+            double speedMovedBar = 0.0;
+            std::int64_t firstPlaying = -1;
+            std::int64_t musicalStart = -1;  // source 2's answer, for comparison with source 1
+        };
+
+        CaptureJob(PrintService& service, const CaptureStart& start, const ExportSetup& setup,
+                   std::optional<FormatChoice> choice, const juce::File& defaultFolder)
+            : service_(service), start_(start), setup_(setup), choice_(choice),
+              rate_(static_cast<std::uint32_t>(std::llround(start.sampleRate))), channels_(start.channels == 1 ? 1 : 2),
+              time_(localTimeNow())
+        {
+            const juce::File root = setup_.folder == juce::File() ? defaultFolder : setup_.folder;
+            folder_ = root.getChildFile(juce::String::fromUTF8(print::safeName(setup_.project.toStdString()).c_str()));
+            result_.status = ExportResult::Status::Capturing;
+            result_.render = start_.render;
+            result_.cents = start_.speedCents;
+            result_.ratio = units::ratioFromCents(start_.speedCents);
+            result_.sampleRate = rate_;
+            result_.channels = channels_;
+            if (print::checkRate(result_.ratio) != print::RateCheck::Ok)
+            {
+                // The processor checks the speed first; a rate the print cannot take is skipped here too.
+                skipped_ = true;
+                result_.status = ExportResult::Status::Skipped;
+                result_.message = "out of range: prints take -2400 to +2400 c";
+            }
+            if (start_.presentationLatency >= 0)
+                decideHead(HeadSource::PresentationLatency, start_.presentationLatency);
+            if (!skipped_ && service_.analysis_ != nullptr)
+                result_.analysisId = service_.analysis_->beginCapture(start_.sampleRate);
+            publish();
+        }
+
+        // Frames taken from the FIFO, in order.
+        void take(const float* const* ch, int frames)
+        {
+            if (frames <= 0)
+                return;
+            if (provisional_)
+                reopen();
+            for (int c = 0; c < channels_; ++c)
+                held_[c].insert(held_[c].end(), ch[c], ch[c] + frames);
+            captured_ += frames;
+            framesSinceWrite_ += frames;
+            advance();
+        }
+
+        // kIdleSeconds without frames while the render is open: the print so far, provisionally (step 6).
+        void idle()
+        {
+            if (provisional_ || failed_ || skipped_ || !stream_ || framesSinceWrite_ == 0)
+                return;
+            if (writePrint(true))
+                framesSinceWrite_ = 0;
+        }
+
+        // The render ended (or the Deck is going away): what is held, then the print.
+        void finish(const AudioFacts& facts, bool cutShort)
+        {
+            facts_ = facts;
+            if (!headDecided_)
+            {
+                decideHead(HeadSource::None, 0);
+                advance();
+            }
+            if (skipped_ || failed_)
+            {
+                cancelAnalysis();
+                publish();
+                return;
+            }
+            if (!stream_)
+            {
+                // Under 10 s after the head: a bounce of a clip or a pattern (step 1). Nothing was written.
+                skipped_ = true;
+                cancelAnalysis();
+                result_.status = ExportResult::Status::Skipped;
+                result_.sourceFrames = printableHeld();
+                result_.message = "short render skipped";
+                publish();
+                return;
+            }
+            cutShort_ = cutShort;
+            if (service_.analysis_ != nullptr && result_.analysisId != 0)
+                service_.analysis_->endCapture();
+            if (provisional_ && framesSinceWrite_ == 0)
+            {
+                // The provisional print is the whole render: it stays as it is.
+                provisional_ = false;
+                stream_->remove();
+                stream_.reset();
+                result_.provisional = false;
+                applyLengthCheck();
+                publish();
+                return;
+            }
+            if (provisional_)
+                reopen();
+            writePrint(false);
+            stream_.reset();
+        }
+
+        [[nodiscard]] const ExportResult& result() const noexcept { return result_; }
+
+    private:
+        void decideHead(HeadSource source, std::int64_t frames)
+        {
+            headDecided_ = true;
+            result_.head = source;
+            result_.headFrames = std::max<std::int64_t>(0, frames);
+        }
+
+        std::int64_t heldFrames() const noexcept
+        {
+            return static_cast<std::int64_t>(held_[0].size()) - heldOffset_;
+        }
+
+        // Frames held after the head (what the print takes, once 10 s of it have come).
+        std::int64_t printableHeld() const noexcept
+        {
+            const std::int64_t first = captured_ - heldFrames();  // the capture frame of the first held frame
+            return std::max<std::int64_t>(0, captured_ - std::max(first, result_.headFrames));
+        }
+
+        void advance()
+        {
+            if (skipped_ || failed_)
+            {
+                dropHeld();
+                return;
+            }
+            if (!headDecided_)
+            {
+                const std::int64_t found = service_.musicalStart_.load(std::memory_order_acquire);
+                if (found >= 0)
+                    decideHead(HeadSource::Ppq, found);
+                else if (heldFrames() > static_cast<std::int64_t>(kHoldHeadSeconds * rate_))
+                    decideHead(HeadSource::None, 0);
+                else
+                    return;
+            }
+
+            // The head is dropped (step 5).
+            const std::int64_t first = captured_ - heldFrames();
+            if (first < result_.headFrames)
+                heldOffset_ += static_cast<std::size_t>(std::min<std::int64_t>(result_.headFrames - first, heldFrames()));
+
+            if (!stream_)
+            {
+                // Nothing is written before 10 s of the render have come (a short render is skipped, step 1).
+                if (heldFrames() < static_cast<std::int64_t>(kShortRenderSeconds * rate_))
+                    return;
+                if (!openStream())
+                    return;
+            }
+            feed();
+        }
+
+        bool openStream()
+        {
+            if (!folder_.isDirectory() && !folder_.createDirectory().wasOk())
+                return fail("could not create the folder " + folder_.getFullPathName());
+            print::NameFields fields = nameFields();
+            stream_ = std::make_unique<StreamFile>();
+            if (!stream_->open(toPath(folder_), print::fileStem(fields), rate_, channels_))
+            {
+                const juce::String why = juce::String::fromUTF8(stream_->error.c_str());
+                stream_.reset();
+                return fail(why);
+            }
+            resampler_ = std::make_unique<print::Resampler>(result_.ratio, channels_);
+            return true;
+        }
+
+        // The held frames after the head into the resample (and the key analysis, 9.7).
+        void feed()
+        {
+            const std::int64_t count = heldFrames();
+            if (count <= 0)
+                return;
+            const float* from[2] = {held_[0].data() + heldOffset_, held_[channels_ - 1].data() + heldOffset_};
+            for (std::int64_t at = 0; at < count; at += kPieceFrames)
+            {
+                const int n = static_cast<int>(std::min<std::int64_t>(kPieceFrames, count - at));
+                const float* piece[2] = {from[0] + at, from[1] + at};
+                if (!resampler_->push(piece, n, *stream_))
+                {
+                    fail(juce::String::fromUTF8(stream_->error.c_str()));
+                    break;
+                }
+                if (service_.analysis_ != nullptr && result_.analysisId != 0)
+                    service_.analysis_->pushCapture(piece, channels_, n);
+                result_.sourceFrames += n;
+                service_.writerHeartbeat_.store(wallSeconds(), std::memory_order_relaxed);
+            }
+            dropHeld();
+        }
+
+        void dropHeld()
+        {
+            for (auto& h : held_)
+                h.clear();
+            heldOffset_ = 0;
+        }
+
+        print::NameFields nameFields() const
+        {
+            print::NameFields fields;
+            fields.project = setup_.project.toStdString();
+            fields.time = time_;
+            fields.speedCents = start_.speedCents;
+            fields.sourceBpm = setup_.sourceBpm.value_or(start_.hostBpm);
+            fields.sourceKey = setup_.sourceKey;
+            fields.tuningCents = setup_.tuningCents;
+            return fields;
+        }
+
+        // The print from the stream and the resample's tail (step 6; 6.8.5's format rule from the whole print).
+        bool writePrint(bool provisional)
+        {
+            if (!stream_->flush())
+                return fail(juce::String::fromUTF8(stream_->error.c_str()));
+
+            print::Resampler tail = *resampler_;  // the end, as if the render stopped here
+            MemorySink tailFrames(channels_);
+            tail.finish(tailFrames);
+
+            ExportResult r = result_;
+            r.notes.clear();
+            print::Int24Decision decision;
+            decision.format = print::SampleFormat::Float32;
+            const bool askedForInt24 = choice_.has_value() && choice_->format == print::SampleFormat::Int24;
+            if (askedForInt24)
+                decision = print::decideInt24(tail.maxSample(), tail.minSample(), choice_->overs);
+            const std::int64_t frames = stream_->frames() + tailFrames.frames();
+            if (!print::fitsInWav(frames, decision.format, channels_))
+                return fail("the print would be longer than a WAV file can hold (4 GiB)");
+
+            print::NameFields fields = nameFields();
+            fields.trimTenthsDb = decision.format == print::SampleFormat::Int24 ? decision.trimTenthsDb : 0;
+            // Without a typed key the capture's own key names the print when its analysis is ready in time (9.7).
+            if (!provisional && !fields.sourceKey.has_value() && service_.analysis_ != nullptr && result_.analysisId != 0
+                && service_.analysis_->waitForCapture(result_.analysisId, kKeyWaitMs))
+            {
+                const auto analysed = service_.analysis_->captureResult();
+                if (analysed.id == result_.analysisId && analysed.key.valid)
+                {
+                    fields.sourceKey = analysed.key.best.key;
+                    fields.tuningCents = analysed.key.tuning.appliedCents();
+                    r.keyInName = true;
+                }
+            }
+
+            print::PrintFile out;
+            if (!out.open(toPath(folder_), print::fileStem(fields), {rate_, channels_, decision.format, decision.gain}))
+                return fail(juce::String::fromUTF8(out.error().c_str()));
+            std::vector<float> buffers[2];
+            for (int c = 0; c < channels_; ++c)
+                buffers[c].resize(kPieceFrames);
+            float* into[2] = {buffers[0].data(), buffers[channels_ - 1].data()};
+            const std::int64_t streamed = stream_->frames();
+            for (std::int64_t at = 0; at < streamed; at += kPieceFrames)
+            {
+                const int n = static_cast<int>(std::min<std::int64_t>(kPieceFrames, streamed - at));
+                const float* const piece[2] = {buffers[0].data(), buffers[channels_ - 1].data()};
+                if (!stream_->read(at, n, into) || !out.write(piece, n))
+                {
+                    out.discard();
+                    return fail(stream_->error.empty() ? juce::String::fromUTF8(out.error().c_str())
+                                                       : juce::String::fromUTF8(stream_->error.c_str()));
+                }
+                service_.writerHeartbeat_.store(wallSeconds(), std::memory_order_relaxed);
+            }
+            if (tailFrames.frames() > 0)
+            {
+                const float* const piece[2] = {tailFrames.out[0].data(), tailFrames.out[static_cast<std::size_t>(channels_ - 1)].data()};
+                if (!out.write(piece, tailFrames.frames()))
+                {
+                    out.discard();
+                    return fail(juce::String::fromUTF8(out.error().c_str()));
+                }
+            }
+            if (!out.finish())
+                return fail(juce::String::fromUTF8(out.error().c_str()));
+
+            r.file = toFile(out.finalPath());
+            r.frames = out.framesWritten();
+            r.provisional = provisional;
+            r.format = decision.format;
+            r.untrimmedPeak = tail.peak();
+            r.peak = decision.format == print::SampleFormat::Int24 ? tail.peak() * decision.gain : tail.peak();
+            r.trimTenthsDb = fields.trimTenthsDb;
+            r.clipDb = decision.clipDb;
+            if (!choice_.has_value())
+                r.notes.add("the print format was not chosen yet: written as 32-bit float");
+            if (const juce::String rule = noteFor(decision, askedForInt24, r.peak); rule.isNotEmpty())
+                r.notes.add(rule);
+            if (out.clippedSamples() > 0)
+                r.notes.add(juce::String(static_cast<juce::int64>(out.clippedSamples())) + " samples did not fit 24 bits");
+            result_ = r;
+            provisionalFile_ = provisional ? r.file : juce::File();
+            provisional_ = provisional;
+            if (provisional)
+            {
+                result_.status = ExportResult::Status::Capturing;
+                publish();
+                return true;
+            }
+            stream_->remove();
+            applyLengthCheck();
+            publish();
+            return true;
+        }
+
+        // The render goes on after a provisional print: it is written again at the end.
+        void reopen()
+        {
+            if (provisionalFile_ != juce::File())
+                provisionalFile_.deleteFile();
+            provisionalFile_ = juce::File();
+            provisional_ = false;
+            result_.provisional = false;
+            result_.file = juce::File();
+        }
+
+        // Step 6's check, the head and step 7's speed note, at the end.
+        void applyLengthCheck()
+        {
+            result_.missingFrames = facts_.missing;
+            result_.droppedFrames = facts_.dropped;
+            if (cutShort_)
+                result_.notes.add("the Deck was closed during the export: the print ends there");
+            if (result_.head == HeadSource::None)
+                result_.notes.add("head not trimmed: " + juce::String(facts_.firstPlaying > 0 ? facts_.firstPlaying : 0)
+                                  + " samples before the transport played");
+            else if (result_.head == HeadSource::PresentationLatency && facts_.musicalStart >= 0
+                     && facts_.musicalStart != result_.headFrames)
+                result_.notes.add("head: " + juce::String(result_.headFrames) + " samples by FL's latency, "
+                                  + juce::String(facts_.musicalStart) + " by the PPQ");
+            if (facts_.speedMovedBar > 0.0)
+                result_.notes.add("speed moved during the export at bar " + barText(facts_.speedMovedBar) + "; this print is at "
+                                  + juce::String(units::formatCents(start_.speedCents)) + " c");
+            juce::StringArray missing;
+            if (facts_.jumps > 0)
+                missing.add(secondsText(std::abs(static_cast<double>(facts_.missing)) / rate_) + " s "
+                            + (facts_.missing >= 0 ? "missing" : "repeated") + " at bar " + barText(facts_.firstJumpBar)
+                            + (facts_.jumps > 1 ? " (" + juce::String(facts_.jumps) + " jumps in the PPQ)" : " (a jump in the PPQ)"));
+            if (facts_.dropped > 0)
+                missing.add(juce::String(facts_.dropped) + " frames were not captured (the writer fell behind)");
+            if (!missing.isEmpty())
+            {
+                result_.status = ExportResult::Status::Incomplete;
+                result_.message = "PRINT INCOMPLETE: " + missing.joinIntoString("; ");
+            }
+            else
+            {
+                result_.status = ExportResult::Status::Done;
+            }
+        }
+
+        bool fail(const juce::String& message)
+        {
+            if (!failed_)
+            {
+                failed_ = true;
+                result_.status = ExportResult::Status::Failed;
+                result_.message = message;
+                result_.provisional = false;
+                if (stream_)
+                    stream_->remove();
+                stream_.reset();
+                dropHeld();
+                cancelAnalysis();
+                publish();
+            }
+            return false;
+        }
+
+        void cancelAnalysis()
+        {
+            if (service_.analysis_ != nullptr && result_.analysisId != 0)
+                service_.analysis_->cancelCapture();
+        }
+
+        void publish()
+        {
+            service_.setExportResult(result_);
+        }
+
+        PrintService& service_;
+        const CaptureStart start_;
+        const ExportSetup setup_;
+        const std::optional<FormatChoice> choice_;
+        const std::uint32_t rate_;
+        const int channels_;
+        const print::LocalTime time_;
+        juce::File folder_;
+        ExportResult result_;
+        AudioFacts facts_;
+
+        bool headDecided_ = false;
+        bool skipped_ = false;
+        bool failed_ = false;
+        bool cutShort_ = false;
+        std::vector<float> held_[2];
+        std::size_t heldOffset_ = 0;
+        std::int64_t captured_ = 0;           // frames taken from the FIFO
+        std::int64_t framesSinceWrite_ = 0;   // frames taken since the last provisional print
+        std::unique_ptr<StreamFile> stream_;
+        std::unique_ptr<print::Resampler> resampler_;
+        bool provisional_ = false;
+        juce::File provisionalFile_;
+    };
+
+    PrintService::PrintService(Config config)
+        : settings_(std::move(config.settingsFile), std::move(config.settingsMutexName)), analysis_(config.analysis)
     {
     }
 
     PrintService::~PrintService()
     {
+        shutdown();
+        for (void* event : {dataEvent_, spaceEvent_})
+            if (event != nullptr)
+                CloseHandle(static_cast<HANDLE>(event));
+    }
+
+    void PrintService::shutdown()
+    {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             stopping_ = true;
+            finishing_ = true;
+            // Queued jobs never start; the one being written is completed (13.4 #12).
+            for (const auto& job : queue_)
+                if (job.kind == Job::Kind::Print)
+                    for (const int index : job.jobIndices)
+                        results_[static_cast<std::size_t>(index)].status = PrintResult::Status::Cancelled;
             queue_.clear();
-            keepPartial_ = true;
-            cancel_ = true;
+            captureStopping_ = true;
         }
         changed_.notify_all();
+        captureChanged_.notify_all();
+        signalData();
         if (thread_.joinable())
             thread_.join();
+        if (captureThread_.joinable())
+            captureThread_.join();
     }
 
     // ---- the queue and the print thread ----
@@ -321,7 +1010,7 @@ namespace spool::deck
                 bool decoded = true;
                 for (std::int64_t at = 0; at < info.frames && decoded; at += kPieceFrames)
                 {
-                    if (cancel_.load())
+                    if (cancel_.load() || finishing_.load())
                     {
                         decoded = false;
                         info.message = "loading stopped";
@@ -509,10 +1198,13 @@ namespace spool::deck
 
         for (const int index : job.jobIndices)
         {
-            if (cancel_.load())
+            // A cancel stops everything; at shutdown the speed being written is completed and the rest never start.
+            if (cancel_.load() || finishing_.load())
             {
                 PrintResult r = results()[static_cast<std::size_t>(index)];
                 r.status = PrintResult::Status::Cancelled;
+                if (finishing_.load() && !cancel_.load())
+                    r.message = "the Deck was closed before this speed was printed";
                 setResult(index, r);
                 continue;
             }
@@ -544,7 +1236,8 @@ namespace spool::deck
         const float* pushFrom[2] = {buffers[0].data(), channels == 2 ? buffers[1].data() : buffers[0].data()};
 
         // The source, decoded again from its start by a fresh reader (so the dry run and the print decode the same
-        // samples, whatever a format's seeking does), through a resampler into a sink.
+        // samples, whatever a format's seeking does), through a resampler into a sink. Only a user's cancel stops it:
+        // at shutdown the print being written is completed (13.4 #12).
         auto stream = [&](print::Resampler& resampler, print::FrameSink& sink, bool dryRun) {
             const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(job.file));
             if (reader == nullptr)
@@ -614,16 +1307,8 @@ namespace spool::deck
         const StreamOutcome outcome = stream(resampler, file, false);
         if (outcome == StreamOutcome::Cancelled)
         {
-            // Destroyed mid-print: the partial stays, as after a crash. Cancelled by the user: deleted.
-            if (keepPartial_.load())
-            {
-                file.abandon();
-                r.file = toFile(file.partialPath());
-            }
-            else
-            {
-                file.discard();
-            }
+            // Cancelled by the user: the partial is deleted.
+            file.discard();
             r.status = PrintResult::Status::Cancelled;
             return setResult(index, r);
         }
@@ -684,9 +1369,565 @@ namespace spool::deck
         return total;
     }
 
+    // ---- the export sidecar (6.8.3) ----
+
+    double PrintService::wallSeconds() noexcept
+    {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    void PrintService::signalData() noexcept
+    {
+        if (dataEvent_ != nullptr)
+            SetEvent(static_cast<HANDLE>(dataEvent_));
+    }
+
+    void PrintService::signalSpace() noexcept
+    {
+        if (spaceEvent_ != nullptr)
+            SetEvent(static_cast<HANDLE>(spaceEvent_));
+    }
+
+    void PrintService::setExportSetup(const ExportSetup& setup)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        exportSetup_ = setup;
+    }
+
+    PrintService::ExportSetup PrintService::exportSetup() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return exportSetup_;
+    }
+
+    PrintService::ExportResult PrintService::exportResult() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return exportResult_;
+    }
+
+    void PrintService::setExportResult(const ExportResult& result)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            exportResult_ = result;
+        }
+        touch();
+    }
+
+    bool PrintService::waitForCaptureIdle(int timeoutMs) const
+    {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        for (;;)
+        {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (captureChanged_.wait_until(lock, until, [this] {
+                        return !captureBusy_ && captureState_.load(std::memory_order_acquire) == kCaptureIdle;
+                    }))
+                    return true;
+            }
+            if (std::chrono::steady_clock::now() >= until)
+                return false;
+        }
+    }
+
+    void PrintService::startCaptureThreadLocked()
+    {
+        if (captureThread_.joinable() || captureStopping_)
+            return;
+        if (dataEvent_ == nullptr)
+            dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (spaceEvent_ == nullptr)
+            spaceEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        writerHeartbeat_.store(wallSeconds());
+        writerAlive_.store(true);
+        captureThread_ = std::thread([this] { captureMain(); });
+    }
+
+    void PrintService::prepareCapture(double sampleRate, bool allocate)
+    {
+        const double fs = sampleRate > 0.0 && std::isfinite(sampleRate) ? sampleRate : 48000.0;
+        const int needed = static_cast<int>(std::ceil(kFifoSeconds * fs)) + 1;
+        bool exists = false;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (captureStopping_)
+                return;
+            if (fifoOwner_ != nullptr && fifoOwner_->fifo.getTotalSize() >= needed)
+            {
+                startCaptureThreadLocked();
+                return;
+            }
+            exists = fifoOwner_ != nullptr;
+        }
+        if (!allocate)
+            return;
+        // A capture still being written keeps its FIFO until the writer lets it go.
+        if (exists && !waitForCaptureIdle(10000))
+            return;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        fifo_.store(nullptr, std::memory_order_release);
+        fifoOwner_ = std::make_unique<CaptureFifo>(needed, fs);
+        fifo_.store(fifoOwner_.get(), std::memory_order_release);
+        startCaptureThreadLocked();
+    }
+
+    void PrintService::ensureCaptureFifo(double sampleRate)
+    {
+        const double fs = sampleRate > 0.0 && std::isfinite(sampleRate) ? sampleRate : 48000.0;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (captureStopping_ || fifoOwner_ != nullptr)
+            return;
+        fifoOwner_ = std::make_unique<CaptureFifo>(static_cast<int>(std::ceil(kFifoSeconds * fs)) + 1, fs);
+        fifo_.store(fifoOwner_.get(), std::memory_order_release);
+        startCaptureThreadLocked();
+    }
+
+    bool PrintService::beginCapture(const CaptureStart& start) noexcept
+    {
+        audio_.active = false;
+        CaptureFifo* fifo = fifo_.load(std::memory_order_acquire);
+        if (fifo == nullptr || (start.channels != 1 && start.channels != 2) || !writerAlive_.load())
+        {
+            skipCapture(SkipReason::NotReady, start.render);
+            return false;
+        }
+        // The previous capture is still being drained (a render right after another): wait for it, as long as the
+        // writer makes progress. A render may wait (6.11).
+        while (captureState_.load(std::memory_order_acquire) != kCaptureIdle)
+        {
+            if (!writerAlive_.load() || wallSeconds() - writerHeartbeat_.load() > kWriterStallSeconds)
+            {
+                skipCapture(SkipReason::NotReady, start.render);
+                return false;
+            }
+            WaitForSingleObject(static_cast<HANDLE>(spaceEvent_), 2);
+        }
+        fifo->fifo.reset();
+        captureStart_ = start;
+        musicalStart_.store(-1, std::memory_order_relaxed);
+        firstPlayingFrame_.store(-1, std::memory_order_relaxed);
+        droppedFrames_.store(0, std::memory_order_relaxed);
+        missingFrames_.store(0, std::memory_order_relaxed);
+        jumps_.store(0, std::memory_order_relaxed);
+        firstJumpBar_.store(0.0, std::memory_order_relaxed);
+        speedMovedBar_.store(0.0, std::memory_order_relaxed);
+        audio_ = AudioSide{};
+        audio_.active = true;
+        audio_.sampleRate = start.sampleRate > 0.0 ? start.sampleRate : 48000.0;
+        audio_.channels = start.channels;
+        captureSeq_.fetch_add(1, std::memory_order_relaxed);
+        captureState_.store(kCaptureRunning, std::memory_order_release);
+        signalData();
+        return true;
+    }
+
+    void PrintService::pushCapture(const float* const* channels, const CaptureBlock& block) noexcept
+    {
+        if (!audio_.active || block.frames <= 0)
+            return;
+        CaptureFifo* fifo = fifo_.load(std::memory_order_relaxed);
+        const std::int64_t first = audio_.frames;
+        const double fs = audio_.sampleRate;
+
+        // ---- the transport: the head's source 2 and the length check (6.8.3 steps 5 and 6) ----
+        const bool timed = block.playing && block.hasPpq && block.bpm > 0.0 && std::isfinite(block.ppq);
+        if (!audio_.startKnown && block.hasPpq && std::isfinite(block.ppq))
+        {
+            // The render's start: the first block's PPQ. FL's first blocks behind a latent plugin are stopped at the
+            // start's PPQ; a playing first block at a negative PPQ is FL's early playing flag before the song's start.
+            audio_.startKnown = true;
+            audio_.startPpq = block.ppq < 0.0 ? 0.0 : block.ppq;
+        }
+        if (block.playing && firstPlayingFrame_.load(std::memory_order_relaxed) < 0)
+            firstPlayingFrame_.store(first, std::memory_order_relaxed);
+        if (!audio_.musicalFound && audio_.startKnown && block.playing && block.hasPpq && std::isfinite(block.ppq))
+        {
+            std::int64_t at = -1;
+            if (block.ppq >= audio_.startPpq - kStartTolerance)
+                at = 0;
+            else if (block.bpm > 0.0)
+            {
+                // A host that does not start a block at the start: the first sample whose PPQ reaches it.
+                const double samples = (audio_.startPpq - kStartTolerance - block.ppq) * 60.0 * fs / block.bpm;
+                const auto n = static_cast<std::int64_t>(std::ceil(samples));
+                if (n >= 0 && n < block.frames)
+                    at = n;
+            }
+            if (at >= 0)
+            {
+                audio_.musicalFound = true;
+                musicalStart_.store(first + at, std::memory_order_release);
+            }
+        }
+        if (timed)
+        {
+            if (audio_.havePrevious)
+            {
+                const double advance = (block.ppq - audio_.previousPpq) * 60.0 * fs / audio_.previousBpm;
+                const double difference = advance - static_cast<double>(audio_.previousFrames);
+                if (std::abs(difference) > kJumpSamples)
+                {
+                    missingFrames_.fetch_add(std::llround(difference), std::memory_order_relaxed);
+                    // The bar where the PPQ should have been at this block (bars from 1).
+                    const double expected = audio_.previousPpq + audio_.previousFrames * audio_.previousBpm / (60.0 * fs);
+                    if (jumps_.fetch_add(1, std::memory_order_relaxed) == 0)
+                        firstJumpBar_.store(std::max(0.0, expected) / std::max(1e-9, block.beatsPerBar) + 1.0, std::memory_order_relaxed);
+                }
+            }
+            audio_.havePrevious = true;
+            audio_.previousPpq = block.ppq;
+            audio_.previousBpm = block.bpm;
+            audio_.previousFrames = block.frames;
+        }
+        else
+        {
+            audio_.havePrevious = false;
+        }
+
+        // ---- the frames into the FIFO; a render waits for room (6.8.3 step 3) ----
+        const float* left = channels[0];
+        const float* right = audio_.channels == 2 && channels[1] != nullptr ? channels[1] : channels[0];
+        int done = 0;
+        bool waited = false;
+        while (done < block.frames && fifo != nullptr)
+        {
+            const int room = fifo->fifo.getFreeSpace();
+            if (room <= 0)
+            {
+                if (!writerAlive_.load(std::memory_order_relaxed)
+                    || wallSeconds() - writerHeartbeat_.load(std::memory_order_relaxed) > kWriterStallSeconds)
+                    break;
+                if (!waited)
+                {
+                    waited = true;
+                    fifoWaits_.fetch_add(1, std::memory_order_relaxed);
+                }
+                signalData();
+                WaitForSingleObject(static_cast<HANDLE>(spaceEvent_), 2);
+                continue;
+            }
+            const int n = std::min(room, block.frames - done);
+            const auto scope = fifo->fifo.write(n);
+            if (scope.blockSize1 > 0)
+            {
+                std::memcpy(fifo->data[0].data() + scope.startIndex1, left + done, sizeof(float) * static_cast<std::size_t>(scope.blockSize1));
+                std::memcpy(fifo->data[1].data() + scope.startIndex1, right + done, sizeof(float) * static_cast<std::size_t>(scope.blockSize1));
+            }
+            if (scope.blockSize2 > 0)
+            {
+                const int offset = done + scope.blockSize1;
+                std::memcpy(fifo->data[0].data() + scope.startIndex2, left + offset, sizeof(float) * static_cast<std::size_t>(scope.blockSize2));
+                std::memcpy(fifo->data[1].data() + scope.startIndex2, right + offset, sizeof(float) * static_cast<std::size_t>(scope.blockSize2));
+            }
+            done += n;
+        }
+        if (done < block.frames)
+            droppedFrames_.fetch_add(block.frames - done, std::memory_order_relaxed);
+        audio_.frames += block.frames;
+        signalData();
+    }
+
+    void PrintService::noteSpeedMoved(double ppq, double beatsPerBar) noexcept
+    {
+        if (!audio_.active || speedMovedBar_.load(std::memory_order_relaxed) > 0.0)
+            return;
+        speedMovedBar_.store(std::max(0.0, ppq) / std::max(1e-9, beatsPerBar) + 1.0, std::memory_order_relaxed);
+    }
+
+    void PrintService::endCapture() noexcept
+    {
+        if (!audio_.active)
+            return;
+        audio_.active = false;
+        captureState_.store(kCaptureEnded, std::memory_order_release);
+        signalData();
+    }
+
+    void PrintService::skipCapture(SkipReason reason, std::uint64_t render) noexcept
+    {
+        skipReason_.store(static_cast<int>(reason), std::memory_order_relaxed);
+        skipRender_.store(render, std::memory_order_relaxed);
+        skips_.fetch_add(1, std::memory_order_release);
+        signalData();
+    }
+
+    void PrintService::captureMain()
+    {
+        juce::Thread::setCurrentThreadName("Spool capture");
+        std::unique_ptr<CaptureJob> job;
+        bool discarding = false;
+        std::uint64_t handledSeq = 0;
+        std::uint64_t seenSkips = 0;
+        double lastFrames = wallSeconds();
+        std::vector<float> piece[2];
+        for (auto& p : piece)
+            p.resize(kPieceFrames);
+
+        // Everything the FIFO holds into the job, a piece at a time.
+        auto drain = [&](CaptureJob& j) {
+            CaptureFifo* fifo = fifo_.load(std::memory_order_acquire);
+            std::int64_t taken = 0;
+            while (fifo != nullptr)
+            {
+                const int ready = std::min(fifo->fifo.getNumReady(), kPieceFrames);
+                if (ready <= 0)
+                    break;
+                {
+                    const auto scope = fifo->fifo.read(ready);
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        if (scope.blockSize1 > 0)
+                            std::memcpy(piece[c].data(), fifo->data[c].data() + scope.startIndex1,
+                                        sizeof(float) * static_cast<std::size_t>(scope.blockSize1));
+                        if (scope.blockSize2 > 0)
+                            std::memcpy(piece[c].data() + scope.blockSize1, fifo->data[c].data() + scope.startIndex2,
+                                        sizeof(float) * static_cast<std::size_t>(scope.blockSize2));
+                    }
+                }
+                signalSpace();
+                writerHeartbeat_.store(wallSeconds(), std::memory_order_relaxed);
+                const float* const from[2] = {piece[0].data(), piece[1].data()};
+                j.take(from, ready);
+                taken += ready;
+               #if SPOOL_TEST_FEATURES
+                if (const int slow = slowWriterMs_.load(); slow > 0)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(slow));
+               #endif
+            }
+            return taken;
+        };
+
+        for (;;)
+        {
+           #if SPOOL_TEST_FEATURES
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (holdWriter_ && !captureStopping_)
+                {
+                    writerHeld_ = true;
+                    captureChanged_.notify_all();
+                    captureChanged_.wait(lock, [this] { return !holdWriter_ || captureStopping_; });
+                    writerHeld_ = false;
+                }
+            }
+           #endif
+            writerHeartbeat_.store(wallSeconds(), std::memory_order_relaxed);
+
+            // An armed render that made no print: the tile says why.
+            if (const std::uint64_t skips = skips_.load(std::memory_order_acquire); skips != seenSkips)
+            {
+                seenSkips = skips;
+                ExportResult skipped;
+                skipped.status = ExportResult::Status::Skipped;
+                skipped.render = skipRender_.load(std::memory_order_relaxed);
+                switch (static_cast<SkipReason>(skipReason_.load(std::memory_order_relaxed)))
+                {
+                case SkipReason::FoundLate:
+                    skipped.message = "no print: the export was recognised only from its speed, 2 s in (tick Notify about "
+                                      "rendering mode in the wrapper), or drop FL's file on Print";
+                    break;
+                case SkipReason::SpeedZero:
+                    skipped.message = "no print: the speed was 0 when the export started (nothing to print at 1.00x)";
+                    break;
+                case SkipReason::OutOfRange:
+                    skipped.message = "no print: the speed is beyond -2400 to +2400 c";
+                    break;
+                case SkipReason::NotReady:
+                case SkipReason::None:
+                    skipped.message = "no print: the print was armed after the export was set up; arm it before exporting, "
+                                      "or drop FL's file on Print";
+                    break;
+                }
+                setExportResult(skipped);
+            }
+
+            const int state = captureState_.load(std::memory_order_acquire);
+            const std::uint64_t seq = captureSeq_.load(std::memory_order_acquire);
+            bool stopping = false;
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                stopping = captureStopping_;
+                if (!job && state != kCaptureIdle && seq != handledSeq)
+                    captureBusy_ = true;
+            }
+
+            if (!job && state != kCaptureIdle && seq != handledSeq)
+            {
+                // A new capture: the names and folder in force now, and the user's format.
+                handledSeq = seq;
+                lastFrames = wallSeconds();
+                try
+                {
+                    job = std::make_unique<CaptureJob>(*this, captureStart_, exportSetup(), formatChoice(), defaultPrintFolder());
+                }
+                catch (...)
+                {
+                    // No job (out of memory): the capture is drained into nothing, so the render never waits on it.
+                    job.reset();
+                    discarding = true;
+                    ExportResult failed;
+                    failed.status = ExportResult::Status::Failed;
+                    failed.render = captureStart_.render;
+                    failed.message = "the export print could not be started (out of memory)";
+                    setExportResult(failed);
+                }
+            }
+
+            if (discarding)
+            {
+                const bool ended = captureState_.load(std::memory_order_acquire) == kCaptureEnded;
+                CaptureFifo* fifo = fifo_.load(std::memory_order_acquire);
+                if (fifo != nullptr)
+                    fifo->fifo.finishedRead(fifo->fifo.getNumReady());
+                signalSpace();
+                if (ended || stopping)
+                {
+                    discarding = false;
+                    captureState_.store(kCaptureIdle, std::memory_order_release);
+                    signalSpace();
+                }
+            }
+
+            if (job)
+            {
+                try
+                {
+                    // Ended is read before the drain: everything the audio thread pushed before it is then in the FIFO.
+                    const bool ended = captureState_.load(std::memory_order_acquire) == kCaptureEnded;
+                    if (drain(*job) > 0)
+                        lastFrames = wallSeconds();
+                    if (ended || stopping)
+                    {
+                        CaptureJob::AudioFacts facts;
+                        facts.missing = missingFrames_.load();
+                        facts.jumps = jumps_.load();
+                        facts.firstJumpBar = firstJumpBar_.load();
+                        facts.dropped = droppedFrames_.load();
+                        facts.speedMovedBar = speedMovedBar_.load();
+                        facts.firstPlaying = firstPlayingFrame_.load();
+                        facts.musicalStart = musicalStart_.load();
+                        // The FIFO is free for the next render from here; this capture's print is written from the
+                        // job's own files.
+                        captureState_.store(kCaptureIdle, std::memory_order_release);
+                        signalSpace();
+                        job->finish(facts, !ended);
+                        job.reset();
+                    }
+                    else if (wallSeconds() - lastFrames >= kIdleSeconds)
+                    {
+                        job->idle();
+                    }
+                }
+                catch (...)
+                {
+                    // Out of memory while writing: what is left of the capture is drained into nothing.
+                    job.reset();
+                    if (captureState_.load(std::memory_order_acquire) != kCaptureIdle)
+                        discarding = true;
+                    ExportResult failed = exportResult();
+                    failed.status = ExportResult::Status::Failed;
+                    failed.provisional = false;
+                    failed.message = "the export print failed (out of memory)";
+                    setExportResult(failed);
+                }
+            }
+
+            if (!job && !discarding)
+            {
+                {
+                    const std::lock_guard<std::mutex> lock(mutex_);
+                    captureBusy_ = false;
+                }
+                captureChanged_.notify_all();
+                const bool pending = captureState_.load(std::memory_order_acquire) != kCaptureIdle
+                                     && captureSeq_.load(std::memory_order_acquire) != handledSeq;
+                if (stopping && !pending)
+                    break;
+            }
+
+            WaitForSingleObject(static_cast<HANDLE>(dataEvent_), job ? 20 : 50);
+        }
+        writerAlive_.store(false);
+        signalSpace();
+    }
+
+    // ---- 6.8.5: the project name from FL's main window title ----
+
+    namespace
+    {
+        struct MainWindowSearch
+        {
+            DWORD processId = 0;
+            std::wstring title;
+            bool found = false;
+        };
+
+        BOOL CALLBACK findMainWindow(HWND window, LPARAM parameter)
+        {
+            auto& search = *reinterpret_cast<MainWindowSearch*>(parameter);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner != search.processId)
+                return TRUE;
+            wchar_t className[64] = {};
+            if (GetClassNameW(window, className, static_cast<int>(std::size(className))) <= 0
+                || std::wcscmp(className, L"TFruityLoopsMainForm") != 0)
+                return TRUE;
+            // InternalGetWindowText reads the stored title and sends no message, so a busy main thread never holds it.
+            wchar_t title[512] = {};
+            const int length = InternalGetWindowText(window, title, static_cast<int>(std::size(title)));
+            search.title.assign(title, static_cast<std::size_t>(std::max(0, length)));
+            search.found = true;
+            return FALSE;
+        }
+    }
+
+    juce::String PrintService::flMainWindowTitle()
+    {
+        MainWindowSearch search;
+        search.processId = GetCurrentProcessId();
+        EnumWindows(findMainWindow, reinterpret_cast<LPARAM>(&search));
+        return search.found ? juce::String(search.title.c_str()) : juce::String();
+    }
+
+    std::optional<juce::String> PrintService::projectNameFromTitle(const juce::String& title)
+    {
+        const juce::String text = title.trim();
+        // "Rendering: 1/4" in a command-line render; "FL Studio 2026" before a project's first save (M28).
+        if (text.startsWith("Rendering"))
+            return std::nullopt;
+        const int at = text.indexOf(" - FL Studio");
+        if (at <= 0)
+            return std::nullopt;
+        juce::String name = text.substring(0, at).trim();
+        if (name.endsWithIgnoreCase(".flp"))
+            name = name.dropLastCharacters(4).trim();
+        if (name.isEmpty())
+            return std::nullopt;
+        return name;
+    }
+
     // ---- the fake host's hook ----
 
    #if SPOOL_TEST_FEATURES
+    void PrintService::holdCaptureWriterForTest(bool hold)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            holdWriter_ = hold;
+        }
+        captureChanged_.notify_all();
+        signalData();
+    }
+
+    bool PrintService::waitForCaptureWriterHeldForTest(int timeoutMs) const
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return captureChanged_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { return writerHeld_; });
+    }
+
     bool PrintService::startTestRequestFromEnvironment()
     {
         const juce::String path = juce::SystemStats::getEnvironmentVariable(kTestRequestVariable, {});

@@ -420,7 +420,7 @@ TEST_CASE("view-model: ORIGINAL at the new tempo with = host and halves and doub
     setHost(in, 124.0);
     v = makeView(in);
     CHECK(v.landing == "F# min exactly with the project at 120.816; G min at 128.000");
-    CHECK(v.keepTempo == "keep 124.000: shift the vocal -45.04 c (no longer pure varispeed), or retune the beat +45.04 c (the Hosts' offset)");
+    CHECK(v.keepTempo == "keep 124.000: shift the vocal -45.04 c (no longer pure varispeed), or retune the beat +45.04 c (its channels' pitch)");
     CHECK(v.reading == "between F# min (11A) +45.0 c and G min (6A) -55.0 c");
 }
 
@@ -849,7 +849,8 @@ TEST_CASE("view-model: the instruction lines follow the mode the speed and the p
         in.settings.originalBpm = 125.0;
         const View v = makeView(in);
         REQUIRE_FALSE(v.lines.empty());
-        CHECK(v.lines[0].text == "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; "
+        // The Host is parked with MS2 (2026-12-11): the line names Resample clips only.
+        CHECK(v.lines[0].text == "FL is at 140.000, original 125.000. Resample clips are already varispeeded; "
                                  "this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. "
                                  "For a pitch shifter on the master (an approximation): +196.20 c.");
     }
@@ -862,14 +863,18 @@ TEST_CASE("view-model: the instruction lines follow the mode the speed and the p
         REQUIRE(v.lines.size() >= 2);
         CHECK(v.lines[0].text == "FL: leave the tempo at 150.000. You hear 140.000, true varispeed, falling behind "
                                  "4.00 s per minute; Return catches up.");
-        CHECK(v.lines[1].text == "Export: FL's file is the 150.000 BPM original. Drop it on Print for the 140.000 BPM file.");
+        // 6.8.4's line, which offers to arm the export print (6.8.3 step 1; T3.05).
+        CHECK(v.lines[1].text == "Export: FL's file is the 150.000 BPM original. Spool writes the 140.000 BPM print if armed: "
+                                 "arm PRINT ON EXPORT, or drop FL's file on Print.");
     }
     SECTION("TAPE faster offers the routes")
     {
+        // 8.8, with MS3's routes and their figures (T3.07).
         const View v = makeView(tapeAt(150.0, cents(160.0 / 150.0), EngineState::Starved));
         REQUIRE_FALSE(v.lines.empty());
-        CHECK(v.lines[0].text == "To hear 160.000 live, loop a section or set a lookahead (MS3). Until then a speed-up "
-                                 "plays at 1.00x; for the faster file now, drop FL's export on Print.");
+        CHECK(v.lines[0].text.starts_with("To hear 160.000 now: loop a section (a 4-bar loop pre-rolls "));
+        CHECK(v.lines[0].text.ends_with("or set a lookahead (2.00 s buys 0:30). For the faster file, arm PRINT ON EXPORT or "
+                                        "drop FL's export on Print."));
     }
     SECTION("TAPE faster from a bank")
     {
@@ -877,8 +882,9 @@ TEST_CASE("view-model: the instruction lines follow the mode the speed and the p
         in.status.block.bank = 2.0 * kRate;
         const View v = makeView(in);
         REQUIRE_FALSE(v.lines.empty());
-        CHECK(v.lines[0].text == "FL: leave the tempo at 150.000. You hear 160.000, true varispeed, from the bank an earlier "
-                                 "slow-down left; when it runs out the speed glides back to 1.00x.");
+        // MS3: the bank may be a lookahead's or a pre-roll's as well as a slow-down's.
+        CHECK(v.lines[0].text == "FL: leave the tempo at 150.000. You hear 160.000, true varispeed, from the bank; when it "
+                                 "runs out the speed glides back to 1.00x.");
     }
     SECTION("TAPE on a track drifts against the others")
     {
@@ -887,7 +893,7 @@ TEST_CASE("view-model: the instruction lines follow the mode the speed and the p
         const View v = makeView(in);
         REQUIRE_FALSE(v.lines.empty());
         CHECK(v.lines[0].text == "On a track or bus: a held speed drifts this track 4.29 s/min against the others. "
-                                 "Use gestures (MS3), or Hosts (MS2).");
+                                 "Use the gestures for moves that come back in time.");
     }
     SECTION("the standing export warning and the automated speed line")
     {

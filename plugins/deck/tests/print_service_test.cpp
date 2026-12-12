@@ -8,8 +8,8 @@
 //   - every print is spool_core's resample of the decoded file, bit for bit, named as in 6.8.5, in
 //     <folder>\<project>, with the exact length, never overwriting;
 //   - the 24-bit rule applied and named; peaks reported;
-//   - a cancel deletes the partial; destroying the service mid-print joins its thread within milliseconds and
-//     leaves the .partial.wav, which is then listed.
+//   - a cancel deletes the partial; destroying the service mid-print finishes the print being written (both passes of
+//     a 24-bit print), never starts the next speed, joins its thread and leaves no partial (13.4 #12, T3.05).
 // Every test points the service at its own settings file and mutex name.
 
 #include "deck_test_support.h"
@@ -478,7 +478,7 @@ TEST_CASE("Print service: the default print folder", "[print-service]")
     CHECK_FALSE(dir.getChildFile("elsewhere").exists());
 }
 
-TEST_CASE("Print service: a cancel deletes the partial; destruction leaves it and joins at once", "[print-service]")
+TEST_CASE("Print service: a cancel deletes the partial; destruction finishes the print being written, then joins", "[print-service]")
 {
     const juce::File dir = freshDirectory("service-stop");
     const juce::File source = dir.getChildFile("long.wav");
@@ -514,23 +514,53 @@ TEST_CASE("Print service: a cancel deletes the partial; destruction leaves it an
         CHECK(filesIn(folder).empty());
     }
 
+    // 13.4 #12 (decided 2026-12-11): destroying the service mid-print finishes the print being written, then joins,
+    // bounded by the print's own length; the next speed never starts, and no partial is left.
     auto service = std::make_unique<PrintService>(configIn(dir));
     loadAndWait(*service, source);
-    REQUIRE(service->print(request(prints, {kUp})).status == PrintService::StartStatus::Started);
+    REQUIRE(service->print(request(prints, {kUp, kDown})).status == PrintService::StartStatus::Started);
     REQUIRE(waitForWriting(*service));
     const auto start = std::chrono::steady_clock::now();
     service.reset();
     const auto destruction = std::chrono::steady_clock::now() - start;
-    CHECK(destruction < std::chrono::milliseconds(500));
+    CAPTURE(std::chrono::duration<double>(destruction).count());
+    CHECK(destruction < std::chrono::seconds(30));
     const auto left = filesIn(folder);
     REQUIRE(left.size() == 1);
-    CHECK(left[0].getFileName().endsWith(".partial.wav"));
-    const auto partials = PrintService::partialPrints(folder);
-    REQUIRE(partials.size() == 1);
-    CHECK(partials[0].readable);
-    CHECK(partials[0].frames > 48000 * 20 * 14 / 15);
-    CHECK(partials[0].sampleRate == 48000);
+    CHECK(left[0].getFileName().endsWith(" [140-150bpm +119c Bbm 3A].wav"));
+    CHECK(PrintService::partialPrints(folder).empty());
+    const auto wav = readWav(left[0]);
+    CHECK(wav.headerComplete);
+    CHECK(static_cast<std::int64_t>(wav.audio.frames()) == spool::print::outputFrames(static_cast<std::int64_t>(frames), 15.0 / 14.0));
     CHECK(PrintService::folderBytes(prints) == static_cast<std::uint64_t>(left[0].getSize()));
+}
+
+TEST_CASE("Print service: destruction during a 24-bit print's dry run finishes both passes", "[print-service]")
+{
+    const juce::File dir = freshDirectory("service-stop-24");
+    const juce::File source = dir.getChildFile("long.wav");
+    const std::size_t frames = 48000 * 120;
+    const Channels channels = {noise(frames, 0.2, 18), noise(frames, 0.2, 19)};  // quiet enough to fit 24 bits
+    writeWav(source, channels, 48000.0, testaudio::SampleFormat::Float32);
+    const juce::File prints = dir.getChildFile("prints");
+    auto service = std::make_unique<PrintService>(configIn(dir));
+    REQUIRE(service->setFormatChoice({spool::print::SampleFormat::Int24, spool::print::OversRule::Trim}));
+    loadAndWait(*service, source);
+    REQUIRE(service->print(request(prints, {kDown})).status == PrintService::StartStatus::Started);
+    bool inDryRun = false;
+    for (int i = 0; i < 2000 && !inDryRun; ++i)
+    {
+        const auto p = service->progress();
+        inDryRun = p.job == 0 && p.dryRun && p.done > 48000 * 10;
+        Sleep(2);
+    }
+    REQUIRE(inDryRun);
+    service.reset();
+    const auto left = filesIn(prints.getChildFile("deck test"));
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].hasFileExtension("wav"));
+    CHECK_FALSE(left[0].getFileName().endsWith(".partial.wav"));
+    checkPrint(left[0], channels, kDown, 48000, spool::print::SampleFormat::Int24, 1.0);
 }
 
 #if SPOOL_TEST_FEATURES

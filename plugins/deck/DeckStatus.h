@@ -21,6 +21,12 @@ namespace spool::deck
         Bank,
         Starved,
         RingFull,
+        // MS3 (T3.02 to T3.04; the window, T3.07).
+        Priming,    // ratio above 1, nothing banked, a loop slip cannot use yet: "1.00x (PRIMING 4 bars - 3.2 s left)"
+        Loop,       // loop slip running
+        PreRoll,    // silence while a bank fills (the lookahead's, or the loop's pre-roll)
+        Gesture,    // a stop, stopped, start, dip or catch-up runs
+        Returning,  // a Return waits for the next beat or bar as heard
     };
 
     enum class DeckMode : std::int32_t
@@ -62,6 +68,27 @@ namespace spool::deck
     // Sticky notes, the bits of DeckStatus::notes. The window shows them until they are dismissed.
     inline constexpr std::uint32_t kNoteSpeedNotRendered = 1u << 0;    // a MASTER render in which the speed moved
     inline constexpr std::uint32_t kNoteLateRenderDetection = 1u << 1; // only detector 3 found the render, 2 s in
+    inline constexpr std::uint32_t kNoteEffectBacklogCut = 1u << 2;    // an EFFECT render ended with slowed audio unplayed
+    inline constexpr std::uint32_t kNoteEffectStarved = 1u << 3;       // an EFFECT render's speed-up played at 1.00x
+
+    // The export print's state (PrintService::ExportResult::Status), for the window and the scenarios.
+    enum class ExportPrintStatus : std::int32_t
+    {
+        None = 0,
+        Capturing,
+        Done,
+        Incomplete,
+        Skipped,
+        Failed,
+    };
+
+    // Where the export print's head came from (PrintService::HeadSource; 6.8.3 step 5).
+    enum class ExportHeadSource : std::int32_t
+    {
+        None = 0,
+        PresentationLatency,
+        Ppq,
+    };
 
     // What the audio thread saw in its last block, published through a sequence lock after every block.
     struct DeckBlockStatus
@@ -130,6 +157,66 @@ namespace spool::deck
         double appliedLookaheadSeconds = 0.0;
         std::int32_t appliedReportLookahead = 0;
         std::int32_t desiredLatency = 66;
+
+        // ---- MS3, for the window (T3.07): spool::CorridorStatus's loop slip, pre-roll, reach and gesture fields, as
+        // plain values (the enums as their integers), and what the processor applied to the live output ----
+
+        // Loop slip (6.6.4).
+        std::int32_t loopStatus = 0;         // spool::LoopStatus
+        std::int32_t loopSource = 0;         // spool::LoopSource
+        std::int32_t loopCause = 0;          // spool::LoopCause: why the last loop was dropped
+        std::int32_t loopFitsRing = 0;       // Lambda fits the corridor with a second to spare
+        std::int32_t loopTempoSteady = 1;    // the tempo held for the whole last pass
+        std::int32_t slipReady = 0;
+        std::int32_t notRepeating = 0;       // the latest splice was refused: LOOP NOT REPEATING
+        std::int32_t lastSpliceRefused = 0;
+        double loopBeats = 0.0;              // the loop in beats; 0 when none is known
+        double loopSamples = 0.0;            // Lambda
+        std::int64_t primingLeft = 0;        // input samples until the first splice is possible
+        std::int64_t nextSpliceIn = -1;      // output samples until the next splice; -1: none due
+        std::uint64_t splices = 0;
+        std::uint64_t refusals = 0;
+        std::uint64_t reprimes = 0;
+        std::int64_t lastSpliceAt = -1;
+        double lastSpliceCorrelation = 0.0;
+
+        // The audio under the read head (the tag table's), and the bar, for "hearing bar 37.2, FL at 38.4" (6.6.1).
+        std::int32_t heardKnown = 0;
+        std::int32_t heardHasPpq = 0;
+        double heardPpq = 0.0;
+        double beatsPerBar = 4.0;            // the host's time signature, 4/4 without one
+
+        // PRE-ROLL (6.6.2, 6.6.4) and the lookahead as applied.
+        std::int64_t preRoll = 0;            // the latest one, in samples
+        std::int64_t preRollLeft = 0;        // output samples until the first note, while in PRE-ROLL
+        std::int64_t lookahead = 0;          // LA in samples, as applied
+        std::uint64_t preRolls = 0;
+        std::int32_t preRollLoop = 0;        // the loop's pre-roll, not the lookahead's silence
+        std::int32_t lookaheadCapped = 0;    // a reported lookahead cut to 0.5 s
+
+        // The fader's reach (6.6.3, rev-pu PU16).
+        double reachMaxRate = 1.0;           // the fastest rate honoured now
+        std::int32_t reachUnlimited = 0;     // loop slip is ready
+        std::int32_t gesture = 0;            // spool::GestureKind of the move running
+        std::int64_t bankLeft = -1;          // output samples to the near wall at the requested rate; -1: n/a
+        std::int64_t ringFullIn = -1;        // output samples to the far wall at the requested rate; -1: n/a
+
+        // Gestures (6.7).
+        double gestureFactor = 1.0;
+        std::int64_t gestureLeft = -1;       // output samples left in the move's ramp, hold or dip
+        double bendFactor = 1.0;
+        double returnBeatsLeft = 0.0;        // "RETURN in 0.4 bar"
+        std::int64_t returnIn = -1;
+        std::int32_t returnPending = 0;
+        std::int32_t hearLive = 0;           // the live output is the input (hold to hear live, 6.6.6)
+        std::uint64_t gestureStops = 0;
+        std::uint64_t gestureStarts = 0;
+        std::uint64_t dips = 0;
+        std::uint64_t lateStarts = 0;
+        double lastLate = 0.0;               // samples the latest start landed late
+
+        // The live output (6.6.6): the monitor trim applied to TAPE's real-time output, in dB.
+        double monitorTrimDb = 0.0;
     };
 
     struct DeckStatus
@@ -166,5 +253,22 @@ namespace spool::deck
         double lookaheadSeconds = 0.0;       // the setting
         std::int32_t reportLookahead = 0;
         std::int32_t allocationCounter = 0;  // whether this build counts allocations
+
+        // The EFFECT render notes' figures (6.8.4): kNoteEffectBacklogCut, kNoteEffectStarved.
+        double effectCutSeconds = 0.0;       // "N s of slowed audio were cut at the end"
+        double effectStarvedBar = 0.0;       // "speed-up played at 1.00x from bar X"
+
+        // The last export print (6.8.3; PrintService::exportResult(), whose tile has the file, notes and messages).
+        std::int32_t printArmed = 0;         // the print arming in effect
+        std::int32_t exportStatus = 0;       // ExportPrintStatus
+        std::int32_t exportProvisional = 0;  // a provisional print exists (after 2 s without calls)
+        std::int32_t exportHead = 0;         // ExportHeadSource
+        std::uint64_t exportRender = 0;      // the render it belongs to (block.renders counts them)
+        std::int64_t exportFrames = 0;       // the print's frames
+        std::int64_t exportSourceFrames = 0; // captured frames after the head
+        std::int64_t exportHeadFrames = 0;   // frames dropped before the musical start
+        std::int64_t exportMissingFrames = 0;// the length check's sum of jumps
+        std::int64_t exportDroppedFrames = 0;// frames the capture FIFO could not take
+        std::uint64_t captureWaits = 0;      // development builds: times a render waited for room in the FIFO
     };
 }
