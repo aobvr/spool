@@ -349,6 +349,16 @@ namespace deckscenario
         return step;
     }
 
+    // 13.4 #17: nothing allocated inside process(). Development builds count operator new calls on the audio thread from
+    // the module's load (AllocationCounter.h), so at a scenario's end the count covers every block the Deck processed.
+    inline void checkNoAllocations(FakeHost& host)
+    {
+        const Channel channel(host);
+        const DeckStatus s = channel.status();
+        CHECK(s.allocationCounter == 1);
+        CHECK(s.block.allocations == 0);
+    }
+
     // Whether any of the host's debug lines (the Deck's log goes there too) contains `text`.
     inline bool logged(const FakeHost& host, std::string_view text)
     {

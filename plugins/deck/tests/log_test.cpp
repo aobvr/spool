@@ -197,4 +197,37 @@ TEST_CASE("processor: its 30 Hz timer writes the lines other threads logged", "[
     p->releaseResources();
 }
 
+TEST_CASE("log: opening a file prunes the folder by times read once and keeps the newest", "[deck][log]")
+{
+    // Other processes write and delete log files in the same folder while one prunes it (the fake host's scenarios run
+    // side by side under ctest). A sort whose comparison read the times again could see one change half-way through,
+    // which std::sort does not allow: fake-host runs crashed there (8 of 180 runs sharing a folder, T3.08). Each time is
+    // read once, before the sort.
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    const juce::File dir = spool::test::deck::freshDirectory("log-prune");
+    constexpr int kFiles = 40;
+    const juce::Time base(2026, 11, 12, 10, 0);
+    for (int i = 0; i < kFiles; ++i)
+    {
+        // Made in an order unlike their times: file i is i minutes newer than the base.
+        const int n = (i * 17) % kFiles;
+        const juce::File f = dir.getChildFile("spool-prune-test-" + juce::String(n).paddedLeft('0', 2) + ".log");
+        REQUIRE(f.replaceWithText("line"));
+        REQUIRE(f.setLastModificationTime(base + juce::RelativeTime::minutes(n)));
+    }
+    const juce::File other = dir.getChildFile("other-plugin-01.log");
+    REQUIRE(other.replaceWithText("line"));
+
+    CHECK(Log::pruneFolderForTest(dir, "spool-prune-test") == kFiles);
+
+    // The newest kMaxFiles - 1 stay, and another plugin's file.
+    std::vector<juce::String> left;
+    for (const juce::File& f : spool::test::deck::filesIn(dir))
+        left.push_back(f.getFileName());
+    std::vector<juce::String> expected{"other-plugin-01.log"};
+    for (int n = kFiles - (Log::kMaxFiles - 1); n < kFiles; ++n)
+        expected.push_back("spool-prune-test-" + juce::String(n) + ".log");
+    CHECK(left == expected);
+}
+
 #endif

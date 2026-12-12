@@ -10,6 +10,7 @@
 #include <mutex>
 #include <process.h>
 #include <utility>
+#include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
  #define WIN32_LEAN_AND_MEAN
@@ -261,16 +262,37 @@ namespace spool::common
 
         // ---- the file (logMutex() held) ----
 
+       #if SPOOL_TEST_FEATURES
+        std::atomic<int> timeReadsForTest{0}; // the file times pruneFolder read (Log::pruneFolderForTest)
+       #endif
+
         // Keeps at most kMaxFiles - 1 of this plugin's files, oldest first out, so the new one makes kMaxFiles.
+        //
+        // Each file's time is read once, before the sort. Other processes write and delete files in the same folder
+        // meanwhile (ctest runs the fake host's scenarios side by side; two hosts may run the Deck at once), so a
+        // comparison that read the times again could see one change half-way through the sort. std::sort does not
+        // allow that, and the fake host's runs crashed here with an access violation (8 of 180 runs sharing a folder).
         void pruneFolder(const juce::File& folder, const juce::String& slug)
         {
-            auto files = folder.findChildFiles(juce::File::findFiles, false, slug + "-*.log");
-            std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b) {
-                return a.getLastModificationTime() < b.getLastModificationTime();
+            struct Dated
+            {
+                juce::int64 time = 0;
+                juce::File file;
+            };
+            std::vector<Dated> files;
+            for (const juce::File& file : folder.findChildFiles(juce::File::findFiles, false, slug + "-*.log"))
+            {
+               #if SPOOL_TEST_FEATURES
+                timeReadsForTest.fetch_add(1, std::memory_order_relaxed);
+               #endif
+                files.push_back({file.getLastModificationTime().toMilliseconds(), file});
+            }
+            std::sort(files.begin(), files.end(), [](const Dated& a, const Dated& b) {
+                return a.time != b.time ? a.time < b.time : a.file.getFullPathName() < b.file.getFullPathName();
             });
-            const int excess = files.size() - (Log::kMaxFiles - 1);
-            for (int i = 0; i < excess; ++i)
-                files.getReference(i).deleteFile(); // a file another process holds open stays; nothing else to do
+            const auto excess = static_cast<std::ptrdiff_t>(files.size()) - (Log::kMaxFiles - 1);
+            for (std::ptrdiff_t i = 0; i < excess; ++i)
+                files[static_cast<std::size_t>(i)].file.deleteFile(); // a file another process holds open stays
         }
 
         bool openFile(State& s)
@@ -405,6 +427,19 @@ namespace spool::common
     std::unique_lock<std::mutex> Log::holdLockForTest()
     {
         return std::unique_lock<std::mutex>(logMutex());
+    }
+
+    int Log::pruneFolderForTest(const juce::File& folder, const juce::String& slug)
+    {
+       #if SPOOL_FILE_LOGGER
+        const std::lock_guard<std::mutex> lock(logMutex());
+        const int before = timeReadsForTest.load(std::memory_order_relaxed);
+        pruneFolder(folder, slug);
+        return timeReadsForTest.load(std::memory_order_relaxed) - before;
+       #else
+        juce::ignoreUnused(folder, slug);
+        return -1;
+       #endif
     }
    #endif
 

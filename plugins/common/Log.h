@@ -76,6 +76,10 @@ namespace spool::common
         // Tests only: holds the mutex every file write takes, so a test can show that a write from another thread
         // never waits for it.
         [[nodiscard]] static std::unique_lock<std::mutex> holdLockForTest();
+
+        // Tests only: prunes `folder` of the files named <slug>-*.log as opening a new file does (the newest
+        // kMaxFiles - 1 stay), and returns how many file times it read; -1 without file logging.
+        static int pruneFolderForTest(const juce::File& folder, const juce::String& slug);
        #endif
 
         static constexpr std::int64_t kMaxFileBytes = 1024 * 1024;
