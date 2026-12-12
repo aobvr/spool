@@ -1,11 +1,12 @@
-// The Deck's host parameters as a VST3 host sees them (DESIGN 6.13, 6.14; PLAN T1.09): the six parameters declared
-// now so their IDs never change, the speed taper, the Deck's own bypass, and the gesture parameters inert until MS3.
+// The Deck's host parameters as a VST3 host sees them (DESIGN 6.13, 6.14; PLAN T1.09, T3.04): the six parameters
+// declared in MS1 so their IDs never change, the speed taper, the Deck's own bypass, and the gesture parameters, which
+// act from MS3 on (T3.04 wired them; in MS1 they were inert, and this scenario checked that).
 //
 //   - Speed (amount): continuous, default at the taper's centre (0 c), units "c", text with two decimals.
 //   - Tape stop, Dip, Return and Bypass: two-step choices (a JUCE boolean trips a validator false alarm, 13.7).
 //   - Bend: continuous, -1 .. +1, default 0.
 //   - Bypass carries VST3's kIsBypass. It is THRU behind the 10 ms crossfade, and the latency stays 66.
-//   - Moving stop, dip, bend and return changes nothing in MS1.
+//   - Each of stop, dip, bend and return moves the tape when automated (6.7); scenarios 7 and 8 check the moves exactly.
 //   - A stored setting changed in the window (here the mode) tells the host the project changed (setDirty).
 
 #include "deck_support.h"
@@ -91,31 +92,52 @@ TEST_CASE("deck.parameters", "[fakehost-deck]")
         CHECK(host.latencySamples() == static_cast<std::uint32_t>(kLatency));
     }
 
-    SECTION("the gesture parameters are inert until MS3")
+    SECTION("the gesture parameters act from MS3 on")
     {
-        // TAPE at unity: anything a gesture did would show against the delayed input.
-        const std::int64_t total = 144000;
+        // TAPE at unity, one gesture after another, each departing from the delayed input where it is pressed and not
+        // before: a stop held for a second and released (with nothing banked the start lands 12,000 samples late, and
+        // Return takes over at the next bar as heard); a dip; a bend to 0.968 for a second, which leaves a lag; then the
+        // return parameter, which takes the lag back at the next bar. At the end the Deck is at rest, the input 66 late.
+        // The points sit on block edges (JUCE applies a block's last point at its start).
+        const std::int64_t stopOn = 20 * 512;
+        const std::int64_t stopOff = 113 * 512;
+        const std::int64_t dipOn = 400 * 512;
+        const std::int64_t bendOn = 660 * 512;
+        const std::int64_t bendOff = 755 * 512;
+        const std::int64_t returnOn = 900 * 512;
+        const std::int64_t total = 1150 * 512;
         const auto transport = Transport(kFs).tempo(140.0).play();
         const Channels in = noise(static_cast<std::size_t>(total), 0.5, 2021);
         const std::vector<ParamPoint> automation = {
-            {10000, parameters[1].id, 1.0},  // stop
-            {20000, parameters[2].id, 1.0},  // dip
-            {30000, parameters[3].id, 0.9},  // bend
-            {40000, parameters[4].id, 1.0},  // return
-            {60000, parameters[1].id, 0.0},
-            {70000, parameters[2].id, 0.0},
-            {80000, parameters[3].id, 0.1},
-            {90000, parameters[4].id, 0.0},
-            {100000, parameters[4].id, 1.0},
+            {stopOn, parameters[1].id, 1.0},
+            {stopOff, parameters[1].id, 0.0},
+            {dipOn, parameters[2].id, 1.0},
+            {dipOn + 512, parameters[2].id, 0.0},
+            {bendOn, parameters[3].id, 0.1},   // -0.8 of the 4 % range
+            {bendOff, parameters[3].id, 0.5},
+            {returnOn, parameters[4].id, 1.0},
         };
-        const auto run = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total),
+        const auto run = host.run({.transport = &transport, .blocks = BlockPlan::fixed(total, 512),
                                    .input = InputSource::buffer(in), .automation = automation});
         INFO(host.report());
         CHECK(run.ok());
-        CHECK(firstDelayMismatch(run.output, in, kLatency) == -1);
+        const auto delayedFrom = [&](std::int64_t begin, std::int64_t end) {
+            return firstDelayMismatch(run.output, in, kLatency, static_cast<std::size_t>(begin), static_cast<std::size_t>(end));
+        };
+        CHECK(delayedFrom(0, stopOn) == -1);
+        CHECK(delayedFrom(stopOn, dipOn) != -1);
+        // Back at rest before the dip (the late start's Return came within a bar), and before the bend (the dip's bar and
+        // its half-bar catch-up end at dipOn + 123,429).
+        CHECK(delayedFrom(dipOn - 24000, dipOn) == -1);
+        CHECK(delayedFrom(dipOn, bendOn) != -1);
+        CHECK(delayedFrom(dipOn + 123429, bendOn) == -1);
+        CHECK(delayedFrom(bendOn, returnOn) != -1);
+        CHECK(delayedFrom(total - 24000, total) == -1);
         const DeckStatus s = channel.status();
-        CHECK(s.block.returns == 0);
+        CHECK(s.block.returns == 2); // the late start's, and the parameter's
         CHECK(s.block.engineState == static_cast<int>(EngineState::Locked));
+        CHECK(s.block.lag == 0.0);
+        CHECK(s.block.wallViolations == 0);
     }
 
     CHECK(host.release());
