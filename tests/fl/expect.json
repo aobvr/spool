@@ -1,9 +1,9 @@
 {
-  "about": "Thresholds and expectations of tools\\fl-checks.ps1 (PLAN T3.09; DESIGN 13.5). One set per milestone. ms3 is the only one: the ms2 set (the Host's equivalence and cold-start renders) was parked with the Host on 2026-12-11. Paths are relative to the repository unless rooted; {repo} is the repository, {deck_default} the folder a Deck without its own print folder prints to (settings.json's printFolder, else Documents\\Spool\\Prints). dB thresholds are relative to the reference over the compared frames (dBr), after the 18 kHz measurement low-pass. Measured at the first renders (2026-12-12, run build\\fl-checks\\ms3-20261212-152319, 10 of 10 passed): the neutral sidecar was exact (every sample equal), the fade's sidecar before the fade -326 dBr rms and -307 dBr peak, in the fade +11 dBr, the head lag 0, and the no-notify head 0 s. The limits were kept where they were: they must also pass a 24-bit print (the other print format), whose rounding alone is a residual of about -133 dBr rms, and they still catch every content error the self-test makes (tests\\flchecks).",
+  "about": "Thresholds and expectations of tools\\fl-checks.ps1 (PLAN T3.09; DESIGN 13.5). One set per milestone. ms3 is the only one: the ms2 set (the Host's equivalence and cold-start renders) was parked with the Host on 2026-12-11. Paths are relative to the repository unless rooted; {repo} is the repository, {deck_default} the folder a Deck without its own print folder prints to (settings.json's printFolder, else Documents\\Spool\\Prints). dB thresholds are relative to the reference over the compared frames (dBr), after the measurement low-pass (18 kHz; 16 kHz in the EFFECT row). Measured at the first renders (2026-12-12, run build\\fl-checks\\ms3-20261212-152319, 10 of 10 passed): the neutral sidecar was exact (every sample equal), the fade's sidecar before the fade -326 dBr rms and -307 dBr peak, in the fade +11 dBr, the head lag 0, and the no-notify head 0 s. The limits were kept where they were: they must also pass a 24-bit print (the other print format), whose rounding alone is a residual of about -133 dBr rms, and they still catch every content error the self-test makes (tests\\flchecks). The row 'EFFECT role, Leave remainder' was added the same day from the MS3 checklist's item 10 (docs\\measurements\\ms3-checklist-fl-26.2.md). Its measured values are in its checks' about lines; they come from the two renders made by hand with tools\\fl-render.ps1 at 21:12 and 21:17 (build 6d700de), before this harness had the row.",
   "version": 1,
   "sets": {
     "ms3": {
-      "about": "The 13.5 rows 'Print, neutral Master', 'Print, Master fader automated' and 'No render notification' (PLAN T3.09). The projects are built from scratch with desktop control at the FL session, never from the user's own projects or template (its OTT VST2 hangs a headless render), in FL 26.2 at 48 kHz from the Empty template, and saved in tests\\fl. Each 'holds' line says what the project must contain. A command-line render loads each project fresh, so every Deck is saved with TAPE engaged and restoreTape on (11.2), and each Deck project's first check (*.reopened) reads that from the Deck's log.",
+      "about": "The 13.5 rows 'Print, neutral Master', 'Print, Master fader automated' and 'No render notification' (PLAN T3.09), and 'EFFECT role, Leave remainder' (the MS3 checklist's item 10). The projects are built from scratch with desktop control at the FL session, never from the user's own projects or template (its OTT VST2 hangs a headless render), in FL 26.2 at 48 kHz from the Empty template, and saved in tests\\fl; the two effect_playout projects are byte-patched copies of the checklist's project, which was built the same way (their holds lines). Each 'holds' line says what the project must contain. A command-line render loads each project fresh, so every Deck is saved with TAPE engaged and restoreTape on (11.2), and each Deck project's first check (*.reopened) reads that from the Deck's log. The one exception is effect_playout_thru, saved in THRU on purpose: it is the EFFECT row's reference, and effect.fl_file reads that from its log before it compares anything.",
       "prerequisites": [
         "Met (2026-12-12): T3.07's window turns restoreTape on with its 'reopen in TAPE' pill, and the projects were saved with it on. Without it a command-line render reopens each Deck in THRU waiting for its resume button, its print arming suspended: no sidecar is made, and the *.reopened checks fail with that reason.", "Every project is saved in Song mode. A command-line render renders the mode the project was saved in: FL's Empty template starts in Pattern mode, and in Pattern mode the render is the empty Pattern 1, one bar (82,500 frames): no print, and detector 3 never fires (first run, 2026-12-12 15:18)."
       ],
@@ -42,12 +42,29 @@
           "speed": { "from_bpm": 140, "to_bpm": 150 },
           "deck": true,
           "print_project": "print_nonotify"
+        },
+        {
+          "name": "effect_playout",
+          "file": "effect_playout.flp",
+          "holds": "150 BPM, 4/4, Song mode. The MS3 checklist's project (ms3_checklist.flp of the 2026-12-12 FL session, built there from the Empty template: print_neutral's clip, tests\\fl\\print_clip_140.wav, on the Playlist from bar 2 to bar 41, and print_neutral's Deck) with same-length byte patches, not a save from FL's window: the tempo 140 to 150, the Deck's saved settings (exportRole MASTER to EFFECT, speedCents +119.4428 to -119.4428, its project field 'ms3_item10_fx') and the Master fader from 0 back to its default. So it holds audio clips only, and Spool Deck (dev) last on the Master in EFFECT role (6.8.4: FL's file gets TAPE and no print is made), saved with TAPE engaged and restoreTape on at -119.4428 c, which is RESULT 140 with FL at 150. At 150 the transport stops at 3,170,800 frames (66.058 s) with the audio at full level to the end, so the stop leaves 4.72 s of slowed audio behind the read head (6.6.5). The Master's fader must stay at its default: FL judges 'Leave remainder' after it, and with the fader at 0 it ended the render 600 samples after the stop while the Deck still played (2026-12-12, 21:05). The Deck's wrapper at its defaults ('Notify about rendering mode' ticked: only a render found by the offline flag plays out). Export: 'Leave remainder', which tools\\fl-render.ps1 sets for every render.",
+          "speed": { "from_bpm": 150, "to_bpm": 140 },
+          "deck": true
+        },
+        {
+          "name": "effect_playout_thru",
+          "file": "effect_playout_thru.flp",
+          "holds": "effect_playout.flp with one more byte patch: the Deck saved in THRU. Everything else is the same: the clips, 150 BPM, the Deck last on the Master in EFFECT role at -119.4428 c, the Master fader at its default. In THRU the Deck is its 66-sample delay, which FL trims from the head, so FL's file is the original at 150: the reference that effect.fl_file slows to 140. The speed below is the one it is slowed at, the same as effect_playout's.",
+          "speed": { "from_bpm": 150, "to_bpm": 140 },
+          "deck": true
         }
       ],
       "log": {
-        "about": "The development Deck's log lines (plugins\\deck\\Processor.cpp): when it finds a render (logEvent, RenderStarted; the detectors' names are detectorName's), and the state it was reopened with (setStateInformation: 'state restored: TAPE, speed +119.44 c', with ' (reopened in THRU, resume offered)' after TAPE while it waits for its resume button).",
+        "about": "The development Deck's log lines (plugins\\deck\\Processor.cpp): when it finds a render (logEvent, RenderStarted; the detectors' names are detectorName's), and the state it was reopened with (setStateInformation: 'state restored: TAPE, speed +119.44 c', with ' (reopened in THRU, resume offered)' after TAPE while it waits for its resume button). For the EFFECT row (logEvent again): the play-out a stop begins in an EFFECT render (PlayOut), the engine reaching STOPPED (State), and the render's end (RenderEnded). w is the Deck's count of input samples.",
         "detected_pattern": "render detected by (?<detector>.+?) at w=",
-        "restored_pattern": "state restored: (?<mode>TAPE|THRU)(?<resume> \\(reopened in THRU, resume offered\\))?, speed (?<speed>[-+]?[0-9.]+) c"
+        "restored_pattern": "state restored: (?<mode>TAPE|THRU)(?<resume> \\(reopened in THRU, resume offered\\))?, speed (?<speed>[-+]?[0-9.]+) c",
+        "playout_pattern": "the transport stopped at w=(?<w>[0-9]+) in the EFFECT render: TAPE plays out (?<seconds>[0-9.]+) s of slowed audio, then stops",
+        "stopped_pattern": "state (?<from>.+?) -> STOPPED at w=(?<w>[0-9]+)",
+        "ended_pattern": "render ended \\((?<detector>.+?)\\) at w=(?<w>[0-9]+)"
       },
       "checks": [
         {
@@ -148,11 +165,53 @@
           "project": "print_nonotify",
           "required": false,
           "about": "Information: whether the Deck printed a sidecar when it found the render late, and its length (13.5 sets no rule for it)."
+        },
+        {
+          "id": "effect.reopened",
+          "row": "EFFECT role, Leave remainder",
+          "kind": "log_reopened",
+          "project": "effect_playout",
+          "about": "The row's precondition: the render reopened the Deck in TAPE (saved in TAPE with restoreTape on, 11.2), at -119.44 c. A Deck reopened in THRU plays no TAPE: FL's file would be the original, no longer than the reference, and effect.fl_file fails quoting this line's reason."
+        },
+        {
+          "id": "effect.detector",
+          "row": "EFFECT role, Leave remainder",
+          "kind": "log_detector",
+          "project": "effect_playout",
+          "detectors": ["the host's offline flag"],
+          "about": "Only a render found by the offline flag plays out (6.6.5): one found by the message thread or by fast calls has ended at the stop itself, so the stop flushes. With Notify on (FL 26.2's default) the log names detector 1."
+        },
+        {
+          "id": "effect.playout",
+          "row": "EFFECT role, Leave remainder",
+          "kind": "log_playout",
+          "project": "effect_playout",
+          "expect_playout_seconds": 4.72,
+          "playout_tolerance_seconds": 0.1,
+          "max_stop_difference_seconds": 0.05,
+          "about": "The Deck's log of the render (6.6.5, 'Transport stop'): the line 'the transport stopped at w=X in the EFFECT render: TAPE plays out N s of slowed audio, then stops', then 'state ... -> STOPPED at w=Y' with Y after X, before the 'render ended' line. N is within playout_tolerance_seconds of expect_playout_seconds, and (Y - X) / the render's sample rate is within max_stop_difference_seconds of N. Expected: the backlog at the stop over the ratio, X x (150 / 140 - 1) / 48000 = 4.718 s. Measured 2026-12-12 21:12 (build 6d700de): X = 3,170,800, N = 4.72 s, Y = 3,397,295, so 4.719 s, and the render ended at w = 3,398,000. The failures it tells apart: no play-out line (the Deck did not play out: before the fix it stopped with the transport, BEHIND -> STOPPED at w = 3,170,800); no STOPPED line before the render's end (the host ended the render during the play-out: with the Master fader at 0 FL ended it at w = 3,171,400, 600 samples after the stop); N out of range; the STOPPED line not N s after the stop. A log that stops after the STOPPED line, with no 'render ended' line, passes with a note."
+        },
+        {
+          "id": "effect.fl_file",
+          "row": "EFFECT role, Leave remainder",
+          "kind": "slowed_original",
+          "test": "effect_playout",
+          "reference": "effect_playout_thru",
+          "min_extra_seconds": 4.6,
+          "lowpass_hz": 16000,
+          "max_lag_frames": 400,
+          "max_rms_dbr": -100,
+          "max_peak_dbr": -90,
+          "latency_frames": 66,
+          "max_lag_error": 0.05,
+          "max_length_difference_seconds": 0.1,
+          "about": "FL's file is what TAPE plays, the slowed backlog included (6.8.4, EFFECT role; 6.6.5): it matches FL's file of the same project with the Deck in THRU (the original at 150) slowed to 140 by spool_wavtool print, the Deck's print code, below 16 kHz after sub-sample alignment. Reported first, because it is what this row is for: FL's file runs at least min_extra_seconds past the reference render's end. Before the fix it ended 0.008 s after it (3,171,600 frames against 3,171,200), the backlog cut. Then the residual limits; the lag, which is the Deck's latency_frames of latency slowed, 66 x (150 / 140 - 1) = 4.714 frames, within max_lag_error (one frame of latency more or less moves it by 0.071); and the length, within max_length_difference_seconds of the slowed reference (FL ends the remainder in whole ticks, 200 frames here, once the output is silent). The reference must be a THRU render: the check reads the 'state restored: THRU' line of its Deck's log first and compares nothing without it. Measured 2026-12-12 (the renders of 21:12 and 21:17, build 6d700de): FL's file 3,397,600 frames (70.783 s), the reference 3,171,200, so 4.717 s more; the slowed reference 3,397,715 frames, 115 more than FL's file; lag 4.714285715 frames; residual -113.18 dBr rms and -110.59 dBr peak over the whole file, the played-out tail included. Without the low-pass the residual is -68.2 dBr rms: the live 64-tap reader against the print's 128-tap kernel at the band edge. With an 18 kHz low-pass it measured -113.01 and -110.00 dBr."
         }
       ],
       "not_checked_here": [
         "The Print panel's pre-fader line ('Print, Master fader automated'; 8.7): seen in the Deck's window at the FL session.",
         "The sticky note when detector 3 found the render ('No render notification'; 6.8.4): seen in the Deck's window at the FL session.",
+        "That no 'N s of slowed audio were cut at the end' note appears after a play-out ('EFFECT role, Leave remainder'; 6.8.4): for the Deck's window after an export from FL's window. A command-line render shows no window and the Deck logs no line for the note, so until it is seen there it rests on the fake-host scenario deck.19.",
         "The MS3 manual checklist (PLAN section 5)."
       ]
     }

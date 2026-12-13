@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-  The FL render checks of the Deck's export print (DESIGN 13.5; PLAN T3.09): renders the test projects with FL's
-  command line, finds FL's WAV and the Deck's print of each, compares them, and writes a report.
+  The FL render checks of the Deck's export print and of its EFFECT-role render (DESIGN 13.5; PLAN T3.09): renders
+  the test projects with FL's command line, finds FL's WAV, the Deck's print and the Deck's log of each, compares
+  them, and writes a report.
 
 .DESCRIPTION
   Ask the user first, and run it only after they have saved and closed FL Studio: it renders through FL's command
@@ -14,8 +15,8 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3 -Recheck build\fl-checks\ms3-20261212-101500
 
   -Set           the set of checks in tests\fl\expect.json. ms3 is the only one: the 13.5 rows "Print, neutral
-                 Master", "Print, Master fader automated" and "No render notification" (the ms2 rows, equivalence
-                 and cold start, were parked with the Host on 2026-12-11)
+                 Master", "Print, Master fader automated", "No render notification" and "EFFECT role, Leave
+                 remainder" (the ms2 rows, equivalence and cold start, were parked with the Host on 2026-12-11)
   -Preset        the build tree that holds tools\spool_wavtool.exe and tools\spool_deckprint.exe: build\<preset>
                  (dev). -BuildDir names a tree instead
   -Out           the run's folder; default build\fl-checks\<set>-<yyyymmdd-hhmmss>
@@ -50,7 +51,9 @@
   resume button, its arming suspended until the button is pressed, which a render cannot do. Either way it prints
   nothing and plays no TAPE. So the projects are saved with TAPE engaged and restoreTape on (expect.json's holds
   lines), and each Deck project's first check (log_reopened) reads the Deck's "state restored" line in the render's
-  log. Where no print appeared, the sidecar checks quote that line's reason too.
+  log. Where no print appeared, the sidecar checks quote that line's reason too. One project is saved in THRU on
+  purpose: the reference of the EFFECT row (effect_playout_thru), whose render must be the original. The
+  slowed_original check reads that from the same line of its log, and compares nothing without it.
 
   The Deck's print (the sidecar). A command-line render has no project name in FL's window title (M28): the title
   reads "FL Studio 2026", then "Rendering: 1/4". So a Deck whose project field is empty names its print "untitled"
@@ -87,9 +90,29 @@
     head_then_identical  FL's file of one project against another's: equal after the head (the late detector's up
                          to 2 s of TAPE output, 6.8.4), and where the head's difference ends
     sidecar_info         whether a sidecar appeared, with its length (information only)
+    log_playout          the development Deck's log in an EFFECT-role render says that the stop at the song's end
+                         began a play-out ("the transport stopped at w=X in the EFFECT render: TAPE plays out N s of
+                         slowed audio, then stops") and that the Deck played it to its end: a "state ... -> STOPPED
+                         at w=Y" line, Y after X, before the "render ended" line. N is the expected length, and
+                         (Y - X) / the render's sample rate agrees with N. Its failures are told apart: no play-out
+                         line (the Deck did not play out), no STOPPED line before the render's end (the host ended
+                         the render during the play-out), N out of range, the STOPPED line not N s after the stop.
+                         A log that stops after the STOPPED line, with no "render ended" line, passes with a note:
+                         the STOPPED line N s after the stop is the play-out's end
+    slowed_original      FL's file of an EFFECT-role render against FL's file of a reference project, the same
+                         project with the Deck in THRU, slowed at the project's speed by spool_wavtool print and
+                         compared with spool_wavtool compare --lowpass 16000 --align subsample. First, FL's file runs
+                         at least min_extra_seconds past the reference's end; otherwise "the slowed backlog was cut",
+                         the fault this row is for. Then the residual below the thresholds, the lag the Deck's
+                         latency slowed (latency_frames x (1 / r - 1), within max_lag_error), and the length that of
+                         the slowed reference. The reference must be a THRU render: its Deck's log says "state
+                         restored: THRU", or nothing is compared
 
   Not checked here, but at the FL session: the Print panel's pre-fader line (fade row; 8.7) and the late
-  detector's sticky note (no-notify row), both in the Deck's window, and the MS3 manual checklist.
+  detector's sticky note (no-notify row), both in the Deck's window, and the MS3 manual checklist. That no "slowed
+  audio were cut" note follows a play-out (EFFECT row; 6.8.4) is for the Deck's window too, after an export from
+  FL's window: a command-line render shows none, and until it is seen there it rests on the fake-host scenario
+  deck.19.
 
   Exit codes: 0 every required check passed; 1 a check failed or could not run (report.md says which); 2 usage
   error; 3 refused (a test project is missing, FL is running, a tool is not built); 4 failed (an error).
@@ -115,11 +138,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $Invariant = [System.Globalization.CultureInfo]::InvariantCulture
-$KnownKinds = @('log_reopened', 'identical', 'sidecar', 'sidecar_fade', 'file_print', 'log_detector', 'head_then_identical', 'sidecar_info')
+$KnownKinds = @('log_reopened', 'identical', 'sidecar', 'sidecar_fade', 'file_print', 'log_detector', 'head_then_identical', 'sidecar_info',
+                'log_playout', 'slowed_original')
 # The development Deck's log lines (plugins\deck\Processor.cpp): logEvent's RenderStarted, and setStateInformation's
 # "state restored" line. expect.json's log section may give others.
 $DefaultDetectedPattern = 'render detected by (?<detector>.+?) at w='
 $DefaultRestoredPattern = 'state restored: (?<mode>TAPE|THRU)(?<resume> \(reopened in THRU, resume offered\))?, speed (?<speed>[-+]?[0-9.]+) c'
+# logEvent's PlayOut, State (into STOPPED) and RenderEnded, for log_playout. w counts the Deck's input samples.
+$DefaultPlayoutPattern = 'the transport stopped at w=(?<w>[0-9]+) in the EFFECT render: TAPE plays out (?<seconds>[0-9.]+) s of slowed audio, then stops'
+$DefaultStoppedPattern = 'state (?<from>.+?) -> STOPPED at w=(?<w>[0-9]+)'
+$DefaultEndedPattern = 'render ended \((?<detector>.+?)\) at w=(?<w>[0-9]+)'
 $script:ChecksFailed = $false
 
 # ------------------------------------------------------------------------------------------------
@@ -251,6 +279,58 @@ function Get-BundleModuleHash {
 # ------------------------------------------------------------------------------------------------
 # The set
 
+# A field of a log_playout or slowed_original check in expect.json: it must be there and be a number.
+function Assert-CheckNumber {
+  param($Check, [Parameter(Mandatory = $true)][string]$Name, [switch]$Positive, [switch]$NotNegative)
+  $what = "Check '$($Check.id)' ($($Check.kind))"
+  $value = Get-JsonValue $Check $Name
+  if ($null -eq $value) { Stop-SpoolUsage "$what needs $Name in expect.json: a number." }
+  # Get-JsonValue's return unrolls a list of one, which would pass as its number: the property itself is read.
+  if ($Check.PSObject.Properties[$Name].Value -is [array]) { Stop-SpoolUsage "${what}: $Name must be a number, not a list." }
+  $isNumber = $false
+  foreach ($type in @([int], [long], [double], [decimal], [single])) { if ($value -is $type) { $isNumber = $true } }
+  if (-not $isNumber) { Stop-SpoolUsage "${what}: $Name must be a number, not '$value'." }
+  if ($Positive -and [double]$value -le 0) { Stop-SpoolUsage "${what}: $Name must be above 0, not $(Format-Number $value 'R')." }
+  if ($NotNegative -and [double]$value -lt 0) { Stop-SpoolUsage "${what}: $Name must not be negative ($(Format-Number $value 'R'))." }
+}
+
+# What expect.json must give a log_playout or slowed_original check.
+function Assert-CheckFields {
+  param($Check, [hashtable]$ProjectsByName)
+  $what = "Check '$($Check.id)' ($($Check.kind))"
+  switch ($Check.kind) {
+    'log_playout' {
+      if (-not (Get-JsonValue $Check 'project')) { Stop-SpoolUsage "$what needs a project in expect.json: the EFFECT-role project whose log it reads." }
+      Assert-CheckNumber $Check 'expect_playout_seconds' -Positive
+      Assert-CheckNumber $Check 'playout_tolerance_seconds' -NotNegative
+      Assert-CheckNumber $Check 'max_stop_difference_seconds' -NotNegative
+    }
+    'slowed_original' {
+      $test = Get-JsonValue $Check 'test'
+      $reference = Get-JsonValue $Check 'reference'
+      if (-not $test) { Stop-SpoolUsage "$what needs a test in expect.json: the EFFECT-role project." }
+      if (-not $reference) { Stop-SpoolUsage "$what needs a reference in expect.json: the same project with the Deck in THRU." }
+      if ($test -eq $reference) { Stop-SpoolUsage "${what}: its test and its reference are the same project, $test." }
+      Assert-CheckNumber $Check 'min_extra_seconds' -NotNegative
+      Assert-CheckNumber $Check 'lowpass_hz' -NotNegative
+      Assert-CheckNumber $Check 'max_lag_frames' -Positive
+      Assert-CheckNumber $Check 'max_rms_dbr'
+      Assert-CheckNumber $Check 'max_peak_dbr'
+      Assert-CheckNumber $Check 'latency_frames' -NotNegative
+      Assert-CheckNumber $Check 'max_lag_error' -NotNegative
+      Assert-CheckNumber $Check 'max_length_difference_seconds' -NotNegative
+      # The reference is slowed at its project's speed, which must be the test's: one Deck setting, saved twice.
+      $speeds = @{}
+      foreach ($name in @($test, $reference)) {
+        try { $speeds[$name] = (Get-SpeedArguments $ProjectsByName[$name]) -join ' ' } catch { Stop-SpoolUsage "${what}: $(Get-SpoolErrorClause $_)." }
+      }
+      if ($speeds[$test] -ne $speeds[$reference]) {
+        Stop-SpoolUsage "${what}: $test and $reference give different speeds in expect.json ($($speeds[$test]); $($speeds[$reference])). The reference is slowed at the speed of the test's Deck."
+      }
+    }
+  }
+}
+
 function Read-SpoolCheckSet {
   param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$Name)
   if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Stop-SpoolRefused "There is no thresholds file $Path." }
@@ -288,6 +368,7 @@ function Read-SpoolCheckSet {
       $target = Get-JsonValue $c $ref
       if ($target -and -not $byName.ContainsKey($target)) { Stop-SpoolUsage "Check '$id' names the project '$target', which set '$Name' does not have." }
     }
+    Assert-CheckFields -Check $c -ProjectsByName $byName
   }
   return [pscustomobject]@{ Name = $Name; Path = $Path; Definition = $def; Projects = $projects; ProjectsByName = $byName; Checks = $checks }
 }
@@ -812,6 +893,224 @@ function Invoke-CheckSidecarInfo {
   return New-CheckResult $Check 'INFO' "a sidecar appeared: $(Split-Path -Leaf $sidecar.Path), $text" ([ordered]@{ sidecar = $sidecar.Path; frames = $f.frames; format = $f.format }) $sidecar.Notes
 }
 
+# The sample rate of a render: the set's, which render.json records, else that of FL's file.
+function Get-RenderSampleRate {
+  param($Context, $Render, [Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$CheckId)
+  $rate = [double](Get-JsonValue $Render 'sample_rate' 0)
+  if ($rate -gt 0) { return $rate }
+  $fl = Get-FlWav -Context $Context -Name $Name
+  if (-not $fl.Path) { throw "the sample rate of the render of $Name is not known: the set gives no render_sample_rate, and $($fl.Problem)" }
+  $json = Join-Path $Context.ChecksDir "$CheckId.info.json"
+  $r = Invoke-NativeTool -Exe $Context.WavTool -Arguments @('info', $fl.Path, '--json', $json) -LogFile $Context.ToolLog
+  if ($r.Code -ne 0) { throw "spool_wavtool info of FL's file of $Name failed (exit $($r.Code)): $($r.Text)" }
+  return [double](Read-JsonFile $json).file.sample_rate
+}
+
+# An EFFECT-role render's stop (6.6.5): the Deck's log says the stop began a play-out of N s, and that the Deck then
+# reached STOPPED, N s later, before the render ended.
+function Invoke-CheckLogPlayout {
+  param($Check, $Context)
+  $name = $Check.project
+  $render = $Context.Renders[$name]
+  if ($null -eq $render) { return New-CheckResult $Check 'NOT RUN' "$name was not rendered" }
+  $found = Get-RenderLogs -Render $render -Name $name
+  if ($found.Logs.Count -eq 0) { return New-CheckResult $Check 'FAIL' (Get-NoDeckLogText $name) }
+  $playoutPattern = Get-LogPattern $Context 'playout_pattern' $DefaultPlayoutPattern
+  $stoppedPattern = Get-LogPattern $Context 'stopped_pattern' $DefaultStoppedPattern
+  $endedPattern = Get-LogPattern $Context 'ended_pattern' $DefaultEndedPattern
+  $detectedPattern = Get-LogPattern $Context 'detected_pattern' $DefaultDetectedPattern
+
+  # The play-out lines, in order. Each takes the first STOPPED line after it, unless the render's end or another
+  # play-out comes first: the Deck is STOPPED before a render too (w=0, FL loading the project) and again after
+  # it, and neither is a play-out's end. For a log without a play-out: the STOPPED lines inside a render.
+  $playouts = New-Object System.Collections.Generic.List[object]
+  $stopsInRender = New-Object System.Collections.Generic.List[string]
+  foreach ($log in $found.Logs) {
+    $open = $null        # the play-out still waiting for its STOPPED line
+    $last = $null        # this log's last play-out, for the render's end after it
+    $inRender = $false
+    foreach ($line in [System.IO.File]::ReadAllLines($log)) {
+      $m = [regex]::Match($line, $playoutPattern)
+      if ($m.Success) {
+        $open = [pscustomobject]@{
+          w = [int64]$m.Groups['w'].Value; seconds = [double]::Parse($m.Groups['seconds'].Value, $Invariant); line = $line.Trim()
+          stopped = $null; stoppedLine = $null; ended = $null; endedLine = $null
+        }
+        $last = $open
+        $playouts.Add($open)
+        continue
+      }
+      $m = [regex]::Match($line, $endedPattern)
+      if ($m.Success) {
+        if ($null -ne $last -and $null -eq $last.ended) { $last.ended = [int64]$m.Groups['w'].Value; $last.endedLine = $line.Trim() }
+        $open = $null
+        $inRender = $false
+        continue
+      }
+      $m = [regex]::Match($line, $stoppedPattern)
+      if ($m.Success) {
+        if ($null -ne $open) {
+          $open.stopped = [int64]$m.Groups['w'].Value
+          $open.stoppedLine = $line.Trim()
+          $open = $null
+        } elseif ($inRender) {
+          $stopsInRender.Add($line.Trim())
+        }
+        continue
+      }
+      if ([regex]::IsMatch($line, $detectedPattern)) { $inRender = $true }
+    }
+  }
+
+  $expected = [double]$Check.expect_playout_seconds
+  $tolerance = [double]$Check.playout_tolerance_seconds
+  $maxDifference = [double]$Check.max_stop_difference_seconds
+  $measured = [ordered]@{ logs = $found.Logs; playout_lines = @($playouts | ForEach-Object { $_.line }); expected_playout_seconds = $expected }
+  $notes = New-Object System.Collections.Generic.List[string]
+  foreach ($n in $found.Notes) { $notes.Add($n) }
+  if ($playouts.Count -eq 0) {
+    $why = "no play-out line in the Deck's log: the Deck did not play the slowed backlog out when the transport stopped in the render (6.6.5)"
+    if ($stopsInRender.Count -gt 0) {
+      $measured['stopped_in_render'] = $stopsInRender.ToArray()
+      $why += ". It stopped with the transport: `"$($stopsInRender[$stopsInRender.Count - 1])`""
+    }
+    return New-CheckResult $Check 'FAIL' $why $measured $notes.ToArray()
+  }
+  $p = $playouts[$playouts.Count - 1]
+  if ($playouts.Count -gt 1) { $notes.Add("the log has $($playouts.Count) play-out lines; the last, at w=$($p.w), is the one checked") }
+  $rate = Get-RenderSampleRate -Context $Context -Render $render -Name $name -CheckId $Check.id
+  $said = Format-Number $p.seconds '0.00'
+  $measured['playout_line'] = $p.line
+  $measured['stop_w'] = $p.w
+  $measured['playout_seconds'] = $p.seconds
+  $measured['sample_rate'] = $rate
+  if ($null -ne $p.ended) { $measured['render_ended_w'] = $p.ended }
+  if ($null -eq $p.stopped) {
+    if ($null -eq $p.ended) {
+      return New-CheckResult $Check 'FAIL' "no STOPPED line after the play-out line (w=$($p.w), $said s to play), and no `"render ended`" line either: the log stops during the play-out" $measured $notes.ToArray()
+    }
+    $ran = $p.ended - $p.w
+    return New-CheckResult $Check 'FAIL' "no STOPPED line before the render's end: the host ended the render during the play-out. The Deck began to play out $said s at w=$($p.w), and the render ended at w=$($p.ended), $ran samples ($(Format-Number ($ran / $rate) '0.000') s) later. FL judges `"Leave remainder`" after the Master fader: is the fader at its default, and the export on `"Leave remainder`"?" $measured $notes.ToArray()
+  }
+  $stoppedAfter = ($p.stopped - $p.w) / $rate
+  $measured['stopped_line'] = $p.stoppedLine
+  $measured['stopped_w'] = $p.stopped
+  $measured['stopped_after_seconds'] = $stoppedAfter
+  $failures = New-Object System.Collections.Generic.List[string]
+  if ([Math]::Abs($p.seconds - $expected) -gt $tolerance) {
+    $failures.Add("the log says TAPE plays out $said s: expected $(Format-Number $expected '0.00') s, within $(Format-Number $tolerance '0.###') s")
+  }
+  if ($p.stopped -le $p.w) {
+    $failures.Add("the STOPPED line (w=$($p.stopped)) does not come after the stop (w=$($p.w))")
+  } elseif ([Math]::Abs($stoppedAfter - $p.seconds) -gt $maxDifference) {
+    $failures.Add("the Deck reached STOPPED $(Format-Number $stoppedAfter '0.000') s after the stop (w=$($p.w) to w=$($p.stopped) at $(Format-Number $rate '0') Hz), not the $said s its play-out line says: more than $(Format-Number $maxDifference '0.###') s apart")
+  }
+  if ($failures.Count -gt 0) { return New-CheckResult $Check 'FAIL' ($failures -join '; ') $measured $notes.ToArray() }
+  $end = if ($null -ne $p.ended) { ", before the render's end at w=$($p.ended)" } else { '' }
+  if ($null -eq $p.ended) { $notes.Add('the log has no "render ended" line after the STOPPED line') }
+  return New-CheckResult $Check 'PASS' "the transport stopped at w=$($p.w), TAPE played out $said s (expected $(Format-Number $expected '0.00') +/- $(Format-Number $tolerance '0.###')), STOPPED at w=$($p.stopped), $(Format-Number $stoppedAfter '0.000') s later$end" $measured $notes.ToArray()
+}
+
+# FL's file of an EFFECT-role render (6.8.4): what TAPE plays, so the reference project's file (the same project with
+# the Deck in THRU: the original) slowed at the project's speed, late by the Deck's latency slowed, and running on
+# past the reference's end while the backlog plays out (6.6.5).
+function Invoke-CheckSlowedOriginal {
+  param($Check, $Context)
+  $testName = $Check.test
+  $refName = $Check.reference
+  $test = Get-FlWav -Context $Context -Name $testName
+  $ref = Get-FlWav -Context $Context -Name $refName
+  if (-not $test.Path -or -not $ref.Path) { return New-CheckResult $Check 'NOT RUN' ((@($test.Problem, $ref.Problem) | Where-Object { $_ }) -join '; ') }
+  $measured = [ordered]@{}
+  $notes = New-Object System.Collections.Generic.List[string]
+
+  # The reference must be the original. Its Deck reopened in THRU is the 66-sample delay FL trims from the head; in
+  # TAPE the reference would be slowed itself, and every figure below would mislead. So the log's last "state
+  # restored" line must say THRU, and nothing is compared without it.
+  $refLogs = Get-RenderLogs -Render $Context.Renders[$refName] -Name $refName
+  foreach ($n in $refLogs.Notes) { $notes.Add($n) }
+  $unproven = $null
+  if ($refLogs.Logs.Count -eq 0) {
+    $unproven = "the reference $refName cannot be shown to be a THRU render: $(Get-NoDeckLogText $refName)"
+  } else {
+    $states = @(Get-DeckReopenState -Context $Context -Logs $refLogs.Logs)
+    if ($states.Count -eq 0) {
+      $unproven = "the reference $refName cannot be shown to be a THRU render: its Deck's log has no `"state restored`" line"
+    } else {
+      $lastState = $states[$states.Count - 1]
+      $measured['reference_restored'] = $lastState.line
+      if ($lastState.mode -ne 'THRU') {
+        $unproven = "the reference $refName was not a THRU render: its Deck was saved in $($lastState.mode) (the log: `"$($lastState.line)`"), so FL's file of it is not the original. Save $refName with the Deck in THRU"
+      }
+    }
+  }
+  if ($unproven) { return New-CheckResult $Check 'FAIL' "$unproven. Nothing was compared" $measured $notes.ToArray() }
+
+  $resample = Get-Resample -Context $Context -Name $refName -TrimTenths 0
+  $ratio = $resample.Ratio
+  $rate = $resample.Rate
+  $refFrames = [int64]$resample.Report.input.frames
+  $slowedFrames = [int64]$resample.Report.output.frames
+  $searchLag = [int]$Check.max_lag_frames
+  $options = @('--lowpass', [string]$Check.lowpass_hz, '--align', 'subsample', '--max-lag', [string]$searchLag)
+  $c = Invoke-Compare -Context $Context -Reference $resample.Path -Test $test.Path -Json (Join-Path $Context.ChecksDir "$($Check.id).compare.json") -Options $options
+  $flFrames = [int64]$c.test.frames
+  $extra = ($flFrames - $refFrames) / $rate
+  $lengthDifference = ($flFrames - $slowedFrames) / $rate
+  $minExtra = [double]$Check.min_extra_seconds
+  $latency = [double]$Check.latency_frames
+  $expectedLag = $latency * (1.0 / $ratio - 1.0)
+  $lag = [double]$c.alignment.lag
+  $measured['fl_file'] = $test.Path
+  $measured['reference'] = $ref.Path
+  $measured['slowed_reference'] = $resample.Path
+  $measured['speed_cents'] = $resample.CentsText
+  $measured['ratio'] = $ratio
+  $measured['fl_frames'] = $flFrames
+  $measured['reference_frames'] = $refFrames
+  $measured['slowed_frames'] = $slowedFrames
+  $measured['extra_seconds'] = $extra
+  $measured['length_difference_seconds'] = $lengthDifference
+  $measured['expected_lag'] = $expectedLag
+  $measured['compare'] = Get-CompareMeasured $c
+
+  $failures = New-Object System.Collections.Generic.List[string]
+  # First, what this check is for: the slowed backlog is in FL's file, so the file runs on past the reference's end.
+  $cut = $extra -lt $minExtra
+  if ($cut) {
+    $where = if ($extra -ge 0) { "$(Format-Number $extra '0.000') s after" } else { "$(Format-Number (-$extra) '0.000') s before" }
+    $text = "the slowed backlog was cut: FL's file ends $where the reference's end, not the $(Format-Number $minExtra '0.###') s or more that the play-out takes (FL's file of $testName is $flFrames frames, $refName's $refFrames; slowed, the reference is $slowedFrames)"
+    $reopen = Get-RenderReopenProblem -Context $Context -Render $Context.Renders[$testName] -Name $testName
+    if ($reopen) { $text += ": $reopen" }
+    $failures.Add($text)
+  }
+  if (-not [bool]$c.residual.exact) {
+    $maxRms = [double]$Check.max_rms_dbr
+    $maxPeak = [double]$Check.max_peak_dbr
+    $rms = $c.residual.rms_dbr
+    $peak = $c.residual.peak_dbr
+    if ($null -eq $rms -or [double]$rms -gt $maxRms) { $failures.Add("against the slowed reference the rms residual $(Format-Db $rms) dBr is above $(Format-Db $maxRms) dBr") }
+    if ($null -eq $peak -or [double]$peak -gt $maxPeak) {
+      $peakFrame = [int64]$c.residual.peak_frame
+      $failures.Add("the peak residual $(Format-Db $peak) dBr is above $(Format-Db $maxPeak) dBr (largest at frame $peakFrame, $(Format-Number ($peakFrame / $rate) '0.000') s)")
+    }
+  }
+  $maxLagError = [double]$Check.max_lag_error
+  if ([Math]::Abs($lag - $expectedLag) -gt $maxLagError) {
+    $edge = if ([Math]::Abs([Math]::Abs($lag) - $searchLag) -lt 1) { " (the edge of the search: FL's file is off by more than $searchLag frames, or is not the reference slowed)" } else { '' }
+    $failures.Add("the lag is $(Format-Number $lag '0.######') frames$edge, expected $(Format-Number $expectedLag '0.######') (the Deck's $(Format-Number $latency '0.###') frames of latency slowed, x (1 / r - 1)): more than $(Format-Number $maxLagError '0.######') apart")
+  }
+  # The length says the same as the cut where the backlog was cut, so it is reported only where it was not.
+  $maxLength = [double]$Check.max_length_difference_seconds
+  if (-not $cut -and [Math]::Abs($lengthDifference) -gt $maxLength) {
+    $failures.Add("FL's file is $flFrames frames long and the slowed reference ${slowedFrames}: $(Format-Number $lengthDifference '0.000') s apart, more than $(Format-Number $maxLength '0.###') s")
+  }
+  if ($failures.Count -gt 0) { return New-CheckResult $Check 'FAIL' ($failures -join '; ') $measured $notes.ToArray() }
+  $residual = if ($c.residual.exact) { 'exact (every sample equal)' } else { "rms $(Format-Db $c.residual.rms_dbr) dBr, peak $(Format-Db $c.residual.peak_dbr) dBr" }
+  $summary = "FL's file runs $(Format-Number $extra '0.000') s past the reference's end (at least $(Format-Number $minExtra '0.###')); residual $residual below $($Check.lowpass_hz) Hz; lag $(Format-Number $lag '0.######') frames (expected $(Format-Number $expectedLag '0.######'), $(Format-Number $latency '0.###') frames of latency slowed); $flFrames frames, $(Format-Number $lengthDifference '0.000') s from the slowed reference"
+  return New-CheckResult $Check 'PASS' $summary $measured $notes.ToArray()
+}
+
 function Invoke-SpoolCheck {
   param($Check, $Context)
   try {
@@ -824,6 +1123,8 @@ function Invoke-SpoolCheck {
       'log_detector' { return Invoke-CheckLogDetector -Check $Check -Context $Context }
       'head_then_identical' { return Invoke-CheckHeadThenIdentical -Check $Check -Context $Context }
       'sidecar_info' { return Invoke-CheckSidecarInfo -Check $Check -Context $Context }
+      'log_playout' { return Invoke-CheckLogPlayout -Check $Check -Context $Context }
+      'slowed_original' { return Invoke-CheckSlowedOriginal -Check $Check -Context $Context }
     }
   } catch {
     return New-CheckResult $Check 'ERROR' (Get-SpoolErrorText $_)
@@ -842,6 +1143,8 @@ function Get-CheckPlan {
     'log_detector' { return "the Deck's log in the render of $($Check.project) names $(@(Get-JsonValue $Check 'detectors' @()) -join ' or ')" }
     'head_then_identical' { return "FL's file of $($Check.test) against $($Check.reference)'s: equal after the first $(Get-JsonValue $Check 'max_head_seconds' 2.5) s" }
     'sidecar_info' { return "whether $($Check.project) printed a sidecar (information)" }
+    'log_playout' { return "the Deck's log in the render of $($Check.project): the stop begins a play-out of $($Check.expect_playout_seconds) s (within $($Check.playout_tolerance_seconds) s), and the Deck reaches STOPPED that long after it (within $($Check.max_stop_difference_seconds) s), before the render's end" }
+    'slowed_original' { return "FL's file of $($Check.test) against $($Check.reference)'s slowed at the project's speed ($($Check.reference) a THRU render by its log): at least $($Check.min_extra_seconds) s longer than the reference's; rms <= $($Check.max_rms_dbr) dBr, peak <= $($Check.max_peak_dbr) dBr below $($Check.lowpass_hz) Hz; the lag that of $($Check.latency_frames) frames of latency slowed, within $($Check.max_lag_error) frame; the length within $($Check.max_length_difference_seconds) s of the slowed reference's" }
   }
   return $Check.kind
 }

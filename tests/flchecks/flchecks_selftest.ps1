@@ -10,26 +10,43 @@
   made in -WorkDir from spool_wavtool's material: FL's file with the Deck (66 frames longer), without it, with a
   Master fade, with a late detector's head; the sidecars are spool_wavtool prints of them. Every comparison, the
   sidecar rule, the report, -Recheck, the dry runs and the refusals then run as in a real run, with the thresholds of
-  tests\fl\expect.json (only the fade's times are the fixtures'), and the Deck's own file print runs in the built
-  Deck (spool_deckprint).
+  tests\fl\expect.json (only the fade's times and the EFFECT row's two lengths are the fixtures'), and the Deck's
+  own file print runs in the built Deck (spool_deckprint).
+
+  The EFFECT row ("EFFECT role, Leave remainder") has two more projects in every run. FL's file of
+  effect_playout_thru is a song of partials; FL's file of effect_playout is the same song as TAPE plays it at
+  RESULT 140 with FL at 150: slowed by the Deck's print code, late by the Deck's 66 frames of latency slowed, and
+  running on past the song's end while the backlog plays out. Their Deck logs are the real renders' lines with the
+  fixtures' numbers, the STOPPED lines before and after the render included.
 
     run A  everything as it should be: every check passes, exit 0
     run B  one fault per check: FL's file not the original, the sidecar's head one frame early, the wrong detector,
            a Deck log without its restored state, a post-fader sidecar, TAPE output past the allowed head, no Deck
-           log, only a .partial.wav: each check fails for its own reason, exit 1
+           log, only a .partial.wav: each check fails for its own reason, exit 1. EFFECT row: FL's file cut at the
+           song's end (the backlog message), and the log of a Deck that stopped with the transport (no play-out line)
     run C  the render of one project fails, no new print (an old one is ignored), two new prints (the project's
-           folder decides; then a short sidecar), two prints in other folders (no choice): exit 1
+           folder decides; then a short sidecar), two prints in other folders (no choice): exit 1. EFFECT row: no
+           Deck log in either render (the reference cannot be shown to be a THRU render: nothing is compared)
     run D  the renderer refuses the second project (FL opened meanwhile): the rest are not rendered, exit 1
     run E  content faults with the head in place: a sidecar 1 % low (the rms and peak limits), a block lost before
            the fade (the limits before the fade); a Deck saved in TAPE without restoreTape (reopened in THRU,
-           waiting for its resume button): no print, and a no-notify file that passes for nothing, exit 1
+           waiting for its resume button): no print, and a no-notify file that passes for nothing, exit 1. EFFECT
+           row: FL's file 1 % low (the residual limits alone), and a render the host ended during the play-out (no
+           STOPPED line before the render's end)
     run F  a lone -80 dBFS click (the peak limit alone), a 24-bit sidecar trimmed by the 1.0 dB its name states
-           (the resample is trimmed the same and matches), a Deck saved in THRU, exit 1
+           (the resample is trimmed the same and matches), a Deck saved in THRU, exit 1. EFFECT row: a reference
+           that was a TAPE render (nothing is compared), and a play-out of the wrong length (N out of range)
     run G  a sidecar one source frame early (the head check both ways), a print under its complete name whose
            header was never finalised (PRINT INCOMPLETE), and a log restored in THRU and then in TAPE (the last
-           "state restored" line decides), exit 1
+           "state restored" line decides), exit 1. EFFECT row: FL's file at the wrong speed (the residual)
+    runs H to K   the EFFECT row alone (the set cut down to its projects and checks): FL's file too long (the
+           length alone) and a Deck that stopped early (the STOPPED line not N s after the stop); FL's file without
+           the latency's lag (the lag alone) and a log with two play-outs (the last is checked); a Deck saved in
+           THRU (FL's file is the original: the backlog message quotes the reason); a host reset during the
+           play-out (the STOPPED line's w is not after the stop's)
   Then -Recheck of run A, the dry run with the real expect.json and no projects (refused), a dry run with
-  projects (nothing written), the FL-running refusal, and a usage error.
+  projects (nothing written), the FL-running refusal, and usage errors: an unknown set, and the fields of the
+  EFFECT row's two kinds in expect.json (one missing, one not a number, one negative, no reference, two speeds).
 
   Exit codes: 0 passed; 1 an assertion failed; 77 skipped (spool_wavtool, spool_deckprint or the Deck not built).
 #>
@@ -354,6 +371,60 @@ $fadeStart = 3.0
 $fadeEnd = 4.5
 $faded = [FlChecksFixture]::Fade($withDeck, [int]($fadeStart * $rate), [int]($fadeEnd * $rate))
 
+# The EFFECT row's audio. In an EFFECT render at RESULT 140 with FL at 150, FL's file is the song slowed by 140/150 and
+# late by the Deck's latency slowed: sample t of it is the song at t x r - 66 x (1 - r), r = 14/15. So the fixture
+# is the Deck's print (spool_wavtool print, 150 -> 140) of the same song 66 x (1 - r) = 4.4 frames late. spool_wavtool
+# delays its partials by a fraction of a sample exactly, and its fades with them; noise it does not delay, so this
+# material has none. The real file comes from the live reader (-113 dBr against the print below 16 kHz); here both
+# sides are prints, so the residual is far below the limits and only the faults stand out.
+$effectFromBpm = 150
+$effectToBpm = 140
+$effectSpeed = @('--from-bpm', "$effectFromBpm", '--to-bpm', "$effectToBpm")
+$effectLatency = 66
+$effectLag = $effectLatency * ($effectFromBpm / $effectToBpm - 1)            # 4.714 frames of FL's file
+$effectDelay = ($effectLatency * (1 - $effectToBpm / $effectFromBpm)).ToString('0.######', [System.Globalization.CultureInfo]::InvariantCulture)
+$effectMaterial = @('--rate', "$rate", '--frames', '288000', '--channels', '2', '--random-partials', '48', '--rms', '0.15',
+                    '--seed', '3109', '--fade', '2400', '--format', 'float32')
+$effectOnTimePath = Join-Path $base 'effect-material.wav'
+$effectLatePath = Join-Path $base 'effect-material-late.wav'
+Invoke-WavTool (@('generate', '--out', $effectOnTimePath) + $effectMaterial)
+Invoke-WavTool (@('generate', '--out', $effectLatePath, '--delay', $effectDelay) + $effectMaterial)
+$effectSong = [FlChecksFixture]::Pad([FlChecksFixture]::Read($effectOnTimePath, [ref]$readRate), 24000, 0)
+$effectSongLate = [FlChecksFixture]::Pad([FlChecksFixture]::Read($effectLatePath, [ref]$readRate), 24000, 0)
+$effectStop = $effectSong[0].Length                              # w when the transport stops: the song's end
+$thruFl = [FlChecksFixture]::Pad($effectSong, 0, 400)            # FL's THRU file: the song and two ticks of remainder
+
+# Audio printed at a speed by the Deck's print code, read back.
+function Get-Printed {
+  param([Parameter(Mandatory = $true)]$Audio, [Parameter(Mandatory = $true)][string[]]$Speed)
+  $source = Join-Path $base 'printed.source.wav'
+  $out = Join-Path $base 'printed.wav'
+  if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out }   # a print is never overwritten
+  [FlChecksFixture]::Write($source, $Audio, $rate)
+  Invoke-WavTool (@('print', '--in', $source, '--out', $out) + $Speed)
+  $r = 0
+  $printed = [FlChecksFixture]::Read($out, [ref]$r)
+  Remove-Item -LiteralPath $source
+  Remove-Item -LiteralPath $out
+  return ,$printed
+}
+
+# FL's file of the EFFECT render: the play-out runs to the end of the slowed song, and FL ends the file 115 frames
+# before the slowed reference's end, as measured (2026-12-12: 3,397,600 frames against 3,397,715).
+$effectPlayed = Get-Printed -Audio ([FlChecksFixture]::Pad($effectSongLate, 0, 400)) -Speed $effectSpeed
+$effectFrames = $effectPlayed[0].Length - 115
+$effectFl = [FlChecksFixture]::Cut($effectPlayed, $effectFrames)
+$effectStopped = $effectFrames - 305                             # w of the STOPPED line (measured: 305 frames before the file's end)
+$effectEnded = $effectFrames + 400                               # w of the render's end
+$effectBacklogSeconds = $effectStop * ($effectFromBpm / $effectToBpm - 1) / $rate   # what the stop leaves to play out
+$effectPlayoutText = $effectBacklogSeconds.ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
+# The faults. Before the play-out fix FL's file ended two ticks after the THRU render's (3,171,600 against 3,171,200).
+$effectCut = [FlChecksFixture]::Cut($effectPlayed, $thruFl[0].Length + 400)
+$effectLow = [FlChecksFixture]::Head($effectFl, $effectFrames, 0.99)                 # 1 % low throughout
+$effectWrongSpeed = Get-Printed -Audio ([FlChecksFixture]::Pad($effectSongLate, 0, 400)) -Speed @('--from-bpm', "$effectFromBpm", '--to-bpm', '139')
+$effectTooLong = [FlChecksFixture]::Pad($effectFl, 0, [int](0.3 * $rate))            # 0.3 s of silence after the end
+$effectNoLatency = [FlChecksFixture]::Cut((Get-Printed -Audio $thruFl -Speed $effectSpeed), $effectFrames)   # the lag is 0
+
 # A sidecar: the Deck's print of what it captured, made by the Deck's own print code at the set's speed. $Extra adds
 # print options: --format int24 --trim-db 1.0 is a 24-bit print the Deck's rule trimmed by 1.0 dB.
 function New-Print {
@@ -394,6 +465,14 @@ function Set-PrintUnfinished {
   [FlChecksFixture]::Unfinish((Join-Path (Join-Path (Join-Path $WorkDir "fixtures-$Set") $Name) "print$Index.wav"))
 }
 
+# The EFFECT row's two projects for a run: as they should be, but for what the run names. An EFFECT render prints
+# nothing, so they have no prints.
+function New-EffectFixtures {
+  param([Parameter(Mandatory = $true)][string]$Set, $Fl = $effectFl, [string[]]$Log = $logEffect, $ThruFl = $thruFl, [string[]]$ThruLog = $logEffectThru)
+  New-ProjectFixture -Set $Set -Name effect_playout -Fl $Fl -Log $Log
+  New-ProjectFixture -Set $Set -Name effect_playout_thru -Fl $ThruFl -Log $ThruLog
+}
+
 # The development Deck's log lines (plugins\deck\Processor.cpp), as FL's render would leave them: the state the
 # project reopened it with (setStateInformation, 11.2), its prepare, and the render it found.
 $restoredTape = '2026-12-12 10:30:01.050 [4242] deck #1: state restored: TAPE, speed +119.44 c'
@@ -407,6 +486,47 @@ $logLate = @($restoredTape, $prepared, $detectedLate)
 $logLateNoState = @($prepared, $detectedLate)              # no "state restored" line
 $logLateResume = @($restoredResume, $prepared, $detectedLate) # saved in TAPE without restoreTape
 $logLateThru = @($restoredThru, $prepared, $detectedLate)     # saved in THRU
+
+# The EFFECT row's logs: the lines of the real renders (2026-12-12, 21:12 and 21:17) with the fixtures' numbers. The
+# Deck is STOPPED at w=0 before the render (FL loading the project) and again after it: neither is the play-out's end.
+function Get-DeckLog {
+  param([string[]]$Lines)
+  $i = 0
+  return @($Lines | ForEach-Object { '2026-12-12 21:12:18.{0:000} [4242] deck #1: {1}' -f (400 + 2 * $i++), $_ })
+}
+$effectOpening = @('prepared at 48000 Hz, blocks up to 1024, real time, tail infinite', 'host reset, treated as a seek at w=0',
+                   'state IDLE -> STOPPED at w=0', 'ring in use: 60.0 s at w=200', 'released',
+                   'prepared at 48000 Hz, blocks up to 4096, offline, tail 60.0 s')
+$effectDetected = "render detected by the host's offline flag at w=0, EFFECT role: FL's file gets TAPE"
+$effectClosing = @('released', 'prepared at 48000 Hz, blocks up to 1024, real time, tail infinite', 'host reset, treated as a seek at w=0',
+                   'state IDLE -> STOPPED at w=0', 'released')
+function Get-PlayoutLine { param([long]$At = $effectStop, [string]$Seconds = $effectPlayoutText) return "the transport stopped at w=$At in the EFFECT render: TAPE plays out $Seconds s of slowed audio, then stops" }
+function Get-EndedLine { param([long]$At) return "render ended (the host's offline flag) at w=$At" }
+# The render's lines between the detection and its end.
+function Get-EffectLog {
+  param([string[]]$Render, [string]$Restored = 'state restored: TAPE, speed -119.44 c')
+  return (Get-DeckLog (@($Restored) + $effectOpening + @($effectDetected, 'state IDLE -> BEHIND at w=0') + $Render + $effectClosing))
+}
+$logEffect = Get-EffectLog @((Get-PlayoutLine), "state BEHIND -> STOPPED at w=$effectStopped", (Get-EndedLine $effectEnded))
+# Before the fix (the afternoon of 2026-12-12): the Deck stopped with the transport, and FL ended the remainder.
+$logEffectFlushed = Get-EffectLog @("state BEHIND -> STOPPED at w=$effectStop", (Get-EndedLine ($effectStop + 1200)))
+# The Master fader at 0 (21:05): the play-out began, and FL ended the render 600 samples later.
+$logEffectEndedEarly = Get-EffectLog @((Get-PlayoutLine), (Get-EndedLine ($effectStop + 600)))
+# A play-out of 0.80 s, which the Deck then plays: only its length is wrong.
+$logEffectLong = Get-EffectLog @((Get-PlayoutLine -Seconds '0.80'), "state BEHIND -> STOPPED at w=$($effectStop + [int](0.8 * $rate))",
+                                 (Get-EndedLine ($effectStop + [int](0.8 * $rate) + 400)))
+# The Deck stops 0.2 s into the play-out it announced.
+$logEffectStoppedEarly = Get-EffectLog @((Get-PlayoutLine), "state BEHIND -> STOPPED at w=$($effectStop + [int](0.2 * $rate))", (Get-EndedLine $effectEnded))
+# A stop and a start during the render, then the stop at the song's end: two play-outs, the first never finished.
+$logEffectTwice = Get-EffectLog @((Get-PlayoutLine -At 96000 -Seconds '0.14'), 'state BEHIND -> LOCKED at w=97200', 'state LOCKED -> BEHIND at w=97300',
+                                  (Get-PlayoutLine), "state BEHIND -> STOPPED at w=$effectStopped", (Get-EndedLine $effectEnded))
+# A host reset during the play-out: the count of input samples starts again, and the Deck is STOPPED at w=0.
+$logEffectReset = Get-EffectLog @((Get-PlayoutLine), 'host reset, treated as a seek at w=0', 'state BEHIND -> STOPPED at w=0', (Get-EndedLine 800))
+# The reference: the Deck in THRU logs the render and no state (it stays IDLE).
+$logEffectThru = Get-DeckLog (@('state restored: THRU, speed -119.44 c', 'prepared at 48000 Hz, blocks up to 4096, offline, tail 0.0 s', $effectDetected,
+                                (Get-EndedLine ($effectStop + 800)), 'released'))
+# The Deck of effect_playout saved in THRU: the same lines.
+$logEffectSavedThru = $logEffectThru
 
 $neutralName = 'print_neutral\print_neutral 2026-12-12 1030 [140-150bpm +119c].wav'
 $fadeName = 'print_fade\print_fade 2026-12-12 1031 [140-150bpm +119c].wav'
@@ -422,6 +542,7 @@ New-ProjectFixture -Set A -Name print_neutral -Fl $withDeck -Prints @(New-PrintS
 New-ProjectFixture -Set A -Name print_fade -Fl $faded -Prints @(New-PrintSpec $withDeck $fadeName) -Log $logOffline
 New-ProjectFixture -Set A -Name print_nonotify -Fl ([FlChecksFixture]::Head($withDeck, [int](1.2 * $rate), 0.5)) `
   -Prints @(New-PrintSpec $withDeck $untitledName) -DefaultLog $logLate   # SPOOL_LOG_DIR did not reach this "FL"
+New-EffectFixtures -Set A
 
 # Run B: one fault per check.
 New-ProjectFixture -Set B -Name print_nodeck -Fl ([FlChecksFixture]::Poke($song, 96000, 0.001))
@@ -430,6 +551,7 @@ New-ProjectFixture -Set B -Name print_neutral -Fl $withDeck `
 New-ProjectFixture -Set B -Name print_fade -Fl $faded -Prints @(New-PrintSpec $faded $fadeName) -Log $logOffline
 New-ProjectFixture -Set B -Name print_nonotify -Fl ([FlChecksFixture]::Head($withDeck, [int](3.5 * $rate), 0.5)) `
   -Prints @(New-PrintSpec $withDeck ($untitledName -replace '\.wav$', '.partial.wav'))
+New-EffectFixtures -Set B -Fl $effectCut -Log $logEffectFlushed   # as before the play-out fix
 
 # Run C: renders and prints the rule has to deal with.
 $short = [FlChecksFixture]::Cut($withDeck, $withDeck[0].Length - $rate)
@@ -439,6 +561,7 @@ New-ProjectFixture -Set C -Name print_fade -Fl $faded -Log $logOffline `
   -Prints @((New-PrintSpec $withDeck 'other\other 2026-12-12 1031 [140-150bpm +119c].wav'), (New-PrintSpec $short $fadeName))
 New-ProjectFixture -Set C -Name print_nonotify -Fl $withDeck -Log $logLate `
   -Prints @((New-PrintSpec $withDeck 'a\a 2026-12-12 1032 [+119c].wav'), (New-PrintSpec $withDeck 'b\b 2026-12-12 1032 [+119c].wav'))
+New-EffectFixtures -Set C -Log @() -ThruLog @()   # no Deck log in either render
 
 # Run D: the renderer refuses the second project (FL opened meanwhile): the rest are not rendered.
 New-ProjectFixture -Set D -Name print_neutral -Fl $withDeck -Prints @(New-PrintSpec $withDeck $neutralName) -Log $logOffline
@@ -455,6 +578,7 @@ New-ProjectFixture -Set E -Name print_neutral -Fl $withDeck -Log $logOffline `
 New-ProjectFixture -Set E -Name print_fade -Fl $faded -Log $logOffline `
   -Prints @(New-PrintSpec ([FlChecksFixture]::Silence($withDeck, [int](1.5 * $rate), 4096)) $fadeName)   # a block lost before the fade
 New-ProjectFixture -Set E -Name print_nonotify -Fl $withDeck -Log $logLateResume
+New-EffectFixtures -Set E -Fl $effectLow -Log $logEffectEndedEarly
 
 # Run F: a lone click (the peak limit's case: the rms limit averages it away), a 24-bit print the Deck's rule
 # trimmed by 1.0 dB as its name states (the harness must trim the resample the same), and a Deck saved in THRU.
@@ -464,6 +588,7 @@ New-ProjectFixture -Set F -Name print_neutral -Fl $withDeck -Log $logOffline `
 New-ProjectFixture -Set F -Name print_fade -Fl $faded -Log $logOffline `
   -Prints @(New-PrintSpec $withDeck $fadeTrimName @('--format', 'int24', '--trim-db', '1.0'))
 New-ProjectFixture -Set F -Name print_nonotify -Fl $withDeck -Log $logLateThru
+New-EffectFixtures -Set F -Log $logEffectLong -ThruLog $logEffect   # the reference rendered in TAPE
 
 # Run G: a sidecar one source frame early (the capture's first frame lost: head trim one frame too many, as a late
 # fallback block would give), a print under its complete name whose header was never finalised, and a log with two
@@ -475,26 +600,79 @@ New-ProjectFixture -Set G -Name print_fade -Fl $faded -Log $logOffline -Prints @
 Set-PrintUnfinished -Set G -Name print_fade
 New-ProjectFixture -Set G -Name print_nonotify -Fl ([FlChecksFixture]::Head($withDeck, [int](1.2 * $rate), 0.5)) `
   -Prints @(New-PrintSpec $withDeck $untitledName) -Log @($restoredThru, $prepared, $restoredTape, $detectedLate)
+New-EffectFixtures -Set G -Fl $effectWrongSpeed
+
+# Runs H to K: the EFFECT row alone. H: FL's file 0.3 s too long, and a Deck that stopped 0.2 s into its play-out.
+# I: FL's file without the latency's lag, and two play-outs in the log. J: the Deck saved in THRU, so FL's file is the
+# original, as the reference's. K: a host reset during the play-out, FL's file as it should be.
+New-EffectFixtures -Set H -Fl $effectTooLong -Log $logEffectStoppedEarly
+New-EffectFixtures -Set I -Fl $effectNoLatency -Log $logEffectTwice
+New-EffectFixtures -Set J -Fl $thruFl -Log $logEffectSavedThru
+New-EffectFixtures -Set K -Log $logEffectReset
 
 # The test projects (stand-ins: the fake renderer never opens them) and the thresholds: the real file's, with the
 # fixtures' fade.
 $projects = Join-Path $WorkDir 'projects'
 New-Item -ItemType Directory -Path $projects | Out-Null
-foreach ($n in @('print_neutral', 'print_nodeck', 'print_fade', 'print_nonotify')) {
+foreach ($n in @('print_neutral', 'print_nodeck', 'print_fade', 'print_nonotify', 'effect_playout', 'effect_playout_thru')) {
   [System.IO.File]::WriteAllText((Join-Path $projects "$n.flp"), 'a stand-in for the self-test, not an FL project')
 }
-$expectDoc = [System.IO.File]::ReadAllText($Expect, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-$fadeProject = @($expectDoc.sets.ms3.projects | Where-Object { $_.name -eq 'print_fade' })[0]
-$fadeProject.fade_start_seconds = $fadeStart
-$fadeProject.fade_end_seconds = $fadeEnd
-$selftestExpect = Join-Path $WorkDir 'expect-selftest.json'
-[System.IO.File]::WriteAllText($selftestExpect, ($expectDoc | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding $false))
+
+# A copy of a thresholds file, changed by $Edit (which gets the parsed document).
+function New-ExpectFile {
+  param([Parameter(Mandatory = $true)][string]$From, [Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][scriptblock]$Edit)
+  $doc = [System.IO.File]::ReadAllText($From, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+  & $Edit $doc
+  $path = Join-Path $WorkDir "expect-$Name.json"
+  [System.IO.File]::WriteAllText($path, ($doc | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding $false))
+  return $path
+}
+
+function Get-ExpectProject { param($Doc, [string]$Name) return @($Doc.sets.ms3.projects | Where-Object { $_.name -eq $Name })[0] }
+function Get-ExpectCheck { param($Doc, [string]$Id) return @($Doc.sets.ms3.checks | Where-Object { $_.id -eq $Id })[0] }
+
+# The real thresholds with the fixtures' times: the fade's, and the EFFECT row's two lengths, which follow from the
+# song's (6.5 s here, 66 s in tests\fl): the play-out, and how far FL's file must run past the reference's end.
+$selftestExpect = New-ExpectFile -From $Expect -Name 'selftest' -Edit {
+  param($doc)
+  $fadeProject = Get-ExpectProject $doc 'print_fade'
+  $fadeProject.fade_start_seconds = $fadeStart
+  $fadeProject.fade_end_seconds = $fadeEnd
+  (Get-ExpectCheck $doc 'effect.playout').expect_playout_seconds = [double]$effectPlayoutText
+  (Get-ExpectCheck $doc 'effect.fl_file').min_extra_seconds = [Math]::Round($effectBacklogSeconds - 0.1, 2)
+}
+# The same with the EFFECT row alone, for runs H to K, and without the set's render rate: the renderer then gets no
+# -SampleRate, render.json records none, and the play-out check takes the rate of FL's file.
+$effectExpect = New-ExpectFile -From $selftestExpect -Name 'selftest-effect' -Edit {
+  param($doc)
+  $doc.sets.ms3.projects = @($doc.sets.ms3.projects | Where-Object { $_.name -like 'effect_*' })
+  $doc.sets.ms3.checks = @($doc.sets.ms3.checks | Where-Object { $_.id -like 'effect.*' })
+  $doc.sets.ms3.PSObject.Properties.Remove('render_sample_rate')
+}
 
 function Get-RunArguments {
-  param([Parameter(Mandatory = $true)][string]$Run, [Parameter(Mandatory = $true)][string]$Prints)
-  return @('-Set', 'ms3', '-Expect', $selftestExpect, '-ProjectDir', $projects, '-PrintRoot', $Prints, '-BuildDir', $BuildDir,
+  param([Parameter(Mandatory = $true)][string]$Run, [Parameter(Mandatory = $true)][string]$Prints, [string]$ExpectFile = $selftestExpect)
+  return @('-Set', 'ms3', '-Expect', $ExpectFile, '-ProjectDir', $projects, '-PrintRoot', $Prints, '-BuildDir', $BuildDir,
            '-DeckBundle', $DeckBundle, '-Out', (Join-Path $WorkDir "run-$Run"), '-RenderScript', $fake,
            '-DefaultLogDir', (Join-Path $WorkDir "default-logs-$Run"))
+}
+
+# One run of the EFFECT row alone: no prints are made, so the print root is a folder that never exists.
+function Invoke-EffectRun {
+  param([Parameter(Mandatory = $true)][string]$Run)
+  $prints = Join-Path $WorkDir "prints-$Run"
+  $r = Invoke-FlChecks -Label "run $Run" -Arguments (Get-RunArguments -Run $Run -Prints $prints -ExpectFile $effectExpect) `
+    -Environment @{ SPOOL_FLCHECKS_FIXTURES = (Join-Path $WorkDir "fixtures-$Run"); SPOOL_FLCHECKS_PRINTS = $prints }
+  return [pscustomobject]@{ Code = $r.Code; Text = $r.Text; Report = (Read-Report (Join-Path $WorkDir "run-$Run\checks")) }
+}
+
+# The reasons one check's summary gives, and those it must not give.
+function Assert-Reasons {
+  param($Report, [Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Run, [string[]]$Has = @(), [string[]]$HasNot = @())
+  $c = Get-CheckResult -Report $Report -Id $Id
+  $summary = if ($null -eq $c) { '' } else { [string]$c.summary }
+  foreach ($h in $Has) { Assert-Like $summary $h "${Run}: $Id gives its reason ($h)" }
+  foreach ($n in $HasNot) { Assert-True ($null -ne $c -and $summary -notlike $n) "${Run}: $Id gives no other reason (not $n; summary: $summary)" }
 }
 
 function New-PrintRoot {
@@ -551,6 +729,27 @@ Assert-Equal @($render.logs).Count 1 'run A: the render records the Deck''s log'
 $md = [System.IO.File]::ReadAllText((Join-Path $runA 'checks\report.md'))
 Assert-True ($md.Contains('Result: **PASS**')) 'run A: report.md says PASS'
 Assert-Like $md '*pre-fader line*' 'run A: report.md lists what the FL session checks'
+# The EFFECT row.
+Assert-Equal $report.required 14 'run A: the required checks, the EFFECT row''s four among them'
+Assert-Check $report 'effect.reopened' 'PASS' '*reopened in TAPE at -119.44 c (restoreTape on)*' 'run A'
+Assert-Check $report 'effect.detector' 'PASS' "*the host's offline flag*" 'run A'
+Assert-Check $report 'effect.playout' 'PASS' "*the transport stopped at w=$effectStop*played out $effectPlayoutText s*STOPPED at w=$effectStopped*before the render's end at w=$effectEnded*" 'run A'
+$c = Get-CheckResult $report 'effect.playout'
+Assert-Equal $c.measured.stop_w $effectStop 'run A: the play-out line''s w'
+Assert-Equal $c.measured.stopped_w $effectStopped 'run A: the STOPPED line after the play-out line, not the one before the render'
+Assert-Equal $c.measured.sample_rate 48000 'run A: the render''s sample rate'
+Assert-True ([Math]::Abs([double]$c.measured.stopped_after_seconds - ($effectStopped - $effectStop) / $rate) -lt 1e-9) "run A: the play-out's length by the log (got $($c.measured.stopped_after_seconds))"
+Assert-Check $report 'effect.fl_file' 'PASS' "*past the reference's end*residual*lag 4.714286 frames*" 'run A'
+$c = Get-CheckResult $report 'effect.fl_file'
+Assert-True ([Math]::Abs([double]$c.measured.compare.lag - $effectLag) -lt 0.001) "run A: FL's file is late by the latency slowed, $effectLag frames (got $($c.measured.compare.lag))"
+Assert-True ([Math]::Abs([double]$c.measured.expected_lag - $effectLag) -lt 1e-9) "run A: the expected lag is 66 x (150/140 - 1) (got $($c.measured.expected_lag))"
+Assert-True ([bool]$c.measured.compare.exact -or [double]$c.measured.compare.rms_dbr -lt -100) "run A: the residual is under the limit (rms $($c.measured.compare.rms_dbr) dBr)"
+Assert-Equal $c.measured.fl_frames $effectFrames 'run A: the frames of FL''s file'
+Assert-Equal $c.measured.reference_frames $thruFl[0].Length 'run A: the frames of the reference'
+Assert-Equal $c.measured.slowed_frames $effectPlayed[0].Length 'run A: the frames of the slowed reference'
+Assert-True ([Math]::Abs([double]$c.measured.extra_seconds - ($effectFrames - $thruFl[0].Length) / $rate) -lt 1e-9) "run A: how far FL's file runs past the reference's end (got $($c.measured.extra_seconds))"
+Assert-Like ([string]$c.measured.reference_restored) '*state restored: THRU, speed -119.44 c*' 'run A: the reference''s THRU line is read'
+Assert-True ($md.Contains('| effect.fl_file | EFFECT role, Leave remainder | PASS |')) 'run A: report.md has the EFFECT row'
 
 # ------------------------------------------------------------------------------------------------
 # Run B: one fault per check.
@@ -576,6 +775,16 @@ Assert-True ([Math]::Abs([double]$c.measured.compare.lag - 14.0 / 15.0) -lt 0.01
 Assert-Check $report 'neutral.reopened' 'FAIL' '*no "state restored" line*' 'run B'
 Assert-Check $report 'fade.reopened' 'PASS' '' 'run B'
 Assert-Check $report 'nonotify.reopened' 'FAIL' '*no log from the development Deck in print_nonotify\logs*' 'run B'
+# The EFFECT row as before the play-out fix: FL's file ends two ticks after the reference's, and the Deck stopped
+# with the transport.
+Assert-Check $report 'effect.fl_file' 'FAIL' "the slowed backlog was cut: FL's file ends 0.008 s after the reference's end*" 'run B'
+Assert-Reasons $report 'effect.fl_file' 'run B' -HasNot @('*residual*', '*the lag is*', '*s apart*', '*THRU render*')
+$c = Get-CheckResult $report 'effect.fl_file'
+Assert-True ([Math]::Abs([double]$c.measured.compare.lag - $effectLag) -lt 0.001) "run B: what there is of the cut file is in place (lag $($c.measured.compare.lag))"
+Assert-Check $report 'effect.playout' 'FAIL' "*no play-out line*did not play*state BEHIND -> STOPPED at w=$effectStop*" 'run B'
+Assert-Reasons $report 'effect.playout' 'run B' -HasNot @('*during the play-out*', '*expected*')
+Assert-Check $report 'effect.reopened' 'PASS' '' 'run B'
+Assert-Check $report 'effect.detector' 'PASS' '' 'run B'
 
 # ------------------------------------------------------------------------------------------------
 # Run C: a failed render, no new print, two prints the project's folder decides, two it cannot.
@@ -593,6 +802,12 @@ Assert-Check $report 'fade.sidecar' 'FAIL' '*s apart, more than 0.5 s*' 'run C'
 Assert-Check $report 'nonotify.sidecar' 'INFO' '*2 prints appeared*cannot choose*' 'run C'
 $c = Get-CheckResult $report 'fade.sidecar'
 Assert-True (@($c.notes | Where-Object { $_ -like "*2 prints appeared*'print_fade' folder is taken*" }).Count -eq 1) 'run C: of two new prints, the one in the project''s folder is taken'
+# The EFFECT row without a Deck log: nothing shows the reference was a THRU render, so nothing is compared.
+Assert-Check $report 'effect.fl_file' 'FAIL' '*effect_playout_thru cannot be shown to be a THRU render*no log from the development Deck in effect_playout_thru\logs*Nothing was compared*' 'run C'
+Assert-True (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'run-C\checks\effect.fl_file.compare.json'))) 'run C: without the reference''s log no comparison is made'
+Assert-Check $report 'effect.playout' 'FAIL' '*no log from the development Deck in effect_playout\logs*' 'run C'
+Assert-Check $report 'effect.reopened' 'FAIL' '*no log from the development Deck in effect_playout\logs*' 'run C'
+Assert-Check $report 'effect.detector' 'FAIL' '*no log from the development Deck in effect_playout\logs*' 'run C'
 
 # ------------------------------------------------------------------------------------------------
 # Run D: a refusal stops the renders.
@@ -607,6 +822,8 @@ Assert-True (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'run-D\print_fade'
 Assert-Check $report 'neutral.sidecar' 'PASS' '' 'run D'
 Assert-Check $report 'fade.sidecar' 'NOT RUN' '*print_fade was not rendered*' 'run D'
 Assert-Check $report 'fade.reopened' 'NOT RUN' '*print_fade was not rendered*' 'run D'
+Assert-Check $report 'effect.playout' 'NOT RUN' '*effect_playout was not rendered*' 'run D'
+Assert-Check $report 'effect.fl_file' 'NOT RUN' '*effect_playout was not rendered*effect_playout_thru was not rendered*' 'run D'
 
 # ------------------------------------------------------------------------------------------------
 # Run E: content faults with the head in place; a Deck saved in TAPE without restoreTape.
@@ -633,6 +850,15 @@ Assert-Equal $c.measured.waits_for_resume 'True' 'run E: the Deck waits for its 
 # What nonotify.reopened guards: with no TAPE head FL's file passes for nothing.
 Assert-Check $report 'nonotify.fl_file' 'PASS' '*from the first frame*' 'run E'
 Assert-Check $report 'nonotify.sidecar' 'INFO' '*no print appeared*saved in TAPE without restoreTape*state restored: TAPE (reopened in THRU*' 'run E'
+# The EFFECT row: FL's file 1 % low, and a render the host ended 600 samples into the play-out.
+Assert-Check $report 'effect.fl_file' 'FAIL' '*rms residual*dBr is above -100.00 dBr*peak residual*dBr is above -90.00 dBr*' 'run E'
+Assert-Reasons $report 'effect.fl_file' 'run E' -HasNot @('*backlog was cut*', '*the lag is*', '*s apart*')
+$c = Get-CheckResult $report 'effect.fl_file'
+Assert-True ([Math]::Abs([double]$c.measured.compare.rms_dbr + 40.0) -lt 0.1) "run E: FL's file 1 % low is a residual of -40 dBr (got $($c.measured.compare.rms_dbr))"
+Assert-Check $report 'effect.playout' 'FAIL' "*no STOPPED line before the render's end*ended the render during the play-out*w=$($effectStop + 600), 600 samples*" 'run E'
+Assert-Reasons $report 'effect.playout' 'run E' -HasNot @('*no play-out line*', '*expected*')
+$c = Get-CheckResult $report 'effect.playout'
+Assert-True ($null -eq $c.measured.stopped_w) "run E: the STOPPED line after the render's end is not the play-out's (got '$($c.measured.stopped_w)')"
 
 # ------------------------------------------------------------------------------------------------
 # Run F: a lone click; a 24-bit sidecar trimmed by the 1.0 dB its name states; a Deck saved in THRU.
@@ -656,6 +882,12 @@ Assert-True ([bool]$c.measured.before_fade.exact -or [double]$c.measured.before_
 Assert-Check $report 'fade.file_print' 'PASS' '' 'run F'
 Assert-Check $report 'nonotify.reopened' 'FAIL' '*saved in THRU, so it reopened with its print arming off*' 'run F'
 Assert-Check $report 'nonotify.sidecar' 'INFO' '*no print appeared*saved in THRU*' 'run F'
+# The EFFECT row: the reference was a TAPE render, so nothing is compared; and a play-out of 0.80 s.
+Assert-Check $report 'effect.fl_file' 'FAIL' '*effect_playout_thru was not a THRU render*state restored: TAPE, speed -119.44 c*Nothing was compared*' 'run F'
+Assert-Reasons $report 'effect.fl_file' 'run F' -HasNot @('*backlog was cut*', '*residual*', '*the lag is*')
+Assert-True (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'run-F\checks\effect.fl_file.compare.json'))) 'run F: against a TAPE reference no comparison is made'
+Assert-Check $report 'effect.playout' 'FAIL' "*plays out 0.80 s*expected $effectPlayoutText s*" 'run F'
+Assert-Reasons $report 'effect.playout' 'run F' -HasNot @('*no play-out line*', '*no STOPPED line*', '*s after the stop*')
 
 # ------------------------------------------------------------------------------------------------
 # Run G: an early sidecar; a complete-named print with an unfinished header; the last "state restored" line decides.
@@ -678,6 +910,47 @@ $c = Get-CheckResult $report 'nonotify.reopened'
 Assert-Equal @($c.measured.restored).Count 2 'run G: both "state restored" lines are read'
 Assert-Equal $c.measured.mode 'TAPE' 'run G: the last "state restored" line decides the mode'
 Assert-Check $report 'neutral.reopened' 'PASS' '' 'run G'
+# The EFFECT row: FL's file slowed to 139, not 140. It runs past the reference's end, so the backlog is not "cut".
+Assert-Check $report 'effect.fl_file' 'FAIL' '*rms residual*dBr is above -100.00 dBr*' 'run G'
+Assert-Reasons $report 'effect.fl_file' 'run G' -HasNot @('*backlog was cut*')
+$c = Get-CheckResult $report 'effect.fl_file'
+Assert-True ([double]$c.measured.compare.rms_dbr -gt -20) "run G: at the wrong speed the residual is near the signal (got $($c.measured.compare.rms_dbr) dBr)"
+Assert-Check $report 'effect.playout' 'PASS' '' 'run G'
+
+# ------------------------------------------------------------------------------------------------
+# Runs H to K: the EFFECT row alone.
+
+$run = Invoke-EffectRun -Run H
+Assert-Equal $run.Code 1 'run H: exit code'
+Assert-Equal $run.Report.required 4 'run H: the EFFECT row''s four checks alone'
+Assert-Check $run.Report 'effect.fl_file' 'FAIL' "*s apart, more than 0.1 s*" 'run H'
+Assert-Reasons $run.Report 'effect.fl_file' 'run H' -HasNot @('*backlog was cut*', '*residual*', '*the lag is*')
+Assert-Check $run.Report 'effect.playout' 'FAIL' "*STOPPED 0.200 s after the stop*not the $effectPlayoutText s*" 'run H'
+Assert-Reasons $run.Report 'effect.playout' 'run H' -HasNot @('*no play-out line*', '*no STOPPED line*', '*expected*')
+
+$run = Invoke-EffectRun -Run I
+Assert-Equal $run.Code 1 'run I: exit code'
+Assert-Check $run.Report 'effect.fl_file' 'FAIL' '*the lag is 0 frames*expected 4.714286*66 frames of latency*' 'run I'
+Assert-Reasons $run.Report 'effect.fl_file' 'run I' -HasNot @('*backlog was cut*', '*residual*', '*s apart*')
+Assert-Check $run.Report 'effect.playout' 'PASS' "*the transport stopped at w=$effectStop*" 'run I'
+$c = Get-CheckResult $run.Report 'effect.playout'
+Assert-True (@($c.notes | Where-Object { $_ -like '*2 play-out lines*the last*' }).Count -eq 1) 'run I: of two play-outs the last is checked, and noted'
+$render = [System.IO.File]::ReadAllText((Join-Path $WorkDir 'run-I\effect_playout\render.json')) | ConvertFrom-Json
+Assert-Equal $render.sample_rate 0 'run I: the set gives no render rate, so render.json records none'
+Assert-Equal $c.measured.sample_rate 48000 'run I: the play-out check then takes the rate of FL''s file'
+
+$run = Invoke-EffectRun -Run J
+Assert-Equal $run.Code 1 'run J: exit code'
+Assert-Check $run.Report 'effect.reopened' 'FAIL' '*saved in THRU*' 'run J'
+Assert-Check $run.Report 'effect.fl_file' 'FAIL' "the slowed backlog was cut: FL's file ends 0.000 s after the reference's end*the Deck was saved in THRU*plays no TAPE*" 'run J'
+Assert-Check $run.Report 'effect.playout' 'FAIL' '*no play-out line*' 'run J'
+Assert-Reasons $run.Report 'effect.playout' 'run J' -HasNot @('*state * -> STOPPED*')
+
+$run = Invoke-EffectRun -Run K
+Assert-Equal $run.Code 1 'run K: exit code'
+Assert-Check $run.Report 'effect.playout' 'FAIL' "*the STOPPED line (w=0) does not come after the stop (w=$effectStop)*" 'run K'
+Assert-Reasons $run.Report 'effect.playout' 'run K' -HasNot @('*no STOPPED line*', '*s after the stop*', '*expected*')
+Assert-Check $run.Report 'effect.fl_file' 'PASS' '' 'run K'
 
 # ------------------------------------------------------------------------------------------------
 # -Recheck: run A's renders checked again, into a new folder.
@@ -687,7 +960,13 @@ $r = Invoke-FlChecks -Label 'recheck of run A' -Arguments @('-Set', 'ms3', '-Exp
 Assert-Equal $r.Code 0 'recheck: exit code'
 $rechecks = @(Get-ChildItem -LiteralPath $runA -Directory -Filter 'checks-*')
 Assert-Equal $rechecks.Count 1 'recheck: a new checks folder'
-if ($rechecks.Count -eq 1) { Assert-Equal (Read-Report $rechecks[0].FullName).result 'PASS' 'recheck: result' }
+if ($rechecks.Count -eq 1) {
+  $report = Read-Report $rechecks[0].FullName
+  Assert-Equal $report.result 'PASS' 'recheck: result'
+  Assert-Check $report 'effect.playout' 'PASS' "*STOPPED at w=$effectStopped*" 'recheck'
+  Assert-Check $report 'effect.fl_file' 'PASS' "*past the reference's end*" 'recheck'
+  Assert-True (Test-Path -LiteralPath (Join-Path $rechecks[0].FullName 'effect.fl_file.compare.json')) 'recheck: the EFFECT row''s comparison is made again, in the new folder'
+}
 
 # ------------------------------------------------------------------------------------------------
 # Dry runs and refusals.
@@ -696,7 +975,7 @@ $empty = Join-Path $WorkDir 'no-projects'
 New-Item -ItemType Directory -Path $empty | Out-Null
 $r = Invoke-FlChecks -Label 'dry run, the real expect.json, no projects' -Arguments @('-Set', 'ms3', '-DryRun', '-ProjectDir', $empty, '-BuildDir', $BuildDir)
 Assert-Equal $r.Code 3 'dry run without projects: refused'
-Assert-Like $r.Text '*REFUSED: The test projects of set ''ms3'' do not exist yet*print_neutral.flp*print_nodeck.flp*print_fade.flp*print_nonotify.flp*Nothing was rendered*' 'dry run without projects: names every missing project'
+Assert-Like $r.Text '*REFUSED: The test projects of set ''ms3'' do not exist yet*print_neutral.flp*print_nodeck.flp*print_fade.flp*print_nonotify.flp*effect_playout.flp*effect_playout_thru.flp*Nothing was rendered*' 'dry run without projects: names every missing project'
 
 $printsDry = Join-Path $WorkDir 'prints-dry'
 $r = Invoke-FlChecks -Label 'dry run with projects' -Arguments @('-Set', 'ms3', '-Expect', $selftestExpect, '-ProjectDir', $projects,
@@ -704,6 +983,8 @@ $r = Invoke-FlChecks -Label 'dry run with projects' -Arguments @('-Set', 'ms3', 
   -Environment @{ SPOOL_FLCHECKS_FIXTURES = (Join-Path $WorkDir 'fixtures-A'); SPOOL_FLCHECKS_PRINTS = $printsDry }
 Assert-Equal $r.Code 0 'dry run with projects: exit code'
 Assert-Like $r.Text '*Would check  fade.file_print*Dry run: nothing rendered, compared or written.*' 'dry run with projects: says what it would do'
+Assert-Like $r.Text "*Would check  effect.playout: the Deck's log in the render of effect_playout*play-out*$effectPlayoutText s*STOPPED*" 'dry run with projects: what the play-out check would read'
+Assert-Like $r.Text "*Would check  effect.fl_file: FL's file of effect_playout against effect_playout_thru's slowed*16000 Hz*66 frames of latency*" 'dry run with projects: what the EFFECT file check would compare'
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'run-dry'))) 'dry run with projects: no run folder'
 Assert-True (-not (Test-Path -LiteralPath $printsDry)) 'dry run with projects: no print written'
 
@@ -719,6 +1000,37 @@ Assert-True (-not (Test-Path -LiteralPath (Join-Path $WorkDir 'run-fl'))) 'FL ru
 $r = Invoke-FlChecks -Label 'unknown set' -Arguments @('-Set', 'nosuch', '-Expect', $selftestExpect, '-BuildDir', $BuildDir)
 Assert-Equal $r.Code 2 'unknown set: usage error'
 Assert-Like $r.Text "*There is no set 'nosuch'*" 'unknown set: says so'
+
+# The new kinds' fields in expect.json: each is needed and is a number; the file check names two projects with one
+# speed. A usage error names the check and the field before anything is rendered.
+function Assert-ExpectUsage {
+  param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][scriptblock]$Edit, [Parameter(Mandatory = $true)][string]$Like)
+  $file = New-ExpectFile -From $selftestExpect -Name "usage-$Name" -Edit $Edit
+  $out = Join-Path $WorkDir "run-usage-$Name"
+  $r = Invoke-FlChecks -Label "usage: $Name" -Arguments @('-Set', 'ms3', '-Expect', $file, '-ProjectDir', $projects, '-BuildDir', $BuildDir,
+    '-Out', $out, '-RenderScript', $fake, '-DryRun')
+  Assert-Equal $r.Code 2 "usage, ${Name}: exit code"
+  Assert-Like $r.Text $Like "usage, ${Name}: says which check and field"
+  Assert-True ($r.Text -notlike '*Would render*') "usage, ${Name}: refused before any render is planned"
+}
+Assert-ExpectUsage -Name 'playout-missing' -Like "*USAGE ERROR: Check 'effect.playout' (log_playout) needs expect_playout_seconds*" -Edit {
+  param($doc)
+  (Get-ExpectCheck $doc 'effect.playout').PSObject.Properties.Remove('expect_playout_seconds') }
+Assert-ExpectUsage -Name 'playout-a-list' -Like "*USAGE ERROR: Check 'effect.playout' (log_playout): expect_playout_seconds must be a number, not a list*" -Edit {
+  param($doc)
+  (Get-ExpectCheck $doc 'effect.playout').expect_playout_seconds = @(4.72) }
+Assert-ExpectUsage -Name 'file-not-a-number' -Like "*USAGE ERROR: Check 'effect.fl_file' (slowed_original): max_rms_dbr must be a number, not 'quiet'*" -Edit {
+  param($doc)
+  (Get-ExpectCheck $doc 'effect.fl_file').max_rms_dbr = 'quiet' }
+Assert-ExpectUsage -Name 'file-negative' -Like "*USAGE ERROR: Check 'effect.fl_file' (slowed_original): max_lag_error must not be negative*" -Edit {
+  param($doc)
+  (Get-ExpectCheck $doc 'effect.fl_file').max_lag_error = -0.05 }
+Assert-ExpectUsage -Name 'file-no-reference' -Like "*USAGE ERROR: Check 'effect.fl_file' (slowed_original) needs a reference*" -Edit {
+  param($doc)
+  (Get-ExpectCheck $doc 'effect.fl_file').PSObject.Properties.Remove('reference') }
+Assert-ExpectUsage -Name 'file-two-speeds' -Like "*USAGE ERROR: Check 'effect.fl_file' (slowed_original): effect_playout and effect_playout_thru give different speeds*" -Edit {
+  param($doc)
+  (Get-ExpectProject $doc 'effect_playout_thru').speed.to_bpm = 141 }
 
 # ------------------------------------------------------------------------------------------------
 
