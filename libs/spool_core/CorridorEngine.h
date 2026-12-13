@@ -131,6 +131,7 @@ namespace spool
         LoopStatus loopStatus = LoopStatus::None;
         LoopSource loopSource = LoopSource::None;
         LoopCause loopCause = LoopCause::None; // why the last loop was dropped ("pattern changed"); None after a start
+        LoopTracker::CheckReport loopCheck;    // the tracker's last comparison of a pass with the one before, in full
         double loopBeats = 0.0;          // the loop's length in beats, snapped to 16ths; 0 when none is known
         double loopSamples = 0.0;        // Lambda, the same in samples at the current tempo
         bool loopFitsRing = false;       // Lambda fits in the corridor with a second to spare ("loop longer than the ring")
@@ -350,6 +351,8 @@ namespace spool
         // restarts every position at w = 0 and drops the ring's history (the ring itself is kept). Call it while
         // process() cannot run.
         void prepare(double sampleRate, int maxBlockSize);
+        // Development only: the loop tracker's wide search at each check (LoopTracker::setDiagnostics).
+        void setLoopDiagnostics(bool on) noexcept { tracker_.setDiagnostics(on); }
 
         // The ring a SourceRingWorker should build for a corridor of `ringSeconds` (clamped to 10 .. 300) at this
         // sample rate: C plus a slack that covers the outgoing voice of a RING FULL resync and the reader's reach.

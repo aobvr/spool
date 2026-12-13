@@ -194,6 +194,8 @@ namespace spool::deck
             if (const RenderDetector ended = detection.reset(); ended != RenderDetector::None)
                 finishRender(ended);
             engine.prepare(fs, block);
+            // Development only: SPOOL_LOOP_DIAG in the host's environment turns the loop tracker's wide search on.
+            engine.setLoopDiagnostics(juce::SystemStats::getEnvironmentVariable("SPOOL_LOOP_DIAG", {}).isNotEmpty());
             sampleRate = fs;
             scratchFrames = block;
             thruOut.assign(static_cast<std::size_t>(block) * 2, 0.0f);
@@ -850,6 +852,21 @@ namespace spool::deck
             lastRingsAdopted = s.ringsAdopted;
             push({Event::Kind::RingAdopted, 0, 0, engine.written(), static_cast<double>(s.corridor) / sampleRate});
         }
+        if (s.loopCheck.at >= 0 && (s.loopCheck.count != lastLoopChecks || s.loopCheck.at != lastLoopCheckAt))
+        {
+            // Each comparison of a pass with the one before goes to the log in full: why a loop was or was not taken.
+            const auto& check = s.loopCheck;
+            lastLoopChecks = check.count;
+            lastLoopCheckAt = check.at;
+            push({Event::Kind::LoopCheck, check.confirmed ? 1 : 0, static_cast<std::int32_t>(check.wraps), check.at, check.best});
+            push({Event::Kind::LoopCheckSpan, static_cast<std::int32_t>(check.at - check.from), check.exactUsable ? 1 : 0,
+                  check.wholeLag, check.lambda});
+            for (std::size_t k = 0; k < check.c.size(); ++k)
+                push({Event::Kind::LoopCheckLag, static_cast<std::int32_t>(k), static_cast<std::int32_t>(check.c.size()), check.wholeLag,
+                      check.c[k]});
+            if (check.wideBest > -1.5)
+                push({Event::Kind::LoopCheckWide, check.wideOffset, 0, check.wholeLag, check.wideBest});
+        }
     }
 
     //==============================================================================================
@@ -926,6 +943,22 @@ namespace spool::deck
         case Event::Kind::PlayOut:
             text = "the transport stopped" + at + " in the EFFECT render: TAPE plays out " + juce::String(e.x, 2)
                    + " s of slowed audio, then stops";
+            break;
+        case Event::Kind::LoopCheck:
+            text = "loop check" + at + ": correlation " + juce::String(e.x, 4) + " with the pass before (0.9 or more confirms), wrap "
+                   + juce::String(e.b) + (e.a != 0 ? ": loop confirmed" : ": no match");
+            break;
+        case Event::Kind::LoopCheckSpan:
+            text = "loop check window: " + juce::String(e.a) + " samples, one loop back is " + juce::String(e.w)
+                   + " samples whole, Lambda " + juce::String(e.x, 3) + (e.b != 0 ? "" : ", the exact lag was not usable");
+            break;
+        case Event::Kind::LoopCheckWide:
+            text = "loop check, wide search: the best match is " + juce::String(e.x, 4) + " at " + juce::String(e.w + e.a) + " samples back ("
+                   + juce::String(e.a) + " from one loop)";
+            break;
+        case Event::Kind::LoopCheckLag:
+            text = "loop check lag " + (e.a == e.b - 1 ? juce::String("Lambda (exact)") : juce::String(e.w + e.a - (e.b - 2) / 2))
+                   + ": " + (e.x < -1.5 ? juce::String("not measured") : "correlation " + juce::String(e.x, 4));
             break;
         }
         common::Log::write(prefix() + text);

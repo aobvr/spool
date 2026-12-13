@@ -1768,6 +1768,7 @@ namespace spool
         s.loopStatus = tracker_.status();
         s.loopSource = tracker_.source();
         s.loopCause = tracker_.cause();
+        s.loopCheck = tracker_.lastCheck();
         s.loopBeats = tracker_.lengthBeats();
         s.loopSamples = toDouble(tracker_.lambda());
         s.loopFitsRing = tracker_.fitsRing();

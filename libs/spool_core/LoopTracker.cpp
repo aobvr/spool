@@ -650,6 +650,50 @@ namespace spool
             }
             if (n < windowEnd)
                 return; // more of the window comes with the next block
+            wideBest_ = -2.0;
+            wideOffset_ = 0;
+            if (diagnostics_)
+            {
+                // Development only: where, within +/- kWideSearch samples, the pass before matches this window best.
+                constexpr std::int64_t step = 8;
+                double aa = 0.0;
+                bool whole = true;
+                for (std::int64_t i = check_.from; i < windowEnd && whole; i += step)
+                {
+                    float al = 0.0f;
+                    float ar = 0.0f;
+                    whole = sample(i, al, ar);
+                    aa += static_cast<double>(al) * al + static_cast<double>(ar) * ar;
+                }
+                const std::int64_t oldest = check_.from - (check_.wholeLag + kWideSearch);
+                if (whole && aa > 0.0 && oldest >= ring.oldestIndex())
+                {
+                    for (std::int64_t d = -kWideSearch; d <= kWideSearch; ++d)
+                    {
+                        double ab = 0.0;
+                        double bb = 0.0;
+                        for (std::int64_t i = check_.from; i < windowEnd; i += step)
+                        {
+                            float al = 0.0f;
+                            float ar = 0.0f;
+                            sample(i, al, ar);
+                            const std::int64_t back = i - (check_.wholeLag + d);
+                            const double bl = *ring.left(back);
+                            const double br = *ring.right(back);
+                            ab += al * bl + ar * br;
+                            bb += bl * bl + br * br;
+                        }
+                        if (bb <= 0.0)
+                            continue;
+                        const double c = ab / std::sqrt(aa * bb);
+                        if (c > wideBest_)
+                        {
+                            wideBest_ = c;
+                            wideOffset_ = static_cast<std::int32_t>(d);
+                        }
+                    }
+                }
+            }
             decide(windowEnd);
         }
     }
@@ -660,6 +704,8 @@ namespace spool
         const bool quietNow = check_.aa < quiet;
         bool conclusive = false;
         double best = -1.0;
+        std::array<double, kLags> each;
+        each.fill(-2.0);
         for (int k = 0; k < kLags; ++k)
         {
             if (k == kLags - 1 && !check_.exactUsable)
@@ -671,6 +717,7 @@ namespace spool
             conclusive = true;
             const double c =
                 quietNow || quietBack ? 0.0 : check_.ab[slot] / std::sqrt(check_.aa * check_.bb[slot]);
+            each[slot] = c;
             best = std::max(best, c);
         }
         if (!conclusive)
@@ -684,6 +731,18 @@ namespace spool
             check_.exactUsable = true;
             return;
         }
+        lastCheck_.count += 1;
+        lastCheck_.at = at;
+        lastCheck_.from = check_.from;
+        lastCheck_.wholeLag = check_.wholeLag;
+        lastCheck_.lambda = toDouble(lambda_);
+        lastCheck_.c = each;
+        lastCheck_.best = best;
+        lastCheck_.exactUsable = check_.exactUsable;
+        lastCheck_.confirmed = best >= kConfirmCorrelation;
+        lastCheck_.wraps = wraps_;
+        lastCheck_.wideOffset = wideOffset_;
+        lastCheck_.wideBest = wideBest_;
         check_ = {};
         decidedAt_ = at;
         correlation_ = best;

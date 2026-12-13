@@ -253,6 +253,11 @@ namespace spool::deck
                 LateNote,        // the late-detection note was raised
                 CaptureStarted,  // the export print's capture began; x: the presentation latency taken (-1: none)
                 PlayOut,         // a stop in an EFFECT render began a play-out (6.6.5); w: the stop; x: its seconds
+                LoopCheck,       // the tracker compared a pass with the one before (6.6.4); a: confirmed, b: wraps;
+                                 // w: where it decided; x: the best correlation
+                LoopCheckSpan,   // a: the window's length, b: the exact lag was usable; w: round(Lambda); x: Lambda
+                LoopCheckLag,    // a: the lag's slot (whole lags from -2, the exact one last); x: its correlation
+                LoopCheckWide,   // diagnostics: a: the best lag's offset from round(Lambda); x: its correlation
             };
 
             Kind kind = Kind::State;
@@ -416,6 +421,8 @@ namespace spool::deck
         bool lastTapeEngaged = false;
         int lastEngineState = 0;
         std::uint64_t lastRingsAdopted = 0;
+        std::uint32_t lastLoopChecks = 0;
+        std::int64_t lastLoopCheckAt = -1;
         std::uint64_t gaps = 0;
         std::uint64_t hostResets = 0;
         double appliedLookahead = 0.0;

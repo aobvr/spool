@@ -168,6 +168,31 @@ namespace spool
         [[nodiscard]] double correlation() const noexcept { return correlation_; }
         [[nodiscard]] std::int64_t windowLength() const noexcept { return window_; }
 
+        // The last decision in full, for the development log: where the window lay, the lag, and every lag's
+        // correlation. A decision is a pass compared with the pass before; silence on both sides decides nothing.
+        struct CheckReport
+        {
+            std::uint32_t count = 0;    // decisions so far
+            std::int64_t at = -1;       // the sample the decision took effect at: the window's end
+            std::int64_t from = -1;     // the window's first sample
+            std::int64_t wholeLag = 0;  // round(Lambda)
+            double lambda = 0.0;
+            // The whole lags round(Lambda) - kSearch .. + kSearch, then the exact one. -2: not measured.
+            std::array<double, 2 * kSearch + 2> c{};
+            double best = 0.0;
+            bool exactUsable = false;
+            bool confirmed = false;
+            std::int64_t wraps = 0;
+            // With diagnostics on: the lag within +/- kWideSearch samples of round(Lambda) that matched best, as an
+            // offset from it, and its correlation over every 8th sample of the window. -2: not searched.
+            std::int32_t wideOffset = 0;
+            double wideBest = -2.0;
+        };
+        [[nodiscard]] const CheckReport& lastCheck() const noexcept { return lastCheck_; }
+        // Development only: each check also searches a wide range of lags, on the audio thread (a few ms per wrap).
+        void setDiagnostics(bool on) noexcept { diagnostics_ = on; }
+        static constexpr int kWideSearch = 1200;
+
         // Lambda fits in the corridor with a second to spare ("loop longer than the ring" otherwise).
         [[nodiscard]] bool fitsRing() const noexcept;
         // The tempo has not moved for a whole loop up to sample w: slip needs a constant tempo across the pass.
@@ -266,6 +291,10 @@ namespace spool
         PendingSeek pending_;
         std::int64_t decidedAt_ = -1;
         double correlation_ = 0.0;
+        CheckReport lastCheck_;
+        bool diagnostics_ = false;
+        std::int32_t wideOffset_ = 0;
+        double wideBest_ = -2.0;
         LoopMemory memory_;
     };
 }
