@@ -74,7 +74,8 @@ By desktop control, on the user's go, with build `6d700de` and FL Studio ASIO at
   - The tracker compares the 50 ms after each wrap with the audio one loop back, at whole lags within 2 samples of the loop length (658,286) and at the exact length. The correlations were 0.02, 0.19 and 0.18 after wraps 1 to 3, then 1.0000 after wrap 4 (limit 0.9).
   - A search over +/- 1200 samples (development only, `SPOOL_LOOP_DIAG`) found the pass before each time, at correlation 1.0000: **282 samples late after wrap 1, 147 early after wrap 2, 136 early after wrap 3, on time from wrap 4.** The three shifts cancel (-1 sample). 282 samples are 2.9 ms, two thirds of a tick.
   - The same figures came on two first plays and on a stop-and-play: FL does it every time.
-  - A native 96 kHz copy of the clip gave the same shifts (06:03), so it is FL's timing at a 96 kHz project rate, not its resampling of a 48 kHz clip.
+  - A native 96 kHz copy of the clip gave the same shifts (06:03), so it is not FL's resampling of a 48 kHz clip.
+  - Not every loop at 96 kHz does it (06:43 to 06:54, over the MIDI bridge with the PC locked): a whole-song loop of the 13-bar project locked at the first check with no shift, and so did a play started in the middle of a clip. The shift was seen only where the wrap itself lands in mid-clip, as a Playlist selection does. Whether the rest of such a pass is late too is not measured (`fl-26.2.md`, M29).
   - The same audio as a pass before, so nothing is lost: the Deck only looks too narrowly. Each failed check drops the loop, and the next wrap starts it again.
 - **To do:** let the check find the pass before within a tick or so, and let the first splice use the shift it found.
 - **For the user it means:** in a 96 kHz project a faster loop can play at 1.00x for about four passes before the speed-up starts.
