@@ -10,6 +10,11 @@
 // The rows the Deck's window (8.7) and the Host's (8.6) share: the TOTAL row with the Hz pair, the fader with its
 // range buttons, and snap with glide. Texts come from the owner's view-model; typing and clicks go back through the
 // callbacks. Message thread only.
+//
+// A row can show a subset of its parts (the Deck's tab layout, docs/design/deck-layout.md, puts the readings and the
+// ruler on one tab and the Hz pair and the range buttons on another, and heads the snap row itself). The default is
+// the whole row, laid out as it always was. The parts not shown stay children of the row, hidden and with empty
+// bounds, so setContent and every callback work the same in every mode.
 namespace spool::common::ui
 {
     // "%  [+12.000]   st [+1.962]   c [+196.20]   x [1.120000]   Hz [440.00] -> [492.80] (pairs)" (8.1, 8.2, 8.4).
@@ -29,9 +34,21 @@ namespace spool::common::ui
             juce::String hzTo;
         };
 
-        explicit TotalRow(const juce::String& caption = "TOTAL");
+        enum class Parts
+        {
+            All,       // the caption, the four totals and the Hz pair
+            Readings,  // "+7.143 %   +1.194 st   +119.44 c   1.071429 x": the totals as quiet readings, each still typed
+                       // into, its unit after it. No caption
+            Tuning,    // "[440.00] -> 471.43 Hz (pairs)": the Hz pair alone. No caption
+        };
+
+        explicit TotalRow(const juce::String& caption = "TOTAL", Parts parts = Parts::All);
 
         void setContent(const Content& content);
+
+        // The width of the parts shown. Readings: the width with the longest numbers; each reading keeps its place
+        // whatever the others show.
+        [[nodiscard]] int idealWidth() const;
 
         std::function<void(strip::Field, const juce::String&)> onTotalTyped;  // Percent, Semitones, Cents, Ratio
         std::function<void(const juce::String&)> onHzFromTyped;
@@ -42,7 +59,9 @@ namespace spool::common::ui
 
     private:
         void showPairs();
+        void layoutReadings();
 
+        const Parts parts;
         Caption caption;
         Caption percentUnit{"%"};
         ValueField percent;
@@ -65,7 +84,21 @@ namespace spool::common::ui
     class FaderRow final : public juce::Component
     {
     public:
-        explicit FaderRow(const juce::String& caption);
+        enum class Parts
+        {
+            All,     // the caption, the ruler, and at the right the range buttons with `side` under them
+            Fader,   // the ruler over the whole width and `side` under it. No caption
+            Ranges,  // the range buttons, the custom span and its "%"
+        };
+
+        explicit FaderRow(const juce::String& caption, Parts parts = Parts::All);
+
+        // The height the parts shown want: All 60; Fader 72, the ruler's 56 and a line for `side` (in less the ruler
+        // stays whole and `side` is left out); Ranges 28.
+        [[nodiscard]] int idealHeight() const;
+        // Ranges: the width of the buttons, the custom span and its "%", so the owner can put something after them.
+        // The ruler takes the width it is given: 0 for All and Fader.
+        [[nodiscard]] int idealWidth() const;
 
         StripFader fader;
         ChoiceButtons ranges{{"6", "8", "10", "16", "WIDE", "custom"}};
@@ -77,6 +110,7 @@ namespace spool::common::ui
         void resized() override;
 
     private:
+        const Parts parts;
         Caption caption;
         Caption customUnit{"%"};
 
@@ -87,19 +121,30 @@ namespace spool::common::ui
     class SnapRow final : public juce::Component
     {
     public:
-        SnapRow();
+        enum class Parts
+        {
+            All,       // "snap", the pills, "glide", the field and "ms"
+            Controls,  // for a window that heads its rows itself (the Deck's Settings tab): the pills from the row's
+                       // left edge, as high as that tab's pills; then "GLIDE" as a heading, the field as high as that
+                       // tab's fields, and "ms". No "snap"
+        };
+
+        explicit SnapRow(Parts parts = Parts::All);
 
         ChoiceButtons snap{{"off", "semitone", "key"}};
         ValueField glide;
 
         std::function<void(const juce::String&)> onGlideTyped;
 
+        // The width of the parts shown.
         [[nodiscard]] int idealWidth() const;
         void resized() override;
 
     private:
+        const Parts parts;
         Caption snapCaption{"snap"};
         Caption glideCaption{"glide"};
+        Caption glideHeading{"Glide", 10.5f, true};
         Caption glideUnit{"ms"};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SnapRow)

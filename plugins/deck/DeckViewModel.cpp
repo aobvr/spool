@@ -332,6 +332,10 @@ namespace spool::deck::view
             Tone badgeTone = Tone::Normal;
             std::string meterText;
             bool returnEnabled = false;
+            // The state says what the Deck is doing now (the tape plays, or it is bypassed or exporting), so the tab
+            // layout's status line shows it; otherwise (THRU, TAPE not yet engaged, idle, stopped, starved) the
+            // guidance says more.
+            bool stateLeads = false;
         };
 
         Corridor corridorOf(const Inputs& in)
@@ -349,11 +353,13 @@ namespace spool::deck::view
                 c.state = {"EXPORT (MASTER): held speed not in FL's file", Tone::Accent};
                 c.badge = "EXPORT";
                 c.badgeTone = Tone::Accent;
+                c.stateLeads = true;
                 return c;
             }
             if (b.bypassed != 0)
             {
                 c.state = {"BYPASSED: the input, 66 samples late", Tone::Dim};
+                c.stateLeads = true;
                 return c;
             }
             if (b.tapeEngaged == 0)
@@ -365,9 +371,12 @@ namespace spool::deck::view
             const double lag = b.lag / fs;
             const double bank = b.bank / fs;
             const double rate = b.requestedRate;
+            const auto engineState = static_cast<EngineState>(b.engineState);
+            c.stateLeads = engineState != EngineState::Idle && engineState != EngineState::Stopped
+                           && engineState != EngineState::Starved;
             std::string text;
             Tone tone = Tone::Normal;
-            switch (static_cast<EngineState>(b.engineState))
+            switch (engineState)
             {
             case EngineState::Idle:
                 if (b.ringReady == 0)
@@ -574,9 +583,27 @@ namespace spool::deck::view
 
         // ---- the instruction lines (8.7, 6.6.6, 6.8.4) ----
 
-        std::vector<Line> linesOf(const Inputs& in, const View& v)
+        // What a line is for. The tab layout (docs/design/deck-layout.md) puts the guidance on the status line, says
+        // the export line in short beside PRINT ON EXPORT, and keeps the warnings whole in the footer.
+        enum class LineKind
         {
-            std::vector<Line> lines;
+            Guide,
+            Export,
+            Warning,
+        };
+
+        struct KindLine
+        {
+            Line line;
+            LineKind kind = LineKind::Guide;
+        };
+
+        std::vector<KindLine> linesOf(const Inputs& in, const View& v)
+        {
+            std::vector<KindLine> lines;
+            const auto add = [&lines](LineKind kind, std::string text, Tone tone) {
+                lines.push_back({{std::move(text), tone}, kind});
+            };
             const double speed = in.settings.speedCents;
             const double r = totalRatio(in);
             const double bh = hostBpm(in);
@@ -592,31 +619,31 @@ namespace spool::deck::view
                 const double fs = sampleRate(in);
                 const double la = in.settings.lookaheadSec;
                 if (in.status.placement == static_cast<int>(Placement::Track) && speed != 0.0)
-                    lines.push_back({"On a track or bus: a held speed drifts this track "
-                                         + units::formatFixed(std::abs(1.0 - r) * 60.0, 2, false)
-                                         + " s/min against the others. Use the gestures for moves that come back in time.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, "On a track or bus: a held speed drifts this track "
+                                             + units::formatFixed(std::abs(1.0 - r) * 60.0, 2, false)
+                                             + " s/min against the others. Use the gestures for moves that come back in time.",
+                                         Tone::Normal);
                 else if (speed == 0.0)
-                    lines.push_back({leave + "TAPE plays at 1.00x until the speed moves.", Tone::Normal});
+                    add(LineKind::Guide, leave + "TAPE plays at 1.00x until the speed moves.", Tone::Normal);
                 else if (state == EngineState::Loop || (state == EngineState::PreRoll && in.status.block.preRollLoop != 0))
-                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, up to one loop late.", Tone::Normal});
+                    add(LineKind::Guide, leave + "You hear " + bpm(result) + ", true varispeed, up to one loop late.", Tone::Normal);
                 else if (state == EngineState::Priming)
-                    lines.push_back({leave + "1.00x until a whole loop is recorded, then " + bpm(result)
-                                         + ", true varispeed, up to one loop late.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, leave + "1.00x until a whole loop is recorded, then " + bpm(result)
+                                             + ", true varispeed, up to one loop late.",
+                                         Tone::Normal);
                 else if (r < 1.0)
-                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, falling behind "
-                                         + units::formatFixed((1.0 - r) * 60.0, 2, false) + " s per minute; Return catches up.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, leave + "You hear " + bpm(result) + ", true varispeed, falling behind "
+                                             + units::formatFixed((1.0 - r) * 60.0, 2, false) + " s per minute; Return catches up.",
+                                         Tone::Normal);
                 else if (state == EngineState::PreRoll)
-                    lines.push_back({leave + "Silence while the " + units::formatFixed(la, 2, false) + " s lookahead fills, then "
-                                         + bpm(result) + " from its bank for " + clockDown(CorridorEngine::bankLifetime(la, r))
-                                         + "; then the speed glides back to 1.00x.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, leave + "Silence while the " + units::formatFixed(la, 2, false) + " s lookahead fills, then "
+                                             + bpm(result) + " from its bank for " + clockDown(CorridorEngine::bankLifetime(la, r))
+                                             + "; then the speed glides back to 1.00x.",
+                                         Tone::Normal);
                 else if (state == EngineState::Bank)
-                    lines.push_back({leave + "You hear " + bpm(result) + ", true varispeed, from the bank; when it runs out the speed "
-                                             "glides back to 1.00x.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, leave + "You hear " + bpm(result) + ", true varispeed, from the bank; when it runs out the speed "
+                                                 "glides back to 1.00x.",
+                                         Tone::Normal);
                 else
                 {
                     // 8.8: what a speed-up with nothing banked needs, with the Deck's own figures.
@@ -643,54 +670,95 @@ namespace spool::deck::view
                         loop = "loop a section (a 4-bar loop pre-rolls "
                                + units::formatFixed(preRollSecondsFor(in, 4.0 * beatsPerBarOf(in), r), 2, false) + " s)";
                     }
-                    lines.push_back({"To hear " + bpm(result) + " now: " + loop + ", or " + lookahead
-                                         + ". For the faster file, arm PRINT ON EXPORT or drop FL's export on Print.",
-                                     Tone::Normal});
+                    add(LineKind::Guide, "To hear " + bpm(result) + " now: " + loop + ", or " + lookahead
+                                             + ". For the faster file, arm PRINT ON EXPORT or drop FL's export on Print.",
+                                         Tone::Normal);
                 }
 
                 if (speed != 0.0)
                 {
                     if (in.settings.exportRole == ExportRole::Effect)
-                        lines.push_back({"Export (EFFECT role): FL's file gets what TAPE plays, speed and its automation included.", Tone::Normal});
+                        add(LineKind::Export, "Export (EFFECT role): FL's file gets what TAPE plays, speed and its automation included.", Tone::Normal);
                     else if (in.status.printArmed != 0)
-                        lines.push_back({"Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
-                                             + " BPM print (PRINT ON EXPORT is armed).",
-                                         Tone::Normal});
+                        add(LineKind::Export, "Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
+                                                  + " BPM print (PRINT ON EXPORT is armed).",
+                                              Tone::Normal);
                     else
                         // 6.8.3 step 1: the line offers to arm the print.
-                        lines.push_back({"Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
-                                             + " BPM print if armed: arm PRINT ON EXPORT, or drop FL's file on Print.",
-                                         Tone::Normal});
+                        add(LineKind::Export, "Export: FL's file is the " + bpm(source) + " BPM original. Spool writes the " + bpm(result)
+                                                  + " BPM print if armed: arm PRINT ON EXPORT, or drop FL's file on Print.",
+                                              Tone::Normal);
                 }
             }
             else if (!atNewTempo(in))
             {
                 if (speed == 0.0)
-                    lines.push_back({"FL is at " + bpm(bh) + ". Nothing is processed: the strip is a calculator, and Print lives here.", Tone::Normal});
+                    add(LineKind::Guide, "FL is at " + bpm(bh) + ". Nothing is processed: the strip is a calculator, and Print lives here.", Tone::Normal);
                 else
-                    lines.push_back({"FL is at " + bpm(bh) + ". Nothing is processed. A print of this project at " + bpm(sourceBpm(in) * r)
-                                         + " would be " + units::formatCents(total) + " c: " + v.reading + ".",
-                                     Tone::Normal});
+                    add(LineKind::Guide, "FL is at " + bpm(bh) + ". Nothing is processed. A print of this project at " + bpm(sourceBpm(in) * r)
+                                             + " would be " + units::formatCents(total) + " c: " + v.reading + ".",
+                                         Tone::Normal);
             }
             else if (!in.settings.originalBpm.has_value())
             {
-                lines.push_back({"FL is at " + bpm(bh) + ". Type the original tempo to read the varispeed that has happened.", Tone::Normal});
+                add(LineKind::Guide, "FL is at " + bpm(bh) + ". Type the original tempo to read the varispeed that has happened.", Tone::Normal);
             }
             else
             {
-                lines.push_back({"FL is at " + bpm(bh) + ", original " + bpm(*in.settings.originalBpm)
-                                     + ". Resample clips are already varispeeded; this plugin passes audio through. "
-                                       "Sampler one-shot channels: set their pitch to "
-                                     + units::formatFixed(total, 0, true) + " c. For a pitch shifter on the master (an approximation): "
-                                     + units::formatCents(total) + " c.",
-                                 Tone::Normal});
+                add(LineKind::Guide, "FL is at " + bpm(bh) + ", original " + bpm(*in.settings.originalBpm)
+                                         + ". Resample clips are already varispeeded; this plugin passes audio through. "
+                                           "Sampler one-shot channels: set their pitch to "
+                                         + units::formatFixed(total, 0, true) + " c. For a pitch shifter on the master (an approximation): "
+                                         + units::formatCents(total) + " c.",
+                                     Tone::Normal);
             }
 
             if (in.status.standingWarning != 0)
-                lines.push_back({common::notifications::kStandingExportWarning, Tone::Warning});
+                add(LineKind::Warning, common::notifications::kStandingExportWarning, Tone::Warning);
             if (tape && in.status.speedAutomated != 0 && in.settings.exportRole == ExportRole::Master)
-                lines.push_back({common::notifications::kAutomatedSpeedLine, Tone::Normal});
+                add(LineKind::Warning, common::notifications::kAutomatedSpeedLine, Tone::Normal);
             return lines;
+        }
+
+        // The sentence beside PRINT ON EXPORT (docs/design/deck-layout.md): the "Export ..." line cut to what an export
+        // will write. FL's own file is the song at its tempo; an armed MASTER-role export with a speed also writes the
+        // print (6.8.3), in THRU as in TAPE. Nothing at ratio 1, or with FL at the new tempo.
+        std::string exportShortOf(const Inputs& in)
+        {
+            if (in.settings.speedCents == 0.0 || (atNewTempo(in) && !tapeSelected(in)))
+                return {};
+            if (in.settings.exportRole == ExportRole::Effect)
+                return "EFFECT role: FL's own file gets what TAPE plays.";
+            const double source = sourceBpm(in);
+            const double result = source * totalRatio(in);
+            if (in.status.printArmed != 0)
+                return "Your export also writes the " + bpm(result) + " BPM print.";
+            return "FL's export stays at " + bpm(source) + " BPM. Arm this to also get " + bpm(result) + ".";
+        }
+
+        // The state without the badge it starts with, for the status line that draws the badge beside it:
+        // "1.00x (PRIMING) - loop not yet known" gives "loop not yet known", "PRE-ROLL 0.37 s of 0.51 s" gives
+        // "0.37 s of 0.51 s". A state that says more inside the badge's own brackets gives what the brackets hold and
+        // what follows them: "1.00x (PRIMING 4 bars - 3.2 s left) - pattern changed" gives "4 bars - 3.2 s left -
+        // pattern changed". A state that does not start with its badge is kept whole.
+        std::string stateBesideBadge(const std::string& state, const std::string& badge)
+        {
+            if (badge.size() > 1 && badge.ends_with(')'))
+            {
+                const std::string opened = badge.substr(0, badge.size() - 1) + " ";
+                if (const std::size_t close = state.find(')', opened.size()); state.starts_with(opened) && close != std::string::npos)
+                    return state.substr(opened.size(), close - opened.size()) + state.substr(close + 1);
+            }
+            if (badge.empty() || !state.starts_with(badge))
+                return state;
+            std::string_view rest = std::string_view(state).substr(badge.size());
+            if (rest.starts_with(" - "))
+                rest.remove_prefix(3);
+            else if (rest.starts_with(": "))
+                rest.remove_prefix(2);
+            while (rest.starts_with(' '))
+                rest.remove_prefix(1);
+            return std::string(rest);
         }
 
         std::string placementOf(const Inputs& in)
@@ -1048,8 +1116,48 @@ namespace spool::deck::view
         v.printPreFader = PrintService::kPreFaderLine;
         v.exportPrint = exportPrintLines(in);
 
-        // The instruction lines and the sticky notes.
-        v.lines = linesOf(in, v);
+        // The instruction lines, sorted for the tab layout as well: the guidance, the warnings, and the export line
+        // said in short beside PRINT ON EXPORT.
+        for (KindLine& line : linesOf(in, v))
+        {
+            switch (line.kind)
+            {
+            case LineKind::Guide:
+                v.guide += (v.guide.empty() ? "" : " ") + line.line.text;
+                break;
+            case LineKind::Warning:
+                v.warnings.push_back(line.line);
+                break;
+            case LineKind::Export:
+                break;
+            }
+            v.lines.push_back(std::move(line.line));
+        }
+        // A print left incomplete, or one that could not be written, is a warning on every tab until the next export;
+        // its tile says the rest on Print.
+        if (!v.exportPrint.empty() && v.exportPrint.front().tone == Tone::Warning)
+            v.warnings.push_back(v.exportPrint.front());
+        v.exportShort = exportShortOf(in);
+
+        // The status line beside the badge: the state while it says what the Deck is doing, the guidance otherwise.
+        if (const std::string detail = stateBesideBadge(v.state, v.badge); corridor.stateLeads && !detail.empty())
+        {
+            v.statusDetail = detail;
+            v.statusDetailTone = v.stateTone;
+        }
+        else
+        {
+            v.statusDetail = v.guide;
+            v.statusDetailTone = Tone::Normal;
+            // What the state says after its badge is not lost to the guidance (8.8: LOOP NOT REPEATING).
+            if (!v.badge.empty())
+            {
+                v.statusAside = detail;
+                v.statusAsideTone = v.stateTone;
+            }
+        }
+
+        // The sticky notes.
         if ((in.status.notes & kNoteSpeedNotRendered) != 0)
             v.notes.push_back({kNoteSpeedNotRendered, common::notifications::kSpeedNotRenderedNote});
         if ((in.status.notes & kNoteLateRenderDetection) != 0)

@@ -7,9 +7,13 @@
 //     trim and "reopen in TAPE", with the edits they make;
 //   - the gesture buttons' labels from the settings;
 //   - the texts no longer send the user to Hosts, which are parked with MS2;
-//   - every engine state has a state line.
+//   - every engine state has a state line;
+//   - the tab layout's texts (docs/design/deck-layout.md): the instruction lines split into the guidance, the
+//     warnings and the sentence beside PRINT ON EXPORT with nothing lost, and the status line's detail.
 
 #include "DeckViewModel.h"
+
+#include "common/Notifications.h"
 
 #include "spool_core/CorridorEngine.h"
 #include "spool_core/GesturePlan.h"
@@ -19,7 +23,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <cstddef>
 #include <string>
+#include <vector>
 
 using namespace spool;
 using namespace spool::deck;
@@ -454,4 +460,371 @@ TEST_CASE("window view: every engine state has a state line and a known loop nam
     const double expected = CorridorEngine::preRollSamples(4.0 * 4.0 * 60.0 * kRate / 125.0, 60.0 * kRate / 125.0, 1.12, kRate) / kRate;
     CHECK(std::abs(expected - 0.894) < 0.001);
     CHECK(contains(makeView(in).lines.front().text, "(this 4-bar loop pre-rolls 0.89 s)"));
+}
+
+//==================================================================================================
+// The tab layout's texts (docs/design/deck-layout.md): the status line carries the state while the tape plays and
+// the guidance otherwise, the warnings stand on their own, and the export line is said in short beside PRINT ON
+// EXPORT. `lines` keeps its contents; the new fields only sort them.
+
+namespace
+{
+    // The Deck in THRU at a host tempo, on the Master.
+    Inputs thruAt(double hostBpm, double speedCents = 0.0)
+    {
+        Inputs in;
+        in.status.sampleRate = kRate;
+        in.status.maxBlock = 512;
+        in.status.latencySamples = 66;
+        in.status.block.hostTempoValid = 1;
+        in.status.block.hostBpm = hostBpm;
+        in.status.effectiveBpm = hostBpm;
+        in.status.block.restLag = 66;
+        in.settings.speedCents = speedCents;
+        in.status.speedCents = speedCents;
+        in.status.placement = static_cast<int>(Placement::Master);
+        in.status.notificationSeen = 1;
+        return in;
+    }
+
+    bool startsWith(const std::string& text, const std::string& start)
+    {
+        return text.rfind(start, 0) == 0;
+    }
+}
+
+TEST_CASE("tabs view: the lines are split into guide export and warnings without loss", "[deck][view][tabs]")
+{
+    const std::string standingWarning = common::notifications::kStandingExportWarning;
+    const std::string automatedSpeed = common::notifications::kAutomatedSpeedLine;
+
+    struct Case
+    {
+        const char* name;
+        Inputs in;
+        std::size_t warnings;
+    };
+    std::vector<Case> cases;
+
+    cases.push_back({"THRU default", thruAt(140.0), 0});
+
+    Inputs loop = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Loop);
+    withLoop(loop, 4.0);
+    cases.push_back({"TAPE LOOP", loop, 0});
+
+    Inputs starved = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Starved);
+    starved.status.block.playedRate = 1.0;
+    cases.push_back({"TAPE STARVED", starved, 0});
+
+    cases.push_back({"TAPE STOPPED", tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped), 0});
+
+    Inputs inspector = thruAt(124.0);
+    inspector.settings.tempoRef = DeckSettings::TempoRef::New;
+    inspector.settings.originalBpm = 128.0;
+    cases.push_back({"THRU at the new tempo", inspector, 0});
+
+    Inputs warned = tapeAt(150.0, cents(140.0 / 150.0), EngineState::Behind);
+    warned.status.standingWarning = 1;
+    warned.status.speedAutomated = 1;
+    cases.push_back({"TAPE with the standing warning and an automated speed", warned, 2});
+
+    Inputs standing = thruAt(140.0, cents(150.0 / 140.0));
+    standing.status.standingWarning = 1;
+    cases.push_back({"THRU with the standing warning", standing, 1});
+
+    for (const Case& c : cases)
+    {
+        INFO(c.name);
+        const View v = makeView(c.in);
+        REQUIRE_FALSE(v.lines.empty());
+
+        // Every line has exactly one home: the guide, the export line (said in short beside PRINT ON EXPORT), or the
+        // warnings.
+        std::string guide;
+        std::vector<Line> warnings;
+        std::size_t exportLines = 0;
+        for (const Line& line : v.lines)
+        {
+            INFO(line.text);
+            const bool isExport = startsWith(line.text, "Export");
+            const bool inGuide = contains(v.guide, line.text);
+            bool inWarnings = false;
+            for (const Line& warning : v.warnings)
+                inWarnings = inWarnings || (warning.text == line.text && warning.tone == line.tone);
+            CHECK((isExport ? 1 : 0) + (inGuide ? 1 : 0) + (inWarnings ? 1 : 0) == 1);
+
+            if (isExport)
+                ++exportLines;
+            else if (line.text == standingWarning || line.text == automatedSpeed)
+                warnings.push_back(line);
+            else
+                guide += (guide.empty() ? "" : " ") + line.text;
+        }
+
+        // The guide is the guidance lines in their order, joined with one space; it holds no warning and no export line.
+        CHECK(v.guide == guide);
+        CHECK_FALSE(v.guide.empty());
+        CHECK_FALSE(contains(v.guide, standingWarning));
+        CHECK_FALSE(contains(v.guide, automatedSpeed));
+        CHECK_FALSE(startsWith(v.guide, "Export"));
+        CHECK_FALSE(contains(v.guide, " Export:"));
+        CHECK_FALSE(contains(v.guide, " Export ("));
+
+        // The export line is not lost: PRINT ON EXPORT's sentence says it.
+        CHECK(exportLines <= 1);
+        if (exportLines == 1)
+            CHECK_FALSE(v.exportShort.empty());
+
+        // The warnings as `lines` has them: the standing export warning in the warning colour, then the automated-speed
+        // line. Nothing else: no export has left a print here (one left incomplete is the footer's third warning, in
+        // tab_layout_test's "footer: PRINT INCOMPLETE shows on every tab").
+        REQUIRE(v.warnings.size() == c.warnings);
+        REQUIRE(warnings.size() == c.warnings);
+        for (std::size_t i = 0; i < warnings.size(); ++i)
+        {
+            CHECK(v.warnings[i].text == warnings[i].text);
+            CHECK(v.warnings[i].tone == warnings[i].tone);
+        }
+        if (c.warnings >= 1)
+        {
+            CHECK(v.warnings[0].text == standingWarning);
+            CHECK(v.warnings[0].tone == Tone::Warning);
+        }
+        if (c.warnings == 2)
+            CHECK(v.warnings[1].text == automatedSpeed);
+    }
+}
+
+TEST_CASE("tabs view: the status detail is the state while the tape plays and the guide otherwise", "[deck][view][tabs]")
+{
+    // The state without the badge drawn beside it.
+    const auto withoutBadge = [](const View& v) {
+        std::string rest = v.state;
+        if (!v.badge.empty() && startsWith(rest, v.badge))
+        {
+            rest.erase(0, v.badge.size());
+            if (startsWith(rest, " - "))
+                rest.erase(0, 3);
+        }
+        return rest;
+    };
+
+    // LOOP: the badge says TRUE VARISPEED and the state has its own words, so the detail is the whole state.
+    Inputs loop = tapeAt(125.0, cents(140.0 / 125.0), EngineState::Loop);
+    withLoop(loop, 4.0);
+    loop.status.block.slipReady = 1;
+    loop.status.block.lag = 2.3 * kRate - 66.0;
+    loop.status.block.nextSpliceIn = static_cast<std::int64_t>(19.0 * kRate);
+    View v = makeView(loop);
+    REQUIRE(v.badge == "TRUE VARISPEED");
+    CHECK_FALSE(startsWith(v.state, v.badge));
+    CHECK(v.statusDetail == "LOOP 4 bars - audio 2.3 s old (max 7.7 s) - next splice in 0:19");
+    CHECK(v.statusDetail == v.state);
+    CHECK(v.statusDetailTone == v.stateTone);
+
+    // BEHIND, playing.
+    Inputs behind = tapeAt(150.0, cents(140.0 / 150.0), EngineState::Behind);
+    behind.status.block.lag = 4.0 * kRate;
+    v = makeView(behind);
+    CHECK(startsWith(v.statusDetail, "BEHIND 4.00 s"));
+    CHECK(v.statusDetail == withoutBadge(v));
+    CHECK(v.statusDetailTone == v.stateTone);
+
+    // A state that starts with its badge does not say it twice.
+    Inputs priming = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Priming);
+    priming.status.block.playedRate = 1.0;
+    priming.status.block.loopStatus = static_cast<int>(LoopStatus::Seeded);
+    priming.status.block.loopTempoSteady = 1;
+    v = makeView(priming);
+    REQUIRE(v.badge == "1.00x (PRIMING)");
+    REQUIRE(v.state == "1.00x (PRIMING) - loop not yet known");
+    CHECK(v.statusDetail == "loop not yet known");
+    CHECK(v.statusDetail == withoutBadge(v));
+
+    // PRIMING with a known loop says the loop's length and the time left inside the badge's own brackets. Beside the
+    // badge the detail is what the brackets hold, then the cause: "1.00x (PRIMING" is not said twice.
+    withLoop(priming, 4.0, LoopStatus::Provisional);
+    priming.status.block.primingLeft = static_cast<std::int64_t>(3.2 * kRate);
+    v = makeView(priming);
+    REQUIRE(v.badge == "1.00x (PRIMING)");
+    REQUIRE(v.state == "1.00x (PRIMING 4 bars - 3.2 s left)");
+    CHECK(v.statusDetail == "4 bars - 3.2 s left");
+    CHECK(v.statusDetailTone == v.stateTone);
+    priming.status.block.loopCause = static_cast<int>(LoopCause::HostLoopChanged);
+    v = makeView(priming);
+    REQUIRE(v.state == "1.00x (PRIMING 4 bars - 3.2 s left) - pattern changed");
+    CHECK(v.statusDetail == "4 bars - 3.2 s left - pattern changed");
+
+    Inputs preRoll = tapeAt(140.0, cents(150.0 / 140.0), EngineState::PreRoll);
+    preRoll.status.block.preRoll = 24275;
+    preRoll.status.block.preRollLeft = static_cast<std::int64_t>(0.37 * kRate);
+    preRoll.status.block.preRollLoop = 1;
+    v = makeView(preRoll);
+    REQUIRE(v.badge == "PRE-ROLL");
+    REQUIRE(v.state == "PRE-ROLL 0.37 s of 0.51 s");
+    CHECK(v.statusDetail == "0.37 s of 0.51 s");
+
+    // A warning state keeps its colour beside its badge.
+    v = makeView(tapeAt(140.0, cents(130.0 / 140.0), EngineState::RingFull));
+    REQUIRE(v.badge == "RING FULL");
+    REQUIRE(v.state == "RING FULL: back to rest");
+    CHECK(v.statusDetail == "back to rest");
+    CHECK(v.statusDetailTone == Tone::Warning);
+
+    // STARVED, STOPPED (whatever follows the state's first words), idle, TAPE not yet engaged and THRU: the guidance,
+    // which is never empty.
+    Inputs starved = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Starved);
+    starved.status.block.playedRate = 1.0;
+    Inputs stoppedClamped = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    stoppedClamped.status.block.speedClamped = 1;
+    REQUIRE(makeView(stoppedClamped).state == "STOPPED: 1.00x - CLAMPED at 2.00x");
+    Inputs waiting = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Idle);
+    waiting.status.block.tapeEngaged = 0;
+    for (const Inputs& in : {starved, tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped), stoppedClamped,
+                             tapeAt(140.0, cents(150.0 / 140.0), EngineState::Idle), waiting, thruAt(140.0),
+                             thruAt(140.0, cents(150.0 / 140.0))})
+    {
+        v = makeView(in);
+        INFO(v.state);
+        CHECK_FALSE(v.guide.empty());
+        CHECK(v.statusDetail == v.guide);
+        CHECK(v.statusDetailTone == Tone::Normal);
+    }
+    CHECK(startsWith(makeView(starved).statusDetail, "To hear 150.000 now: "));
+    CHECK(makeView(thruAt(140.0)).statusDetail
+          == "FL is at 140.000. Nothing is processed: the strip is a calculator, and Print lives here.");
+
+    // Bypassed, or exporting in MASTER role, the state says so whatever the engine did last: the status line is the
+    // only place that does.
+    Inputs bypassed = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    bypassed.status.block.bypassed = 1;
+    v = makeView(bypassed);
+    CHECK(v.badge.empty());
+    CHECK(v.statusDetail == "BYPASSED: the input, 66 samples late");
+    Inputs exporting = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    exporting.status.block.rendering = 1;
+    v = makeView(exporting);
+    REQUIRE(v.badge == "EXPORT");
+    CHECK(v.statusDetail == "(MASTER): held speed not in FL's file");
+}
+
+TEST_CASE("tabs view: the state's own words stay beside the badge while the guidance has the detail", "[deck][view][tabs]")
+{
+    // 8.8: LOOP NOT REPEATING must be impossible to miss. STARVED's detail is the guidance, so the reason the state
+    // gives after its badge is kept as the aside: what the old state line said is still said.
+    Inputs starved = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Starved);
+    starved.status.block.playedRate = 1.0;
+    View v = makeView(starved);
+    REQUIRE(v.badge == "1.00x (STARVED)");
+    REQUIRE(v.state == "1.00x (STARVED) - nothing banked");
+    CHECK(v.statusAside == "nothing banked");
+    CHECK(v.statusAsideTone == Tone::Warning);
+    CHECK(v.statusDetail == v.guide);
+
+    Inputs notRepeating = starved;
+    withLoop(notRepeating, 4.0);
+    notRepeating.status.block.notRepeating = 1;
+    v = makeView(notRepeating);
+    REQUIRE(v.state == "1.00x (STARVED) - LOOP NOT REPEATING");
+    CHECK(v.statusAside == "LOOP NOT REPEATING");
+    CHECK(v.statusAsideTone == Tone::Warning);
+    CHECK(v.statusDetail == v.guide);
+
+    Inputs longLoop = tapeAt(125.0, cents(140.0 / 125.0), EngineState::Starved);
+    longLoop.status.block.playedRate = 1.0;
+    withLoop(longLoop, 32.0);
+    longLoop.status.block.loopFitsRing = 0;
+    v = makeView(longLoop);
+    REQUIRE(v.state == "1.00x (STARVED) - loop longer than the ring");
+    CHECK(v.statusAside == "loop longer than the ring");
+
+    // Stopped: nothing after the badge, or the clamp.
+    Inputs stopped = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    v = makeView(stopped);
+    REQUIRE(v.badge == "STOPPED: 1.00x");
+    CHECK(v.statusAside.empty());
+    stopped.status.block.speedClamped = 1;
+    v = makeView(stopped);
+    REQUIRE(v.state == "STOPPED: 1.00x - CLAMPED at 2.00x");
+    CHECK(v.statusAside == "CLAMPED at 2.00x");
+    CHECK(v.statusAsideTone == v.stateTone);
+    CHECK(v.statusDetail == v.guide);
+
+    // The ring that could not be made says why.
+    Inputs failed = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Idle);
+    failed.status.block.ringReady = 0;
+    failed.status.ringFailed = 1;
+    v = makeView(failed);
+    REQUIRE(v.badge == "RING FAILED");
+    REQUIRE(startsWith(v.state, "RING FAILED: not enough memory for a "));
+    CHECK(startsWith(v.statusAside, "not enough memory for a "));
+    CHECK(v.statusAsideTone == Tone::Warning);
+
+    // Where the state is the detail, or there is no badge to stand beside, there is no aside.
+    Inputs loop = tapeAt(125.0, cents(140.0 / 125.0), EngineState::Loop);
+    withLoop(loop, 4.0);
+    loop.status.block.slipReady = 1;
+    Inputs behind = tapeAt(150.0, cents(140.0 / 150.0), EngineState::Behind);
+    behind.status.block.lag = 4.0 * kRate;
+    Inputs priming = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Priming);
+    priming.status.block.playedRate = 1.0;
+    withLoop(priming, 4.0, LoopStatus::Provisional);
+    Inputs idle = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Idle);
+    Inputs waiting = idle;
+    waiting.status.block.tapeEngaged = 0;
+    Inputs exporting = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    exporting.status.block.rendering = 1;
+    for (const Inputs& in : {loop, behind, priming, tapeAt(140.0, 0.0, EngineState::Locked), idle, waiting, exporting,
+                             thruAt(140.0), thruAt(140.0, cents(150.0 / 140.0))})
+    {
+        v = makeView(in);
+        INFO(v.state);
+        CHECK(v.statusAside.empty());
+    }
+}
+
+TEST_CASE("tabs view: the sentence beside PRINT ON EXPORT", "[deck][view][tabs]")
+{
+    // 140 -> 150 in TAPE, MASTER role.
+    Inputs in = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Loop);
+    withLoop(in, 4.0);
+    CHECK(makeView(in).exportShort == "FL's export stays at 140.000 BPM. Arm this to also get 150.000.");
+
+    in.settings.printArmed = true;
+    in.status.printArmed = 1;
+    CHECK(makeView(in).exportShort == "Your export also writes the 150.000 BPM print.");
+
+    // Stored armed but suspended (a reopened save waiting for its resume): not armed in effect.
+    in.status.printArmed = 0;
+    CHECK(makeView(in).exportShort == "FL's export stays at 140.000 BPM. Arm this to also get 150.000.");
+
+    // The EFFECT role makes no print, armed or not.
+    in.status.printArmed = 1;
+    in.settings.exportRole = ExportRole::Effect;
+    in.status.exportRole = static_cast<int>(ExportRole::Effect);
+    CHECK(makeView(in).exportShort == "EFFECT role: FL's own file gets what TAPE plays.");
+
+    // THRU with a speed exports the same way: FL's file at the project's tempo, the print when armed.
+    Inputs thru = thruAt(140.0, cents(150.0 / 140.0));
+    CHECK(makeView(thru).exportShort == "FL's export stays at 140.000 BPM. Arm this to also get 150.000.");
+    thru.settings.printArmed = true;
+    thru.status.printArmed = 1;
+    CHECK(makeView(thru).exportShort == "Your export also writes the 150.000 BPM print.");
+
+    // A declared SOURCE is the original the print is counted from, as on the export line.
+    Inputs declared = tapeAt(150.0, cents(140.0 / 150.0), EngineState::Behind);
+    declared.settings.sourceBpm = 75.0;
+    CHECK(makeView(declared).exportShort == "FL's export stays at 75.000 BPM. Arm this to also get 70.000.");
+
+    // Nothing to say at ratio 1, or with FL at the new tempo: the export is the song as FL plays it.
+    CHECK(makeView(tapeAt(140.0, 0.0, EngineState::Locked)).exportShort.empty());
+    CHECK(makeView(thruAt(140.0)).exportShort.empty());
+    Inputs armedAtRest = thruAt(140.0);
+    armedAtRest.settings.printArmed = true;
+    armedAtRest.status.printArmed = 1;
+    CHECK(makeView(armedAtRest).exportShort.empty());
+    Inputs inspector = thruAt(150.0, cents(1.01));
+    inspector.settings.tempoRef = DeckSettings::TempoRef::New;
+    inspector.settings.originalBpm = 140.0;
+    CHECK(makeView(inspector).exportShort.empty());
 }

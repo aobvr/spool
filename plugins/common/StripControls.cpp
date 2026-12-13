@@ -213,6 +213,11 @@ namespace spool::common::ui
                 editor->selectAll();
             }
         };
+        value.onHover = [this](bool over) {
+            hovered = over;
+            if (quiet)
+                repaint();
+        };
         addAndMakeVisible(value);
 
         tag.setFont(styleFont(Face::SemiBold, 11.5f, 0.06f));
@@ -266,6 +271,20 @@ namespace spool::common::ui
         value.setFont(valueFont(height));
     }
 
+    void ValueField::setDisplayStyle(float fontHeight)
+    {
+        value.setFont(displayFont(fontHeight));
+        setQuiet(true);
+    }
+
+    void ValueField::setQuiet(bool shouldBeQuiet)
+    {
+        if (quiet == shouldBeQuiet)
+            return;
+        quiet = shouldBeQuiet;
+        repaint();
+    }
+
     void ValueField::setTooltip(const juce::String& text)
     {
         value.setTooltip(text);
@@ -279,6 +298,13 @@ namespace spool::common::ui
         return valueWidth + tagWidth;
     }
 
+    int ValueField::fittedWidth() const
+    {
+        // The text, the box's borders, and two pixels so the text is never squeezed by a rounding.
+        const float text = juce::GlyphArrangement::getStringWidth(value.getFont(), value.getText());
+        return static_cast<int>(std::ceil(text)) + value.getBorderSize().getLeftAndRight() + 2;
+    }
+
     void ValueField::resized()
     {
         auto area = getLocalBounds();
@@ -288,10 +314,11 @@ namespace spool::common::ui
 
     void ValueField::paint(juce::Graphics& g)
     {
-        // deck-style.md, "Shapes": a wash fill, a 1 px line outline, a 10 px radius; silver while typing.
+        // deck-style.md, "Shapes": a wash fill, a 1 px line outline, a 10 px radius; silver while typing. A quiet field
+        // shows them only under the mouse or while it is typed in.
         const auto box = value.getBounds().toFloat().reduced(0.5f);
         const float radius = std::min(10.0f, box.getHeight() * 0.5f);
-        if (editable)
+        if (editable && (!quiet || hovered || value.isBeingEdited()))
         {
             g.setColour(tokens::wash);
             g.fillRoundedRectangle(box, radius);
@@ -304,6 +331,20 @@ namespace spool::common::ui
             g.setFont(font(13.0f));
             g.drawFittedText(placeholder, value.getBounds().reduced(4, 0), juce::Justification::centred, 1);
         }
+    }
+
+    void ValueField::Box::mouseEnter(const juce::MouseEvent& e)
+    {
+        juce::Label::mouseEnter(e);
+        if (onHover)
+            onHover(true);
+    }
+
+    void ValueField::Box::mouseExit(const juce::MouseEvent& e)
+    {
+        juce::Label::mouseExit(e);
+        if (onHover)
+            onHover(false);
     }
 
     // ---- ChoiceButtons ----

@@ -1648,92 +1648,164 @@ There is no lag meter and no starved state, because neither can occur in the Hos
 
 ### 8.7 The Spool Deck window
 
-TAPE on the Master, project at 125, result 140, looping four bars:
+A fixed window of 720 x 430 at 100 %, laid out in tabs (`docs/design/deck-layout.md`, decided 2026-12-12 after the one-page MS3 window was seen in FL; `docs/design/deck-style.md` decides how things look). A top bar and a status footer are the same on every tab; between them is one of four tabs: Speed, Live, Print, Settings. Every control lives on exactly one tab. The window opens on Speed; the tab chosen stays with the instance while it lives and is not saved in the project.
+
+The drawings show TAPE on the Master, project at 125, result 140, looping four bars, the print armed.
+
+The top bar and the footer, around whichever tab is chosen:
 
 ```
-+----------------------------------------------------------------------------------------------------------------------+
-| SPOOL DECK   mode (THRU)[TAPE]     TRUE VARISPEED     LOOP 4 bars - audio 2.3 s old (max 7.7 s) - next splice in 0:19 |
-+----------------------------------------------------------------------------------------------------------------------+
-| FL is at [the original tempo](the new tempo)                                       placement: Master (auto)          |
-| BPM   SOURCE 125.000 (= host)  ->  RESULT [140.000]       %  [+12.000]   st [+1.962]   cents [+196.20]                 |
-| KEY   [A min  8A]   ->  B min 10A  -3.8 c      Hz [440.00] -> [492.80]   A4 eq 439.0   x 1.120000                      |
-| SPEED -10 ..................... [ +12.0 % ] ..................... +10        (6)(8)(10)(16)(WIDE)(custom)            |
-| snap (off)(semitone)(key)    glide [ 80 ms]                                   output peak -0.4 dBFS   trim [ 0 dB]    |
-+----------------------------------------------------------------------------------------------------------------------+
-|  newest input                                                                           ring 60 s                     |
-|  |<==== 2.3 s ====o...................... one loop = 7.68 s ......................|                                  |
-|                   ^ hearing bar 37.2, FL at 38.4                         (Re-prime)   [ hold: hear live ]              |
-|  lookahead [ 0.00 s ] report to host (off)   loop (auto)(off)(typed [4] bars)                                          |
-+----------------------------------------------------------------------------------------------------------------------+
-|  [ STOP 500 ms ]   [ DIP x0.5 1 bar ]   [ BEND -/+ 4 % ]   [ RETURN bar ]                                              |
-+----------------------------------------------------------------------------------------------------------------------+
-|  PRINT  role (MASTER)(EFFECT)   PRINT ON EXPORT 140.000 [armed]   project [beat]   prints for: rekordbox, 24-bit      |
-|  drop a file here, or (Browse)   last: beat 2026-12-09 1412 [125-140bpm +196c Bm 10A].wav  2:40.714                   |
-|         peak -0.3 dBFS (source -0.1)   [drag me] (Show)(Copy path)          folder Documents\Spool\Prints\beat 1.2 GB   |
-+----------------------------------------------------------------------------------------------------------------------+
-|  FL: leave the tempo at 125. You hear 140, true varispeed, up to one loop late.                                       |
-|  Export: FL's file is the 125 BPM original. The 140 BPM print is armed; it is taken before the Master fader, EQ, pan. |
-+----------------------------------------------------------------------------------------------------------------------+
++------------------------------------------------------------------------------------------------------+
+|  spool.     Speed    Live    Print    Settings                                    (THRU) [TAPE]      |
+|             -----                                                                                    |
+|                                                                                                      |
+|                                         the tab chosen                                               |
+|                                                                                                      |
+|  --------------------------------------------------------------------------------------------------  |
+|  TRUE VARISPEED   LOOP 4 bars - audio 2.3 s old (max 7.7 s) - next splice in 0:19                    |
++------------------------------------------------------------------------------------------------------+
 ```
 
-| Control | What it does |
-|---|---|
-| Mode buttons and badge | 6.2. TRUE VARISPEED while varispeed is being heard; "1.00x (STARVED)", "1.00x (PRIMING)", PRE-ROLL or "STOPPED: 1.00x" when that is what plays; nothing in THRU |
-| State (top right) | The corridor state of 6.6.3 with its numbers |
-| "FL is at" switch | Says which side the host tempo is on (6.2); asks when flipped to "the new tempo" |
-| placement | Master or bus/track (6.6.6) |
-| BPM row | FL at the original tempo: SOURCE (= host, or typed) and the typeable RESULT. FL at the new tempo: `ORIGINAL [125.000] (= host)(link) -> HOST 140.000` |
-| KEY row, Hz, units | As the Host |
-| SPEED fader, range, snap, glide | As the Host's offset; the unreachable part of the fader is shaded in TAPE |
-| output peak, trim | TAPE's live output peak and monitor trim (6.6.6) |
-| Corridor meter | The ring from the newest input back to its capacity, the read head, the lag or bank in seconds, the bar being heard against FL's bar, the loop span when one is known, the time to the next splice or to empty or full |
-| hold: hear live | Momentary THRU while held (6.6.6) |
-| lookahead, report, loop | 6.6.2, 6.6.4. Next to the lookahead field: what it buys at the current ratio ("2.00 s covers 0:16") |
-| Gesture buttons | 6.7. Each is also a host parameter |
-| PRINT panel | 6.8: role, arming with the target, project name, format, drop zone and Browse, the last print with its peak, source peak and drag tile, the folder and its size |
-| Instruction lines | What FL's tempo must be for this mode, and what an export will produce. They change with the mode and with the placement (6.6.6), because TAPE needs FL at the original tempo and the plugin cannot set it |
+Speed, the tab the window opens on:
 
-In THRU the corridor and gesture panels collapse, and the instruction line depends on the "FL is at" switch:
+```
+|  SOURCE  HOST       RESULT                                                                           |
+|  125.000     ->     140.000 BPM                          (the tempo note, over the hint: three rows) |
+|  +12.000 %   +1.962 st   +196.20 c   1.120000 x    KEY [A min (8A)] -> B min (10A) -3.8 c            |
+|                                                         exact +2 st at RESULT 140.308                |
+|                                                                                         +12.000 %    |
+|  |......................|......................|......................|.....................[]       |
+|  -10                    -5                     0                      +5                    +10      |
+|  loop slip: up to 2x for as long as the loop runs                                                    |
+|  [PRINT ON EXPORT 140.000  armed]   Your export also writes the 140.000 BPM print.                   |
+```
 
-- **FL at the new tempo.** The panels are replaced by the Link roster and the ordered route R5 checklist (6.9). The instruction line reads, for example: "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c." The Hosts and the Link roster apply only if the Host is built, and it is parked with MS2 (2026-12-11).
+Live, everything that only matters while the tape plays:
+
+```
+|  NEWEST INPUT                                                                                        |
+|            one loop = 7.68 s                                                                         |
+|  |==[]==========|...............|...............|...............|...............|...............|    |
+|  0 s            10 s            20 s            30 s            40 s            50 s            60 s |
+|     ^ audio 2.30 s old   hearing bar 37.2, FL at 38.4                                                |
+|  LOOKAHEAD   [ 0.00 ] s   2.00 s would buy 0:16                                                      |
+|  LOOP        [auto] (off) (typed) [ 4 ] bars                                                         |
+|  TAPE        (Re-prime)   (hold: hear live)   (Return)                                               |
+|  GESTURES    (STOP 500 ms)   (DIP x0.5 1 bar)   (BEND -  |  + 4 %)   (RETURN bar)                    |
+```
+
+Print:
+
+```
+|  [PRINT ON EXPORT 140.000  armed]   Your export also writes the 140.000 BPM print.   PROJECT [beat]  |
+|  + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -+  |
+|  :  drop a WAV, AIFF, FLAC or MP3 here, or (Browse)                                      (PRINT)  :  |
+|  + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -+  |
+|  PRINT AT  140.000 BPM (+196.20 c)   and   [ further speeds: 110, -1 st ]                            |
+|  +------------------------------------------------------------------------------------------------+  |
+|  | beat 2026-12-09 1412 [125-140bpm +196c Bm 10A].wav                                             |  |
+|  | 2:40.714   peak -0.3 dBFS (source -0.1)                                                        |  |
+|  | (drag me) (Show) (Copy path)                                                                   |  |
+|  +------------------------------------------------------------------------------------------------+  |
+|  The export print is taken before the Master's fader, EQ and pan: keep them neutral, or print ...    |
+|  folder Documents\Spool\Prints\beat   1.2 GB                                                         |
+```
+
+Settings, what is set once and left, as labelled rows in two columns with two full-width rows under them:
+
+```
+|  FL IS AT     [the original tempo] (the new tempo)        TUNING HZ     [440.00] -> 492.80 Hz (pairs) |
+|  SOURCE BPM   [= host] (manual)                           KEY TUNING    [ 0.00 c ]   A4 = 439.0       |
+|  PLACEMENT    [auto] (Master) (track)   Master (auto)     RING          [ 60 ] s                      |
+|  SNAP         [off] (semitone) (key)    GLIDE [ 80 ] ms   ON REOPEN     (reopen in TAPE)              |
+|  KEY NAMES    [A min] (8A)                                LOOKAHEAD     (report to host)              |
+|  TRIM         [0] (-1) (-3) (-6) dB                       OUTPUT PEAK   -0.4 dBFS                     |
+|  RANGE        (6) (8) [10] (16) (WIDE) (custom) [ 10 ] %                      latency 66 smp 1.38 ms  |
+|  PRINT        [MASTER] (EFFECT)   PRINTS FOR [rekordbox / XDJ-AZ: 24-bit, overs trimmed]     version  |
+```
+
+| Where | Control | What it does |
+|---|---|---|
+| Top bar | Wordmark, tabs | The four tabs as plain text, the chosen one light with a silver underline. A development build says so after the wordmark |
+| Top bar | Mode buttons | 6.2: THRU and TAPE |
+| Footer | Badge | TRUE VARISPEED while varispeed is being heard; "1.00x (STARVED)", "1.00x (PRIMING)", PRE-ROLL or "STOPPED: 1.00x" when that is what plays; nothing in THRU |
+| Footer | Status, beside the badge | While the tape plays: the corridor state of 6.6.3 with its numbers, without the badge's own words. In THRU and while TAPE rests (stopped, starved, idle): what FL's tempo must be for this mode and how to hear the result; it changes with the mode and with the placement (6.6.6), because TAPE needs FL at the original tempo and the plugin cannot set it. A status too long for the row goes under the badge. While the guidance has the status, what the state says after its badge ("nothing banked", `LOOP NOT REPEATING`, "CLAMPED at 2.00x") stands beside the badge |
+| Footer | resume | After reopening a TAPE save without "reopen in TAPE": "TAPE +196.20 c: resume" (6.14), at the right of the status row |
+| Footer | Hint | The hint after an edit made on a tab that has no hint line of its own |
+| Footer | Warnings and sticky notes | The standing export warning, the automated-speed line, PRINT INCOMPLETE (or a print that failed), then the sticky notes with their dismiss buttons (8.8). Each shows whole, on every tab. The footer is as tall as they need and grows over the tab; the tab's controls never move |
+| Speed | BPM row | FL at the original tempo: SOURCE (= host, or typed) and the typeable RESULT, the result large. FL at the new tempo: `ORIGINAL [125.000] -> HOST 140.000`. The tag after the left label says HOST, or MANUAL in the warning colour (8.8) |
+| Speed | Tempo note and hint | At the right of the BPM row: "the host sends no tempo" (8.8), over the hint that follows an edit or a tempo step (6.2) |
+| Speed | Readings | The total as %, st, c and x, each typeable; typing solves for the speed |
+| Speed | KEY | The typed key and the sounding key (9.1); under it the nearest speed that lands exactly on a key |
+| Speed | SPEED ruler | The automatable speed, 8.5, with its value over the thumb; the unreachable part is shaded in TAPE. Under it one line: TAPE's bank or loop reach, or, with FL at the new tempo, how to keep the project's tempo |
+| Speed, Print | PRINT ON EXPORT | Arms the export print with its target (6.8.3); one switch, shown on both tabs. The sentence beside it says what an export will write |
+| Live | Corridor meter | The ring from the newest input back to its capacity, the banked part, the read head, the lag or age in seconds, the bar being heard against FL's bar, the loop span when one is known |
+| Live | LOOKAHEAD | 6.6.2. After the field: what it buys at the current ratio ("2.00 s buys 0:16"), and `PENDING - stop the transport to apply` |
+| Live | LOOP | 6.6.4: auto, off, or a typed length in bars |
+| Live | Re-prime, hold: hear live, Return | Re-prime starts the loop's priming again (6.6.4); hold: hear live is momentary THRU while held (6.6.6), and lets go when the tab is left; Return brings the tape back to rest (6.6.3) |
+| Live | Gesture buttons | 6.7: STOP (a switch), DIP, BEND (held, - or +), RETURN. Each is also a host parameter |
+| Print | PROJECT, drop zone, Browse, PRINT | 6.8: the project name; a dropped or browsed file shows its name, length, rate and true peak, then its detected key with LOCK and its tempo candidates |
+| Print | PRINT AT | The speed a file print is made at, and a field for further speeds; a running print shows its progress and Cancel here |
+| Print | Tiles | The prints, newest first, in a list that scrolls: name, length, peak and source peak, the drag tile, Show, Copy path. The export print's tile is first. Incomplete prints are marked in red |
+| Print | Last lines | The pre-fader sentence (6.8.3); the folder, its size, and incomplete files left in it |
+| Settings | FL IS AT | Says which side the host tempo is on (6.2); asks when flipped to "the new tempo" |
+| Settings | SOURCE BPM | = host, or manual (the value itself is typed on Speed); `/2` and `x2` with FL at the new tempo |
+| Settings | PLACEMENT | Master or bus/track (6.6.6), with what is in effect |
+| Settings | SNAP, GLIDE, RANGE | 8.5, 7.3; the range sets the ruler's span |
+| Settings | KEY NAMES | A min or 8A first (9.1) |
+| Settings | TRIM, OUTPUT PEAK | TAPE's monitor trim and live output peak (6.6.6) |
+| Settings | TUNING HZ, KEY TUNING | The Hz pair with its presets; the key's tuning offset, with A4 as a reading |
+| Settings | RING | The ring's length in seconds (6.6.1) |
+| Settings | ON REOPEN | "reopen in TAPE" (6.14) |
+| Settings | LOOKAHEAD | Whether the lookahead is reported to the host as latency (6.6.2) |
+| Settings | PRINT, PRINTS FOR | The export role, MASTER or EFFECT (6.8.4); the print format, asked once (6.8.5) |
+| Settings | latency, version | Readings at the right of the last two rows |
+
+The two questions that are asked once (the flip to "the new tempo", the print format) stand over the window, whichever tab is chosen.
+
+In THRU the Live tab keeps its shape: its controls stay where they are, disabled, the corridor reads "THRU: the input passes through, 66 samples late." and one line says that the Live controls work in TAPE. The footer has no badge, and its status depends on the "FL is at" switch:
+
+- **FL at the new tempo.** The status reads, for example: "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c." The Link roster and the ordered route R5 checklist (6.9) belong to this state; where they stand in the tab layout is not drawn yet (`deck-layout.md` places the MS3 window's controls). The Hosts and the Link roster apply only if the Host is built, and it is parked with MS2 (2026-12-11).
 - **FL at the original tempo.** THRU is a calculator and the home of Print: "FL is at 125.000. Nothing is processed. A print of this project at 140.000 would be +196.20 c: B min (10A) -3.8 c."
 
 ### 8.8 How the limits look
 
-**Cannot keep up** (a speed-up asked of a live stream with nothing banked):
+**Cannot keep up** (a speed-up asked of a live stream with nothing banked), on the Live tab with the footer under it:
 
 ```
-+-----------------------------------------------------------------------------------------------------------+
-| SPOOL DECK   mode (THRU)[TAPE]      1.00x (STARVED) - nothing banked                                       |
-+-----------------------------------------------------------------------------------------------------------+
-|  newest input                                                                       ring 60 s             |
-|  |o.........................................................................................|             |
-|   ^ read head at the newest input: no audio ahead of it exists yet                                        |
-|  To hear 140 now: loop a section (a known loop pre-rolls 0.89 s), or set a lookahead (2.00 s buys 0:16). |
-+-----------------------------------------------------------------------------------------------------------+
+|  NEWEST INPUT                                                                                        |
+|  [].............|...............|...............|...............|...............|...............|    |
+|  0 s            10 s            20 s            30 s            40 s            50 s            60 s |
+|  ^ read head at the newest input: no audio ahead of it exists yet                                    |
+|                                                                                                      |
+|  --------------------------------------------------------------------------------------------------  |
+|  1.00x (STARVED)   nothing banked                                                                    |
+|  To hear 140.000 now: loop a section (a 4-bar loop pre-rolls 0.89 s), or set a lookahead (2.00 s     |
+|  buys 0:16). For the faster file, arm PRINT ON EXPORT or drop FL's export on Print.                  |
++------------------------------------------------------------------------------------------------------+
 ```
 
-The requested value stays on the fader, the unreachable part of the fader is shaded, and the state line and meter turn to the warning colour. While a bank is being used, the state reads `BANK 0.62 s = 5.2 s left` and counts down; then the pitch glides to normal and STARVED appears. A slow-down (150 -> 140) shows `BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00`. Returning the speed to 0 after a slow-down shows `HOLDING 4.0 s at 1.00x - (Return)`.
+The requested value stays on the SPEED ruler, the unreachable part of the ruler is shaded, and the badge, the words beside it and the meter turn to the warning colour. The footer says it on every tab. While a bank is being used, the status reads `BANK 0.62 s = 5.2 s left` and counts down; then the pitch glides to normal and STARVED appears. A slow-down (150 -> 140) shows `BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00`. Returning the speed to 0 after a slow-down shows `HOLDING 4.0 s at 1.00x`, and Return on the Live tab is live.
 
-**No host tempo:**
+**No host tempo**, on the Speed tab:
 
 ```
-| FL is at  [the original tempo] (the new tempo)    the host sends no tempo                     |
-| BPM   HOST [120.000] MANUAL   ->   RESULT [134.400]                                           |
+|  HOST  MANUAL       RESULT                               the host sends no tempo                     |
+|  [120.000]   ->     134.400 BPM                          (the hint after an edit or a tempo step)    |
 ```
 
-The field becomes editable and carries the tag MANUAL in the warning colour. The note "the host sends no tempo" stands in the "FL is at" row, after the switch, so the BPM row keeps its full width for the hint that follows an edit or a tempo step (6.2). Ratios that do not depend on tempo (Host FIXED, Deck TAPE) work unchanged; TEMPO lock and "FL is at the new tempo" use the manual value. Gestures quantise in milliseconds from transport start when there is no PPQ.
+The field becomes editable and carries the tag MANUAL in the warning colour. The note "the host sends no tempo" stands at the right of the BPM row, over the hint that follows an edit or a tempo step (6.2), so the note and the hint show whole at once. Ratios that do not depend on tempo (Host FIXED, Deck TAPE) work unchanged; TEMPO lock and "FL is at the new tempo" use the manual value. Gestures quantise in milliseconds from transport start when there is no PPQ.
 
 **Other states that must be impossible to miss:**
 
 | State | Where |
 |---|---|
 | `MISSING PLUGIN: Serum 2 - (Locate)`, `FAILED: <call> crashed during the last session - (Retry once)(Load anyway)` | Replaces the hosted editor area |
-| `RENDER INCOMPLETE`, `PRINT INCOMPLETE` | Red and sticky in the window, and a Windows notification (below) |
+| `RENDER INCOMPLETE`, `PRINT INCOMPLETE` | Red and sticky in the window, and a Windows notification (below). In the Deck, PRINT INCOMPLETE is red on the print's tile (Print tab) and stands in the footer on every tab until the next export |
 | `PENDING - stop the transport to apply` | Beside a lookahead, floor or latency change made while playing |
-| "FL has not yet told Spool when it exports..." | Standing line in TAPE with a speed, until a notified render (6.8.4) |
-| "Speed automation was not rendered (MASTER role)", "speed-up played at 1.00x from bar X", "N s of slowed audio were cut at the end" | Sticky, after the render they describe |
-| `LOOP NOT REPEATING`, `SLOTS FULL`, `LINK unavailable (bridged)` | State line |
+| "FL has not yet told Spool when it exports..." | Standing line in the Deck's footer, on every tab, in TAPE with a speed, until a notified render (6.8.4) |
+| "Speed automation was not rendered (MASTER role)", "speed-up played at 1.00x from bar X", "N s of slowed audio were cut at the end" | Sticky in the Deck's footer, on every tab, each with its dismiss button, after the render they describe |
+| `LOOP NOT REPEATING`, `SLOTS FULL`, `LINK unavailable (bridged)` | State line. In the Deck: beside the badge in the footer, on every tab |
 | `24-bit would clip by 2.3 dB` | Print tile, with the remembered rule applied and named |
 
 **Notifications** [rev-pu PU22]. In FL a plugin's window is usually closed, so the two states that matter most outside the window also raise a Windows notification:

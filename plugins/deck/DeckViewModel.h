@@ -32,6 +32,10 @@
 // lookahead and loop controls, the gesture buttons' labels, the monitor trim, "reopen in TAPE", and texts that name
 // only the Deck's own routes (the Host is parked with MS2, 2026-12-11).
 //
+// The tab layout (docs/design/deck-layout.md) adds what its status footer and its arm button show: the instruction
+// lines sorted into the guidance, the warnings and one short sentence about the export, and the status line's detail.
+// `lines` and `notes` keep their contents.
+//
 // UI thread only (text allocates).
 namespace spool::deck::view
 {
@@ -212,6 +216,29 @@ namespace spool::deck::view
         std::size_t trimIndex = 0;         // in kTrimSteps
         std::string trimText;              // "trim -3 dB"
         bool restoreTape = false;
+
+        // ---- the tab layout (docs/design/deck-layout.md) ----
+
+        // `lines` sorted by what each line is for, with nothing lost: every line of `lines` is part of `guide`, or is
+        // the "Export ..." line that `exportShort` says in short, or is one of `warnings`.
+        std::string guide;                 // the guidance lines of `lines`, joined with one space; never a warning
+        std::string exportShort;           // the sentence beside PRINT ON EXPORT: "Your export also writes the 150.000
+                                           // BPM print."; empty at ratio 1 and with FL at the new tempo
+        // What the footer says on every tab: the standing export warning, then the automated-speed line, as in
+        // `lines`; then the first line of `exportPrint` while the export's print is incomplete or failed (8.8: PRINT
+        // INCOMPLETE is red and sticky in the window, and its tile is on the Print tab alone).
+        std::vector<Line> warnings;
+
+        // The status line beside the badge: the state without its badge while the tape plays ("LOOP 4 bars - audio
+        // 2.3 s old ..."), bypassed or exporting; the guide in THRU and while TAPE rests (stopped, starved, idle, not
+        // yet engaged). Its tone is the state's, or Normal for the guide.
+        std::string statusDetail;
+        Tone statusDetailTone = Tone::Normal;
+        // What the state says after its badge while the guidance has the detail, to stand beside the badge: STARVED's
+        // reason ("nothing banked", "LOOP NOT REPEATING", "loop longer than the ring"; 8.8), "CLAMPED at 2.00x" while
+        // stopped, why the ring failed. Empty when the detail is the state, and when there is no badge.
+        std::string statusAside;
+        Tone statusAsideTone = Tone::Normal;
     };
 
     // The monitor trim's steps (6.6.6, 6.14), in dB.

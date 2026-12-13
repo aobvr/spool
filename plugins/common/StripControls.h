@@ -84,6 +84,10 @@ namespace spool::common::ui
 
     // A typed value: a text box that edits on a click and commits on Enter or when the user leaves it, with a tag after
     // it ("HOST", "TYPED", "MANUAL"). setText never overwrites what the user is typing.
+    //
+    // A quiet field reads as plain text: its fill and outline show only while the mouse is over it or it is being
+    // typed in (the tab layout's readings, docs/design/deck-layout.md). The display style is a quiet field in the
+    // display face (the Deck's large BPM).
     class ValueField final : public juce::Component
     {
     public:
@@ -97,11 +101,16 @@ namespace spool::common::ui
         void setTag(const juce::String& tag, strip::Tone tone = strip::Tone::Dim);
         void setValueWidth(int width) { valueWidth = width; resized(); }
         void setFontHeight(float height);
+        void setDisplayStyle(float fontHeight);  // the display face at this height; fill and outline only on hover or focus
+        void setQuiet(bool shouldBeQuiet);       // fill and outline only on hover or focus
         void setTooltip(const juce::String& text);
         [[nodiscard]] bool isBeingEdited() const { return value.isBeingEdited(); }
 
         // The width the field wants: the value box and its tag.
         [[nodiscard]] int idealWidth() const;
+        // The width at which the value box shows its text whole, with nothing to spare. For a box that hugs its
+        // number, give it to setValueWidth.
+        [[nodiscard]] int fittedWidth() const;
 
         std::function<void(const juce::String&)> onCommit;
 
@@ -109,11 +118,23 @@ namespace spool::common::ui
         void paint(juce::Graphics& g) override;
 
     private:
-        juce::Label value;
+        // The text box. It says when the mouse comes over it and leaves, for a quiet field's fill and outline.
+        class Box final : public juce::Label
+        {
+        public:
+            std::function<void(bool)> onHover;
+
+            void mouseEnter(const juce::MouseEvent& e) override;
+            void mouseExit(const juce::MouseEvent& e) override;
+        };
+
+        Box value;
         juce::Label tag;
         juce::String placeholder;
         int valueWidth = 84;
         bool editable = true;
+        bool quiet = false;
+        bool hovered = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ValueField)
     };

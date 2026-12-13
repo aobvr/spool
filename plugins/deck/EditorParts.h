@@ -111,17 +111,18 @@ namespace spool::deck
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BendButton)
     };
 
-    // The instruction lines (8.7): what FL's tempo must be for this mode and what an export will produce, changing with
-    // the mode and the placement (6.6.6); the standing export warning (6.8.4); then the sticky notes of 8.8, each with
-    // a button that dismisses it. A long line wraps to two rows while everything still fits; otherwise it keeps to one.
+    // Lines of text, then the sticky notes of 8.8, each note with a button that dismisses it. In the footer of the
+    // tabbed window (StatusFooter) the lines are the warnings: the standing export warning (6.8.4), the
+    // automated-speed line, and PRINT INCOMPLETE or a print that failed. A long line or note wraps to two rows while
+    // everything still fits; otherwise each keeps to one.
     class LinesView final : public juce::Component
     {
     public:
         // The sticky notes that can be up at once: two from MS1 (speed not rendered, late detection) and MS3's two after
         // an EFFECT render (slowed audio cut at the end, a speed-up starved).
         static constexpr int kMaxNotes = 4;
-        // The most lines shown at once (TAPE: what FL's tempo must be, the export line, the standing warning and the
-        // automated-speed line). The window gives this area room for them and every note (8.8).
+        // The most lines the view model makes at once (TAPE: what FL's tempo must be, the export line, the standing
+        // warning and the automated-speed line).
         static constexpr int kMostLines = 4;
 
         // Rows of kRowHeight with kRowGap between them, the first kTop below the top edge; heightFor(n) is the height
@@ -143,10 +144,14 @@ namespace spool::deck
         void paint(juce::Graphics& g) override;
         void resized() override;
 
+        // The height the content takes in a view this wide, each long line or note on two rows; 0 with no content.
+        [[nodiscard]] int heightNeeded(int width) const;
+
         // For the window's tests: the area of each line and note as placed, and of each dismiss button shown, in this
-        // component's coordinates.
+        // component's coordinates; and whether every line and note is drawn whole, none squeezed or cut short.
         [[nodiscard]] std::vector<juce::Rectangle<int>> placedAreas() const;
         [[nodiscard]] std::vector<juce::Rectangle<int>> dismissAreas() const;
+        [[nodiscard]] bool showsWhole() const;
 
     private:
         struct Placed
@@ -164,5 +169,112 @@ namespace spool::deck
         std::array<std::uint32_t, kMaxNotes> dismissBits{};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LinesView)
+    };
+
+    // The tabs of the window's top bar (docs/design/deck-layout.md): the names in a row, the selected one light with
+    // a 2 px silver line under it, the others steel. A press on a name selects it and tells the owner.
+    class TabBar final : public juce::Component
+    {
+    public:
+        static constexpr int kGap = 22;  // between two names
+        static constexpr float kFontHeight = 13.0f;
+
+        explicit TabBar(const juce::StringArray& names);
+
+        // A number that is no tab is not taken.
+        void setSelected(int index);
+        [[nodiscard]] int selected() const noexcept { return current; }
+        // A tab's name with the line under it, in this component; empty for a number that is no tab.
+        [[nodiscard]] juce::Rectangle<int> tabBounds(int index) const;
+        // The width of the names and the gaps between them.
+        [[nodiscard]] int idealWidth() const;
+
+        std::function<void(int)> onSelect;
+
+        void paint(juce::Graphics& g) override;
+        void mouseDown(const juce::MouseEvent& e) override;
+        void mouseMove(const juce::MouseEvent& e) override;
+        void mouseExit(const juce::MouseEvent& e) override;
+
+    private:
+        [[nodiscard]] int tabAt(juce::Point<int> at) const;
+        void setHovered(int index);
+
+        juce::StringArray names;
+        int current = 0;
+        int hovered = -1;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TabBar)
+    };
+
+    // The status footer at the window's bottom, the same on every tab (docs/design/deck-layout.md): a hairline, then
+    // the status row with the badge in the display face and the status detail after it. A detail too long for the
+    // row goes under the badge, over the whole width. While the guidance is the detail, what the state says after its
+    // badge (the aside: "LOOP NOT REPEATING", 8.8) stands beside the badge and the guidance goes under them. Under
+    // that, a hint for a tab that has no hint line, then the warnings and the sticky notes with their dismiss buttons
+    // (8.8), none of them ever cut short.
+    //
+    // The footer is as tall as its content needs: heightNeeded() says how tall, and the owner places it so that it
+    // ends at the window's bottom. It paints the window's ground, opaque, so it covers the tab when it grows.
+    class StatusFooter final : public juce::Component
+    {
+    public:
+        static constexpr int kStatusRow = 26;
+        static constexpr int kTopPad = 6;      // the hairline and the air under it
+        static constexpr int kBottomPad = 10;
+        static constexpr int kMargin = 28;     // the window's
+        static constexpr int kTextRow = 17;    // a row of the detail under the badge, and of the hint
+        static constexpr int kMostDetailRows = 3;
+        static constexpr int kMostHintRows = 2;
+        // The footer's height with the status row alone.
+        static constexpr int kNormalHeight = kTopPad + kStatusRow + kBottomPad;
+
+        StatusFooter();
+
+        void setContent(const view::View& v);  // badge, statusAside, statusDetail, warnings, notes
+        // A hint after an edit made on a tab that has no hint line of its own; empty for none.
+        void setHint(const juce::String& text, common::strip::Tone tone);
+        // Room kept free at the right of the status row (the resume button).
+        void setReservedRight(int pixels);
+        [[nodiscard]] int heightNeeded(int width) const;
+        // Whether the detail is drawn whole, as laid out.
+        [[nodiscard]] bool detailShowsWhole() const;
+        [[nodiscard]] LinesView& notesView() noexcept { return notes; }  // warnings, then notes
+        [[nodiscard]] juce::Label& badgeLabel() noexcept { return badge; }
+        [[nodiscard]] juce::Label& asideLabel() noexcept { return aside; }
+        [[nodiscard]] juce::Label& detailLabel() noexcept { return detail; }
+        [[nodiscard]] juce::Label& hintLabel() noexcept { return hint; }
+
+        std::function<void(std::uint32_t)> onDismiss;
+
+        void paint(juce::Graphics& g) override;
+        void resized() override;
+
+    private:
+        // What goes where at a width.
+        struct Plan
+        {
+            int badgeWidth = 0;
+            bool statusRow = true;     // the row is there: for the badge, the room kept at the right, or a detail in it
+            bool detailBeside = true;  // the detail is in the status row
+            int detailRows = 0;        // under the badge
+            int hintRows = 0;
+            int notesHeight = 0;
+            int height = kNormalHeight;
+        };
+        [[nodiscard]] Plan planFor(int width) const;
+        // The plan for a width, worked out once for what the footer holds now.
+        [[nodiscard]] const Plan& plan(int width) const;
+
+        juce::Label badge;
+        juce::Label aside;
+        juce::Label detail;
+        juce::Label hint;
+        LinesView notes;
+        int reservedRight = 0;
+        mutable Plan planned;
+        mutable int plannedWidth = -1;  // -1: what the footer holds has changed since
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StatusFooter)
     };
 }
