@@ -26,7 +26,11 @@
 #if !JUCE_WINDOWS
 #include <cstdlib>
 #include <ctime>
+#include <future>
 #include <string>
+
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 TEST_CASE("log: without SPOOL_LOG_DIR the folder is the system's place for an application's logs", "[deck][log]")
@@ -327,4 +331,49 @@ TEST_CASE("log: opening a file prunes the folder by times read once and keeps th
     CHECK(left == expected);
 }
 
+#endif
+
+#if !JUCE_WINDOWS
+TEST_CASE("log: a line from another thread never waits on a stderr nobody reads", "[deck][log]")
+{
+    // Off Windows a line from any thread but the message thread goes to stderr, and that thread may be the audio
+    // thread. A host's stderr can be a pipe nobody reads: here a pipe filled to the last byte stands in for stderr, and
+    // another thread logs more lines than the pipe could ever take. Each call returns at once; none waits for a reader.
+    int ends[2] = {-1, -1};
+    REQUIRE(::pipe(ends) == 0);
+    const int flags = ::fcntl(ends[1], F_GETFL);
+    REQUIRE(::fcntl(ends[1], F_SETFL, flags | O_NONBLOCK) == 0);
+    char block[512] = {};
+    while (::write(ends[1], block, sizeof block) > 0)
+    {
+    }
+    while (::write(ends[1], block, 1) > 0)
+    {
+    }
+    REQUIRE(::fcntl(ends[1], F_SETFL, flags) == 0); // blocking again, as a launcher's pipe is
+
+    std::fflush(stderr);
+    const int savedStderr = ::dup(STDERR_FILENO);
+    REQUIRE(savedStderr >= 0);
+    REQUIRE(::dup2(ends[1], STDERR_FILENO) == STDERR_FILENO);
+    auto logging = std::async(std::launch::async, [] {
+        for (int i = 0; i < 200; ++i)
+            spool::common::Log::write("log test: a line for a stderr nobody reads " + juce::String(i));
+    });
+    const bool returned = logging.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    if (!returned)
+    {
+        // A write is stuck: read the pipe until the thread gets out, so the test fails instead of hanging.
+        REQUIRE(::fcntl(ends[0], F_SETFL, ::fcntl(ends[0], F_GETFL) | O_NONBLOCK) == 0);
+        while (logging.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+            while (::read(ends[0], block, sizeof block) > 0)
+            {
+            }
+    }
+    REQUIRE(::dup2(savedStderr, STDERR_FILENO) == STDERR_FILENO);
+    ::close(savedStderr);
+    ::close(ends[0]);
+    ::close(ends[1]);
+    CHECK(returned);
+}
 #endif

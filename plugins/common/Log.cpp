@@ -24,6 +24,7 @@
 #else
 #include <ctime>
 #include <limits.h>
+#include <poll.h>
 #include <unistd.h>
 #endif
 
@@ -431,6 +432,30 @@ namespace spool::common
         }
        #endif
 
+       #if !JUCE_WINDOWS
+        // One thread at a time writes a line from off the message thread to stderr; another that finds it busy skips
+        // stderr for its line (a development build's file still gets it).
+        std::atomic_flag stderrBusy = ATOMIC_FLAG_INIT;
+
+        // Writes a line of at most PIPE_BUF bytes to stderr only when that cannot make this thread wait, and this may
+        // be the audio thread. A host's stderr can be a pipe nobody reads (a launcher's) or a terminal held by flow
+        // control, where a plain write(2) blocks until someone reads. poll() with no timeout says whether the write
+        // would block: a file or /dev/null is always ready, and a pipe is ready while it has room for PIPE_BUF bytes,
+        // so a line no longer than that goes in whole at once. When it is not ready the line is left out of stderr.
+        void writeStderrWithoutWaiting(const char* line, std::size_t bytes) noexcept
+        {
+            if (stderrBusy.test_and_set(std::memory_order_acquire))
+                return;
+            pollfd ready{STDERR_FILENO, POLLOUT, 0};
+            if (::poll(&ready, 1, 0) == 1 && (ready.revents & POLLOUT) != 0
+                && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0)
+            {
+                [[maybe_unused]] const auto wrote = ::write(STDERR_FILENO, line, bytes);
+            }
+            stderrBusy.clear(std::memory_order_release);
+        }
+       #endif
+
         // Any thread but the message thread: no lock, no allocation, no file.
         void writeFromAnotherThread(const juce::String& text) noexcept
         {
@@ -443,13 +468,12 @@ namespace spool::common
            #else
             // The debugger output off Windows is stderr, where JUCE's own Logger::outputDebugString writes too: one
             // write(2) per line, so lines from different threads never interleave. A line with its newline is at most
-            // PIPE_BUF bytes, which a pipe (the fake host's capture) takes whole. A stderr that blocks (a pipe nobody
-            // reads) would hold this thread; hosts send it to a file or /dev/null.
+            // PIPE_BUF bytes, which a pipe (the fake host's capture) takes whole.
             static_assert(Log::kQueueLineBytes <= PIPE_BUF, "a line and its newline fit one atomic pipe write");
             const int length = formatLine(line, Log::kQueueLineBytes - 1, text);
             line[length] = '\n';
             line[length + 1] = '\0';
-            [[maybe_unused]] const auto wrote = ::write(STDERR_FILENO, line, static_cast<std::size_t>(length) + 1);
+            writeStderrWithoutWaiting(line, static_cast<std::size_t>(length) + 1);
            #endif
            #if SPOOL_FILE_LOGGER
             if (pushLine(line, length))
