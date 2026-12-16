@@ -2,6 +2,7 @@
 
 #include "spool_core/SincTable.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,6 +10,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstdio>  // renamex_np and RENAME_EXCL on macOS
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -312,6 +319,7 @@ namespace spool::print
             return static_cast<std::size_t>(p - out);
         }
 
+#if defined(_WIN32)
         // An absolute path with the \\?\ prefix, so paths longer than MAX_PATH work.
         std::wstring win32Path(const std::filesystem::path& path)
         {
@@ -343,6 +351,72 @@ namespace spool::print
             std::string utf8 = utf8FromPath(std::filesystem::path(message));
             return std::format("{} (error {})", utf8.empty() ? "unknown error" : utf8, code);
         }
+#else
+        std::string posixMessage(int code)
+        {
+            const std::string text = std::generic_category().message(code);
+            return std::format("{} (error {})", text.empty() ? "unknown error" : text, code);
+        }
+
+        // Renames from to to only if to does not exist, the guarantee MoveFileEx without
+        // MOVEFILE_REPLACE_EXISTING gives on Windows. Returns 0, or the errno: EEXIST when to exists.
+        //   - macOS: renamex_np with RENAME_EXCL, one atomic step.
+        //   - A volume without it (ENOTSUP or EINVAL, e.g. exFAT or some network shares), and other POSIX systems:
+        //     link() to the new name, which fails on a name that exists, then unlink() of the partial's name.
+        //   - A volume with neither (no hard links): the name is first reserved by creating it with O_EXCL, and the
+        //     partial is renamed over that empty reservation. Only the reservation is ever replaced.
+        int renameNoReplace(const std::filesystem::path& from, const std::filesystem::path& to)
+        {
+#if defined(__APPLE__)
+            if (::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0)
+                return 0;
+            if (errno != ENOTSUP && errno != EINVAL)
+                return errno;
+#endif
+            if (::link(from.c_str(), to.c_str()) == 0)
+            {
+                ::unlink(from.c_str());
+                return 0;
+            }
+            if (errno == EEXIST)
+                return EEXIST;
+            if (errno != EPERM && errno != ENOTSUP && errno != EOPNOTSUPP && errno != EMLINK)
+                return errno;
+            const int reserved = ::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+            if (reserved < 0)
+                return errno;
+            ::close(reserved);
+            if (::rename(from.c_str(), to.c_str()) == 0)
+                return 0;
+            const int e = errno;
+            ::unlink(to.c_str());
+            return e;
+        }
+
+        // The file's data and size to the disk itself. On macOS fsync only hands the data to the drive, whose cache
+        // may still lose it; F_FULLFSYNC asks the drive to write it out, as FlushFileBuffers does on Windows. A file
+        // system without F_FULLFSYNC gets fsync.
+        bool flushToDisk(int fd)
+        {
+#if defined(F_FULLFSYNC)
+            if (::fcntl(fd, F_FULLFSYNC) == 0)
+                return true;
+#endif
+            return ::fsync(fd) == 0;
+        }
+
+        // The folder's entry for a renamed file to the disk (MOVEFILE_WRITE_THROUGH's part on Windows). Best effort:
+        // the file itself is complete either way.
+        void flushFolder(const std::filesystem::path& folder)
+        {
+            const int fd = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0)
+            {
+                flushToDisk(fd);
+                ::close(fd);
+            }
+        }
+#endif
 
         std::string stemWithCounter(std::string_view stem, int n)
         {
@@ -405,7 +479,7 @@ namespace spool::print
 
     PrintFile::~PrintFile()
     {
-        if (handle_ != nullptr)
+        if (isOpen())
             discard();
     }
 
@@ -417,17 +491,25 @@ namespace spool::print
 
     void PrintFile::closeHandle() noexcept
     {
+#if defined(_WIN32)
         if (handle_ != nullptr)
         {
             CloseHandle(static_cast<HANDLE>(handle_));
             handle_ = nullptr;
         }
+#else
+        if (fd_ >= 0)
+        {
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
         bufferFill_ = 0;
     }
 
     bool PrintFile::open(const std::filesystem::path& folder, std::string_view stemUtf8, const WavSpec& spec)
     {
-        if (handle_ != nullptr)
+        if (isOpen())
         {
             fail("the print file is already open");
             return false;
@@ -456,6 +538,7 @@ namespace spool::print
         for (int n = 1; n <= kMaxCounter; ++n)
         {
             const std::filesystem::path path = partialName(folder, stemUtf8, n);
+#if defined(_WIN32)
             // CREATE_NEW: only a file that does not exist yet. Others may read it while it is written.
             const HANDLE h = CreateFileW(win32Path(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
                                          FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -470,8 +553,26 @@ namespace spool::print
                 continue;
             fail(std::format("could not create {}: {}", utf8FromPath(path), win32Message(e)));
             return false;
+#else
+            // O_EXCL: only a file that does not exist yet.
+            int fd = -1;
+            do
+                fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+            while (fd < 0 && errno == EINTR);
+            if (fd >= 0)
+            {
+                fd_ = fd;
+                partialPath_ = path;
+                break;
+            }
+            const int e = errno;
+            if (e == EEXIST)
+                continue;
+            fail(std::format("could not create {}: {}", utf8FromPath(path), posixMessage(e)));
+            return false;
+#endif
         }
-        if (handle_ == nullptr)
+        if (!isOpen())
         {
             fail(std::format("no free name for {} in {}", stem_, utf8FromPath(folder)));
             return false;
@@ -493,6 +594,7 @@ namespace spool::print
         std::size_t at = 0;
         while (at < bufferFill_)
         {
+#if defined(_WIN32)
             DWORD wrote = 0;
             const auto chunk = static_cast<DWORD>(std::min<std::size_t>(bufferFill_ - at, std::size_t{1} << 30));
             if (!WriteFile(static_cast<HANDLE>(handle_), buffer_.data() + at, chunk, &wrote, nullptr) || wrote == 0)
@@ -501,6 +603,18 @@ namespace spool::print
                 return false;
             }
             at += wrote;
+#else
+            const auto chunk = std::min<std::size_t>(bufferFill_ - at, std::size_t{1} << 30);
+            const ssize_t wrote = ::write(fd_, buffer_.data() + at, chunk);
+            if (wrote < 0 && errno == EINTR)
+                continue;
+            if (wrote <= 0)
+            {
+                fail(std::format("could not write {}: {}", utf8FromPath(partialPath_), posixMessage(wrote < 0 ? errno : EIO)));
+                return false;
+            }
+            at += static_cast<std::size_t>(wrote);
+#endif
         }
         bufferFill_ = 0;
         return true;
@@ -508,7 +622,7 @@ namespace spool::print
 
     bool PrintFile::write(const float* const* channels, int frames)
     {
-        if (handle_ == nullptr)
+        if (!isOpen())
             return false;
         if (frames <= 0)
             return true;
@@ -568,6 +682,21 @@ namespace spool::print
 
     bool PrintFile::writeAt(std::uint64_t offset, std::uint32_t value)
     {
+#if !defined(_WIN32)
+        unsigned char bytes[4];
+        put32(bytes, value);
+        ssize_t wrote = -1;
+        do
+            wrote = ::pwrite(fd_, bytes, 4, static_cast<off_t>(offset));
+        while (wrote < 0 && errno == EINTR);
+        if (wrote != 4)
+        {
+            fail(std::format("could not complete the header of {}: {}", utf8FromPath(partialPath_),
+                             posixMessage(wrote < 0 ? errno : EIO)));
+            return false;
+        }
+        return true;
+#else
         LARGE_INTEGER to{};
         to.QuadPart = static_cast<LONGLONG>(offset);
         unsigned char bytes[4];
@@ -581,11 +710,12 @@ namespace spool::print
             return false;
         }
         return true;
+#endif
     }
 
     bool PrintFile::finish()
     {
-        if (handle_ == nullptr)
+        if (!isOpen())
         {
             fail("the print file is not open");
             return false;
@@ -606,6 +736,7 @@ namespace spool::print
             written = flushBuffer();
         if (written && pad != 0)
             buffer_[bufferFill_++] = 0;
+#if defined(_WIN32)
         if (!written || !flushBuffer() || !writeAt(4, static_cast<std::uint32_t>(riff))
             || (isFloat && !writeAt(46, static_cast<std::uint32_t>(frames_)))
             || !writeAt(header - 4u, static_cast<std::uint32_t>(dataBytes_))
@@ -615,7 +746,39 @@ namespace spool::print
             discard();
             return false;
         }
+#else
+        if (!written || !flushBuffer() || !writeAt(4, static_cast<std::uint32_t>(riff))
+            || (isFloat && !writeAt(46, static_cast<std::uint32_t>(frames_)))
+            || !writeAt(header - 4u, static_cast<std::uint32_t>(dataBytes_)) || !flushToDisk(fd_))
+        {
+            fail(std::format("could not complete {}: {}", utf8FromPath(partialPath_), posixMessage(errno)));
+            discard();
+            return false;
+        }
+#endif
         closeHandle();
+
+#if !defined(_WIN32)
+        // A rename that never replaces (renameNoReplace): EEXIST tries the next counter. POSIX never refuses a rename
+        // because another program has the file open, so nothing is retried.
+        for (int n = 1; n <= kMaxCounter; ++n)
+        {
+            const std::filesystem::path target = finalName(folder_, stem_, n);
+            const int e = renameNoReplace(partialPath_, target);
+            if (e == 0)
+            {
+                finalPath_ = target;
+                flushFolder(folder_);
+                return true;
+            }
+            if (e == EEXIST)
+                continue;
+            // The audio is complete in the partial, which is kept.
+            fail(std::format("the print is complete but could not be renamed from {}: {}", utf8FromPath(partialPath_),
+                             posixMessage(e)));
+            return false;
+        }
+#else
 
         // MoveFileEx without MOVEFILE_REPLACE_EXISTING fails on a name that exists: the next counter is tried.
         // A scanner that has just opened the new file can refuse a rename for a moment: retried.
@@ -643,13 +806,14 @@ namespace spool::print
                 return false;
             }
         }
+#endif
         fail(std::format("no free name for {} in {}", stem_, utf8FromPath(folder_)));
         return false;
     }
 
     void PrintFile::abandon()
     {
-        if (handle_ == nullptr)
+        if (!isOpen())
             return;
         // What was written stays; the sizes stay placeholders.
         flushBuffer();
@@ -660,7 +824,11 @@ namespace spool::print
     {
         closeHandle();
         if (!partialPath_.empty() && finalPath_.empty())
+#if defined(_WIN32)
             DeleteFileW(win32Path(partialPath_).c_str());
+#else
+            ::unlink(partialPath_.c_str());
+#endif
     }
 
     // ---- partials ----

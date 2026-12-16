@@ -23,8 +23,9 @@
 //   - outputFrames, checkRate, decideInt24: the length rule, the refusals and the 24-bit rule.
 //
 // Everything here runs on the caller's thread and none of it is for the audio thread: the print writer is a
-// worker (6.11). The file functions use the Win32 API, which gives "create only if new" and "rename only if
-// the target does not exist", the two guarantees std::filesystem lacks.
+// worker (6.11). The file functions use the Win32 API on Windows and POSIX calls elsewhere (O_EXCL, and on macOS
+// renamex_np with RENAME_EXCL), which give "create only if new" and "rename only if the target does not exist",
+// the two guarantees std::filesystem lacks.
 
 namespace spool::print
 {
@@ -251,7 +252,11 @@ namespace spool::print
         void abandon();
         void discard();
 
+#if defined(_WIN32)
         [[nodiscard]] bool isOpen() const noexcept { return handle_ != nullptr; }
+#else
+        [[nodiscard]] bool isOpen() const noexcept { return fd_ >= 0; }
+#endif
         [[nodiscard]] const std::filesystem::path& partialPath() const noexcept { return partialPath_; }
         [[nodiscard]] const std::filesystem::path& finalPath() const noexcept { return finalPath_; }
         [[nodiscard]] std::int64_t framesWritten() const noexcept { return frames_; }
@@ -270,7 +275,11 @@ namespace spool::print
         void closeHandle() noexcept;
         void fail(std::string message);
 
+#if defined(_WIN32)
         void* handle_ = nullptr;  // a Win32 HANDLE
+#else
+        int fd_ = -1;             // a file descriptor
+#endif
         WavSpec spec_{};
         std::string stem_;
         std::filesystem::path folder_;
