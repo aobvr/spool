@@ -46,7 +46,8 @@ exe_sha256 = a46eca0aae6e8b7792dde0580b766f948fba5fb58fca8127078f7374573af6d5
 
 [pluginval]
 # pluginval 2.0.0 beta 3, the release tools.lock pins for Windows. sha256 is the digest GitHub
-# publishes for the asset. exe_sha256 is the program inside the app bundle; tools/pluginval.sh
+# publishes for the asset. exe_sha256 is the program inside the app bundle (a universal x86_64 and
+# arm64 binary, signed by Tracktion), recorded at the first fetch on 2026-12-16; tools/pluginval.sh
 # checks it before every run and refuses any other copy.
 version    = 2.0.0-beta3
 tag        = v2.0.0-beta3
@@ -55,4 +56,4 @@ url        = https://github.com/Tracktion/pluginval/releases/download/v2.0.0-bet
 size       = 12798184
 sha256     = d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd78d84ac3
 exe        = pluginval.app/Contents/MacOS/pluginval
-exe_sha256 = PENDING
+exe_sha256 = bd79aad658f873b9c3279c1b427658b5c76e3c7a3410b03a4a0c443dea4387a1

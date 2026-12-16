@@ -20,8 +20,40 @@
 # Without it the pluginval tests fail and say so. The GUI run (tools\pluginval.ps1 -WithGui) is not
 # here: it opens windows on the desktop and is run by hand once per milestone (DESIGN 13.7).
 
-if(APPLE)
-  message(STATUS "Spool: tests/validation is not ported to macOS yet")
+if(NOT WIN32)
+  # macOS: Steinberg's validator runs straight from ctest, and pluginval through tools/pluginval.sh with the pinned
+  # macOS build (tools/tools-macos.lock; tools/fetch-tools.sh pluginval fetches it). Without it the pluginval tests
+  # fail and say so, as on Windows. The PowerShell runners' self-test and its stand-in pluginval are Windows-only.
+  spool_add_vst3sdk()
+  if(TARGET validator)
+    add_custom_target(spool_validation_tools ALL)
+    add_dependencies(spool_validation_tools validator)
+  endif()
+  foreach(_pair IN ITEMS "Deck;SpoolDeck_VST3" "Host;SpoolHost_VST3")
+    list(GET _pair 0 _kind)
+    list(GET _pair 1 _target)
+    if(NOT TARGET ${_target})
+      continue()
+    endif()
+    string(TOLOWER "${_kind}" _name)
+    if(TARGET validator)
+      add_test(NAME validator.${_name}
+        COMMAND "$<TARGET_FILE:validator>" -e
+                "$<TARGET_GENEX_EVAL:${_target},$<TARGET_PROPERTY:${_target},JUCE_PLUGIN_ARTEFACT_FILE>>")
+      set_tests_properties(validator.${_name} PROPERTIES
+        LABELS validator
+        TIMEOUT 1200
+        ENVIRONMENT "SPOOL_LOG_DIR=${CMAKE_BINARY_DIR}/validation/validator-${_kind}/logs")
+    endif()
+    add_test(NAME pluginval.${_name}
+      COMMAND "${PROJECT_SOURCE_DIR}/tools/pluginval.sh" --build-dir "${CMAKE_BINARY_DIR}" --plugin ${_kind}
+              --strictness 10 --quiet)
+    set_tests_properties(pluginval.${_name} PROPERTIES
+      LABELS pluginval
+      TIMEOUT 2400
+      ENVIRONMENT "SPOOL_LOG_DIR=${CMAKE_BINARY_DIR}/validation/pluginval-${_kind}/logs")
+  endforeach()
+  message(STATUS "Spool: validation.selftest (the PowerShell runners' self-test) is not added on this platform")
   return()
 endif()
 
