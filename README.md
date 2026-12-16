@@ -233,7 +233,7 @@ Not on macOS yet:
 - the probe, the benches and the FL render checks (`fl-checks.ps1` and FL's command-line render);
 - the PowerShell installer and validation self-tests;
 - system notifications: a notification is a log line there, and the window's export tile still shows PRINT INCOMPLETE;
-- the project name from FL's window title, so a print is not named after the project by itself;
+- the project name from FL's window title, so a print is not named after the project by itself: type it in the Print tab's project field, whose tooltip says so;
 - signing for other Macs. A local build carries an ad-hoc signature, made after the build writes the bundle's `moduleinfo.json`, which is enough on the Mac that built it. A build for other Macs needs a Developer ID signature and notarisation.
 
 ## Tests
@@ -253,7 +253,7 @@ tools\test.cmd dev core
 
 The first line runs everything except benchmarks and stress runs. The second runs one label: `core`, `deck`, `fakehost-deck`, `fakehost-self`, `validator`, `pluginval`, `install`, `flchecks`, `probe` or `bench`.
 
-On macOS it is `tools/fetch-tools.sh pluginval` once, then `tools/test.sh dev` or `tools/test.sh dev core`. There the labels are `core`, `deck`, `fakehost-deck`, `fakehost-self`, `validator`, `pluginval` and `flchecks` (print parity only). The fake host's FL-flavoured program is `OsxFLFakeHost`, the name JUCE takes for FL on macOS.
+On macOS it is `tools/fetch-tools.sh pluginval` once, then `tools/test.sh dev` or `tools/test.sh dev core`. There the labels are `core`, `deck`, `fakehost-deck`, `fakehost-self`, `validator`, `pluginval` and `flchecks` (print parity only), and `validator` also checks the built bundle's signature and that it exports only the VST3 entry points (`bundle.deck`). The fake host's FL-flavoured program is `OsxFLFakeHost`, the name JUCE takes for FL on macOS.
 
 - **Unit tests** for the engine, with libsamplerate as a reference converter.
 - **A fake host** ([`tests/fakehost`](tests/fakehost/README.md)): a scripted raw-VST3 host that loads the built plugin the way FL does and controls every call. It replays FL-like blocks, including empty and one-sample ones, loops, seeks and offline renders, and makes state calls from other threads.
