@@ -1,11 +1,11 @@
 # installer.silent (installer/CMakeLists.txt): the built installer run without its window, as a script would.
 #
-#   cmake -D PROGRAM=<installer> -D MANIFEST=<manifest.txt> -D WORK=<folder> -P silent_run.cmake
+#   cmake -D PROGRAM=<installer> -D MANIFEST=<manifest.txt> -D WORK=<folder> -D PRODUCT=<name> -P silent_run.cmake
 #
-# Installs into WORK/VST3/Spool with a record file (so the real uninstall key and Apps list are never touched), checks
+# Installs into WORK/VST3/<PRODUCT> with a record file (so the real uninstall key and Apps list are never touched), checks
 # every file against the manifest, installs again over it, removes it, and checks the exit codes and what is left.
 
-foreach(var PROGRAM MANIFEST WORK)
+foreach(var PROGRAM MANIFEST WORK PRODUCT)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "silent_run.cmake: -D ${var}=... is missing")
   endif()
@@ -13,7 +13,7 @@ endforeach()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
-set(folder "${WORK}/VST3/Spool")
+set(folder "${WORK}/VST3/${PRODUCT}")
 set(record "${WORK}/record.json")
 
 function(run expected)
@@ -47,7 +47,8 @@ function(check_installed)
   endif()
 endfunction()
 
-run(2 --silent --dest relative/path)                      # a usage error changes nothing
+run(2 --silent --dest relative/path)                      # usage errors change nothing
+run(2 --dest "${folder}" --record-file "${record}")         # --record-file only with --silent
 if(EXISTS "${folder}")
   message(FATAL_ERROR "a usage error made ${folder}")
 endif()

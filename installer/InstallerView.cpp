@@ -90,6 +90,18 @@ namespace spool::installer
             return program.upToFirstOccurrenceOf(" (", false, false);
         }
 
+        // Whether version a (x.y.z) is later than b.
+        bool newerThan(const juce::String& a, const juce::String& b)
+        {
+            const auto parts = [](const juce::String& v) { return juce::StringArray::fromTokens(v, ".", {}); };
+            const juce::StringArray x = parts(a);
+            const juce::StringArray y = parts(b);
+            for (int i = 0; i < juce::jmax(x.size(), y.size()); ++i)
+                if (x[i].getIntValue() != y[i].getIntValue())
+                    return x[i].getIntValue() > y[i].getIntValue();
+            return false;
+        }
+
         juce::String installedSentence(const Session& session)
         {
             const Found& found = session.found();
@@ -101,6 +113,9 @@ namespace spool::installer
             if (version == product.version)
                 return product.pluginName + " " + version + " is already installed in " + where.getFullPathName()
                        + ". Installing again puts in a fresh copy.";
+            if (version != "?" && newerThan(version, product.version))
+                return product.pluginName + " " + version + " is installed in " + where.getFullPathName()
+                       + ", newer than this installer's " + product.version + ". Installing puts the older version back.";
             const juce::String what = version == "?" ? "An earlier " + product.pluginName : product.pluginName + " " + version;
             return what + " is installed in " + where.getFullPathName() + ". Installing replaces it with " + product.version
                    + "; your settings and prints stay.";
@@ -368,7 +383,7 @@ namespace spool::installer
                 if (const juce::File from = session.movingFrom(); from != juce::File())
                     say("The copy in " + from.getFullPathName() + " is removed once the new one is in.", tokens::steel, 6.0f);
                 if (session.permissionError().isNotEmpty())
-                    say(session.permissionError() + " Press Install to ask again, or choose a folder you can write to.",
+                    say(session.permissionError() + " Choose a folder you can write to, or press Install to try again.",
                         tokens::red, 6.0f);
                 else if (session.folderNeedsPermission())
                     say("Windows will ask for permission to write here.", tokens::steel, 6.0f);

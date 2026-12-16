@@ -77,16 +77,14 @@ namespace spool::installer
 
             Target target(const juce::File& folder) override
             {
+                // An elevated run installs for the computer (HKLM, Program Files), any other for the user (HKCU,
+                // %LOCALAPPDATA%\Programs). An install recorded in the other scope is found too, and moves.
                 const bool machine = platform::isElevated();
                 Target target;
                 target.folder = folder;
-                // The store that holds the install already, so moving or removing it updates that record; else the
-                // one for this run's scope.
-                target.records = platform::recordStore(product, false);
+                target.records = platform::recordStore(product, machine);
                #if JUCE_WINDOWS
-                if (!target.records->read().has_value())
-                    if (auto computers = platform::recordStore(product, true); computers->read().has_value() || machine)
-                        target.records = computers;
+                target.otherRecords = platform::recordStore(product, !machine);
                #endif
                 target.uninstallerFolder = platform::uninstallerFolder(product, machine);
                 target.uninstallerSource = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
@@ -256,7 +254,12 @@ namespace spool::installer
             return;
         }
         if (!system->canWrite(chosenFolder))
+        {
+            permissionProblem = "This folder cannot be written to.";
+            current = Screen::Folder;
+            changed();
             return;
+        }
         start(Job::Install);
     }
 

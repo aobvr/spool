@@ -104,6 +104,9 @@ namespace spool::installer
     {
         juce::File folder;                     // where the bundles go, or are removed from
         std::shared_ptr<RecordStore> records;  // where the install is recorded
+        // Windows: the other scope's store (HKLM when records is HKCU, or the other way round). An install recorded
+        // there is found too; installing moves its record into `records`, removing erases it where it is.
+        std::shared_ptr<RecordStore> otherRecords;
         juce::File uninstallerFolder;          // Windows: where the uninstaller is copied; none: no copy
         juce::File uninstallerSource;          // the program copied there (this one)
         LoadedCheck loadedBy;

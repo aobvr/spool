@@ -4,6 +4,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <memory>
+
 // What the installer needs from Windows or macOS (docs/design/installer.md). Platform.cpp holds both, by #if.
 namespace spool::installer::platform
 {
@@ -43,6 +45,26 @@ namespace spool::installer::platform
     // computer. None on macOS.
     [[nodiscard]] juce::File uninstallerFolder(const Product& product, bool machine);
 
-    // The folder of the plugins' logs (%LOCALAPPDATA%\Spool\logs, ~/Library/Logs/Spool), or SPOOL_LOG_DIR.
+    // The folder of the plugins' logs (%LOCALAPPDATA%\Spool\logs, ~/Library/Logs/Spool), or SPOOL_LOG_DIR (never
+    // when elevated: an elevated run takes no paths from the environment).
     [[nodiscard]] juce::File logFolder();
+
+    // One run at a time in a folder, shared with tools\install.ps1: on Windows the named mutex
+    // Local\SpoolInstall-<first 8 bytes of the SHA-256 of the lower-case full path, in hex>, as its
+    // Get-SpoolInstallLockName makes it; on macOS flock() on a file of that name in the temporary folder. Not waited for: held()
+    // is false when another run has it.
+    class FolderLock
+    {
+    public:
+        explicit FolderLock(const juce::File& folder);
+        ~FolderLock();
+        FolderLock(const FolderLock&) = delete;
+        FolderLock& operator=(const FolderLock&) = delete;
+        [[nodiscard]] bool held() const noexcept;
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl;
+    };
+    [[nodiscard]] juce::String folderLockName(const juce::File& folder);
 }

@@ -32,16 +32,19 @@ The same as the development installs:
 - **A scanner never meets a half-copied bundle.** Each bundle is unpacked beside its place under a temporary name, checked, and only then renamed in; the old one is renamed aside first and deleted once the new one is in. If a rename fails, the old one is put back.
 - **Every byte is checked.** The build records each file's SHA-256 in a manifest carried with the payload; each unpacked file is read back from the disk and compared before anything is renamed. macOS also runs `codesign --verify --strict` on the bundle.
 - **User data is never touched**: settings, logs and prints stay on install, update and remove.
+- **One run at a time per folder**, and the same lock as `install.ps1` (the named mutex `Local\SpoolInstall-<hash of the path>` on Windows, `flock` on macOS), so a second installer or the script waits its turn instead of clearing the first one's temporary folders.
+- **Nothing outside its own files is deleted.** A folder at or inside a `.vst3` bundle is refused. Only an interrupted run's own leftovers (`<bundle>.tmp-<id>` and `<bundle>.old-<id>`, the id ten hex digits) are cleared. An emptied folder is deleted only if it is the product's own (`Spool`) and not a link. A moved install's old copy is left alone when it is the new copy by another path (a junction). The record is a registry key or a file that other programs of the user could edit, and an elevated run acts on it, so only the bundle names the installer itself carries are taken from it, and the recorded uninstaller is deleted only at the path an install puts it.
+- **A retired bundle's module is renamed before it is deleted**, as `install.ps1` does, so one that will not delete leaves no loadable `.vst3` file.
 
 ## Where it installs
 
-- **Windows:** default `%CommonProgramFiles%\VST3\Spool`, the folder FL Studio and Live search. If an install is registered (below) its folder is the default. When the folder can be written without elevation (as on a PC whose VST3 folder is a writable junction), nothing asks for permission and the install is the user's own; otherwise the installer starts itself again elevated, the system asks, and the install is the computer's.
+- **Windows:** default `%CommonProgramFiles%\VST3\Spool`, the folder FL Studio and Live search. If an install is registered (below) its folder is the default. When the folder can be written without elevation (as on a PC whose VST3 folder is a writable junction), nothing asks for permission and the install is the user's own; otherwise the installer starts itself again elevated, the system asks, and the install is the computer's (HKLM, Program Files). An install recorded for the user and then installed for the computer moves: its user record and uninstaller go.
 - **macOS:** default `~/Library/Audio/Plug-Ins/VST3/Spool`, which FL Studio and Live search; no password. Another folder may be chosen if it can be written.
 
 ## Removing it
 
 - **Windows:** the install copies the installer to `%LOCALAPPDATA%\Programs\Spool\Uninstall Spool.exe` (or `%ProgramFiles%\Spool\` for the computer's install) and registers it under `Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool` in HKCU (or HKLM), so Spool shows in Settings > Apps with its version and size. Removing deletes the bundles it installed, the folder if it is then empty, the registration and the uninstaller itself.
-- **macOS:** opening the installer again offers Remove. The install records its folder and version in `~/Library/Application Support/Spool/install.json`.
+- **macOS:** opening the installer again offers Remove. The install records its folder and version in `~/Library/Application Support/Spool/installer/<name>.json`.
 
 The development identity builds an installer too ("Spool Dev", into the `Spool Dev` folder, registered as "Spool Dev"), so the tests exercise the same program the release ships.
 

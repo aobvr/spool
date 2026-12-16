@@ -153,6 +153,7 @@ if(installer_test_sources)
 
   add_test(NAME installer.silent
     COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:SpoolInstaller>" "-DMANIFEST=${payload_manifest}"
+            "-DPRODUCT=${installer_product}"
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/installer-test-out/silent"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/silent_run.cmake")
   set_tests_properties(installer.silent PROPERTIES LABELS installer TIMEOUT 300

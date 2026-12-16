@@ -10,6 +10,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <future>
+#include <thread>
+
 using namespace spool::installer;
 using namespace spool::installer::test;
 
@@ -215,8 +218,8 @@ TEST_CASE("install: into another folder moves the install, removing the copy in 
     const auto payload = buildPayload();
     const juce::String bundle = payload->bundles()[0];
     const juce::File root = freshFolder("install-move");
-    const juce::File first = root.getChildFile("first/Spool");
-    const juce::File second = root.getChildFile("second/Spool");
+    const juce::File first = root.getChildFile("first").getChildFile(productFolder());
+    const juce::File second = root.getChildFile("second").getChildFile(productFolder());
     const juce::File record = root.getChildFile("move.json");
 
     REQUIRE(install(*payload, Product::thisBuild(), targetFor(first, record), {}).result == Result::Done);
@@ -244,7 +247,7 @@ TEST_CASE("remove: deletes the bundles and the record, and the folder only when 
     const auto payload = buildPayload();
     const juce::String bundle = payload->bundles()[0];
     const juce::File root = freshFolder("remove");
-    const juce::File folder = root.getChildFile("Spool");
+    const juce::File folder = root.getChildFile(productFolder());
     const Target target = targetFor(folder, root.getChildFile("remove.json"));
     REQUIRE(install(*payload, Product::thisBuild(), target, {}).result == Result::Done);
 
@@ -391,4 +394,198 @@ TEST_CASE("loaded check: a module another program maps is found, by that program
     for (int i = 0; i < 50 && !platform::loadedCheck()({module}).isEmpty(); ++i)
         juce::Thread::sleep(100);
     CHECK(platform::loadedCheck()({module}).isEmpty());
+}
+
+TEST_CASE("remove: a record that names other folders or files is not obeyed", "[installer]")
+{
+    // A record is a file or registry key other programs of the user can write; an elevated uninstaller acts on it.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File root = freshFolder("remove-untrusted");
+    const juce::File folder = root.getChildFile("VST3/Spool");
+    const Target target = targetFor(folder, root.getChildFile("untrusted.json"));
+    REQUIRE(install(*payload, Product::thisBuild(), target, {}).result == Result::Done);
+
+    // Things the record will name, which must survive.
+    const juce::File precious = root.getChildFile("VST3/Precious");
+    REQUIRE(precious.createDirectory());
+    REQUIRE(precious.getChildFile("keep.txt").replaceWithText("keep"));
+    REQUIRE(folder.getChildFile("Other.vst3/Contents").createDirectory());
+    REQUIRE(root.getChildFile("elsewhere").createDirectory());
+    const juce::File planted = root.getChildFile("elsewhere").getChildFile(Product::thisBuild().uninstallerFileName());
+    REQUIRE(planted.replaceWithText("not an uninstaller"));
+
+    InstallRecord forged = *target.records->read();
+    forged.bundles = {"..\\Precious", "../Precious", "Other.vst3", bundle};
+    forged.uninstaller = planted;
+    juce::String error;
+    REQUIRE(target.records->write(forged, Product::thisBuild(), error));
+
+    const Outcome outcome = remove(*payload, Product::thisBuild(), target, {});
+    INFO(outcome.message.toStdString());
+    REQUIRE(outcome.result == Result::Done);
+    CHECK(!folder.getChildFile(bundle).exists());
+    CHECK(precious.getChildFile("keep.txt").existsAsFile());
+    CHECK(folder.getChildFile("Other.vst3").isDirectory());
+    CHECK(planted.existsAsFile());
+    CHECK(outcome.cautions.joinIntoString(" ").contains("Left "));
+}
+
+TEST_CASE("install: a folder at or inside a bundle is refused, changing nothing", "[installer]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File root = freshFolder("install-nested");
+    const juce::File folder = root.getChildFile(productFolder());
+    const juce::File record = root.getChildFile("nested.json");
+    REQUIRE(install(*payload, Product::thisBuild(), targetFor(folder, record), {}).result == Result::Done);
+
+    for (const juce::File& inside : {folder.getChildFile(bundle), folder.getChildFile(bundle).getChildFile("Contents")})
+    {
+        const Outcome outcome = install(*payload, Product::thisBuild(), targetFor(inside, record), {});
+        INFO(outcome.message.toStdString());
+        CHECK(outcome.result == Result::Failed);
+        CHECK(outcome.message.contains("inside the plug-in bundle"));
+        requireInstalled(*payload, folder);
+        CHECK(fileRecordStore(record)->read()->folder == folder);
+    }
+}
+
+TEST_CASE("install: the recorded folder reached by another path is the same folder, and its new copy stays",
+          "[installer]")
+{
+    // The record names the folder through a link (this PC's VST3 folder is a junction), and the folder is not there
+    // yet. Once the install makes it, the "previous" copy is the new one: it must not be removed as a moved install.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File root = freshFolder("install-alias");
+    const juce::File real = root.getChildFile("real");
+    const juce::File alias = root.getChildFile("alias");
+    REQUIRE(real.createDirectory());
+    REQUIRE(makeLink(alias, real));
+    const juce::File record = root.getChildFile("alias.json");
+    InstallRecord earlier;
+    earlier.version = "0.1.0";
+    earlier.folder = alias.getChildFile(productFolder());
+    earlier.bundles = {bundle};
+    juce::String error;
+    REQUIRE(fileRecordStore(record)->write(earlier, Product::thisBuild(), error));
+
+    const juce::File folder = real.getChildFile(productFolder());
+    const Outcome outcome = install(*payload, Product::thisBuild(), targetFor(folder, record), {});
+    INFO(outcome.message.toStdString());
+    REQUIRE(outcome.result == Result::Done);
+    requireInstalled(*payload, folder);
+    CHECK(fileRecordStore(record)->read()->folder == folder);
+    alias.deleteFile();  // the link only
+}
+
+TEST_CASE("install: a link where the bundle goes is refused as a failure, not as a program holding it", "[installer]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File root = freshFolder("install-link");
+    const juce::File elsewhere = root.getChildFile("elsewhere");
+    REQUIRE(elsewhere.createDirectory());
+    REQUIRE(elsewhere.getChildFile("keep.txt").replaceWithText("keep"));
+    const juce::File folder = root.getChildFile(productFolder());
+    REQUIRE(folder.createDirectory());
+    REQUIRE(makeLink(folder.getChildFile(bundle), elsewhere));
+
+    const Outcome outcome = install(*payload, Product::thisBuild(), targetFor(folder, root.getChildFile("link.json")), {});
+    CHECK(outcome.result == Result::Failed);
+    CHECK(outcome.programs.isEmpty());
+    CHECK(outcome.message.contains("is a link"));
+    CHECK(elsewhere.getChildFile("keep.txt").existsAsFile());
+    folder.getChildFile(bundle).deleteFile();  // the link only
+}
+
+TEST_CASE("install: another run in the same folder makes this one wait its turn, changing nothing", "[installer]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::File root = freshFolder("install-locked");
+    const juce::File folder = root.getChildFile(productFolder());
+    const Target target = targetFor(folder, root.getChildFile("locked.json"));
+
+    std::promise<void> taken;
+    std::promise<void> letGo;
+    std::thread other([&] {
+        const spool::installer::platform::FolderLock lock(folder);
+        REQUIRE(lock.held());
+        taken.set_value();
+        letGo.get_future().wait();
+    });
+    taken.get_future().wait();
+    const Outcome outcome = install(*payload, Product::thisBuild(), target, {});
+    letGo.set_value();
+    other.join();
+    CHECK(outcome.result == Result::Failed);
+    CHECK(outcome.message.contains("Another installer"));
+    CHECK(!folder.exists());
+
+    REQUIRE(install(*payload, Product::thisBuild(), target, {}).result == Result::Done);
+    CHECK(spool::installer::platform::folderLockName(folder).startsWith("SpoolInstall-"));
+    CHECK(spool::installer::platform::folderLockName(folder).length() == 13 + 16);
+}
+
+TEST_CASE("install: only an interrupted run's own leftovers are cleared, never a folder of the user's", "[installer]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File folder = freshFolder("install-leftovers-mine");
+    makeOldBundle(folder, bundle + ".old-mine", "0.0.1");
+    makeOldBundle(folder, bundle + ".old-0123456789", "0.0.2");
+    REQUIRE(install(*payload, Product::thisBuild(), targetFor(folder, folder.getSiblingFile("mine.json")), {}).result
+            == Result::Done);
+    juce::StringArray expected{bundle, bundle + ".old-mine"};
+    expected.sort(true);
+    CHECK(namesIn(folder) == expected);
+}
+
+TEST_CASE("remove: the folder goes only if it is the product's own and empty", "[installer]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::File root = freshFolder("remove-keep-folder");
+    const juce::File folder = root.getChildFile("VST3");  // a VST3 folder chosen as it is
+    const Target target = targetFor(folder, root.getChildFile("keep-folder.json"));
+    REQUIRE(install(*payload, Product::thisBuild(), target, {}).result == Result::Done);
+    REQUIRE(remove(*payload, Product::thisBuild(), target, {}).result == Result::Done);
+    CHECK(folder.isDirectory());
+    CHECK(namesIn(folder).isEmpty());
+}
+
+TEST_CASE("install: an install recorded in the other scope moves into this one", "[installer]")
+{
+    // Windows keeps the user's installs in HKCU and the computer's in HKLM; an elevated run finds the user's record,
+    // installs for the computer, and the user's record and its copy go.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const auto payload = buildPayload();
+    const juce::String bundle = payload->bundles()[0];
+    const juce::File root = freshFolder("install-scope");
+    const juce::File users = root.getChildFile("user").getChildFile(productFolder());
+    const juce::File computers = root.getChildFile("computer").getChildFile(productFolder());
+    const juce::File userRecord = root.getChildFile("user.json");
+    const juce::File computerRecord = root.getChildFile("computer.json");
+    REQUIRE(install(*payload, Product::thisBuild(), targetFor(users, userRecord), {}).result == Result::Done);
+
+    Target elevated = targetFor(computers, computerRecord);
+    elevated.otherRecords = fileRecordStore(userRecord);
+    const Outcome outcome = install(*payload, Product::thisBuild(), elevated, {});
+    INFO(outcome.message.toStdString());
+    REQUIRE(outcome.result == Result::Done);
+    requireInstalled(*payload, computers);
+    CHECK(!users.exists());
+    CHECK(!userRecord.exists());
+    CHECK(fileRecordStore(computerRecord)->read()->folder == computers);
+
+    REQUIRE(remove(*payload, Product::thisBuild(), elevated, {}).result == Result::Done);
+    CHECK(!computers.exists());
+    CHECK(!computerRecord.exists());
 }

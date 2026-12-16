@@ -535,12 +535,19 @@ namespace spool::installer
             juce::Array<juce::File> found;
             if (!folder.isDirectory())
                 return found;
+            // Exactly the names a run gives them (runId: ten lower-case hex digits); "Spool Deck.vst3.old-mine" is
+            // somebody's own and stays.
             for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findDirectories))
             {
                 const juce::String name = entry.getFile().getFileName();
                 for (const auto& bundle : bundles)
-                    if (name.startsWith(bundle + ".tmp-") || name.startsWith(bundle + ".old-"))
-                        found.add(entry.getFile());
+                    for (const char* kind : {".tmp-", ".old-"})
+                        if (name.startsWith(bundle + kind))
+                        {
+                            const juce::String id = name.substring(bundle.length() + 5);
+                            if (id.length() == 10 && id.containsOnly("0123456789abcdef") && !entry.getFile().isSymbolicLink())
+                                found.add(entry.getFile());
+                        }
             }
             return found;
         }
@@ -610,6 +617,21 @@ namespace spool::installer
             return true;
         }
 
+        // A bundle renamed aside (<name>.old-<id>) is deleted. Its Windows module is renamed first (as install.ps1's
+        // Remove-RetiredBundle does), so if the folder will not go a scanner still finds no .vst3 file in it.
+        bool retire(const juce::File& aside)
+        {
+            const juce::File contents = aside.getChildFile("Contents");
+            const juce::File binaries = contents.getChildFile("x86_64-win");
+            if (!aside.isSymbolicLink() && !contents.isSymbolicLink() && !binaries.isSymbolicLink() && binaries.isDirectory())
+                for (const auto& entry : juce::RangedDirectoryIterator(binaries, false, "*.vst3", juce::File::findFiles))
+                {
+                    juce::String ignored;
+                    renameOnly(entry.getFile(), entry.getFile().getSiblingFile(entry.getFile().getFileName() + ".old"), ignored);
+                }
+            return aside.deleteRecursively();
+        }
+
         // Renames `bundle` aside and deletes it; a bundle that will not delete stays as <name>.old-<id>, a caution.
         bool removeBundle(const juce::File& bundle, const juce::String& id, const Target& target, Outcome& outcome,
                           juce::String& error)
@@ -622,9 +644,89 @@ namespace spool::installer
             }
             if (!renameOnly(bundle, old, error))
                 return false;
-            if (!allowed(target, "delete " + old.getFileName()) || !old.deleteRecursively())
+            if (!allowed(target, "delete " + old.getFileName()) || !retire(old))
                 outcome.cautions.add("Could not delete " + old.getFullPathName() + "; delete it by hand.");
             return true;
+        }
+
+        // A record is a registry key or a file that other programs of the same user can write, and an elevated
+        // uninstaller acts on it, so nothing in it is taken on trust. Only bundle names this installer carries are
+        // used: one path component ending in .vst3, no separators, no "..".
+        juce::StringArray trustedBundles(const juce::StringArray& recorded, const Payload& payload)
+        {
+            const juce::StringArray carried = payload.bundles();
+            juce::StringArray names;
+            for (const auto& name : recorded)
+                if (name.endsWithIgnoreCase(".vst3") && !name.containsAnyOf("/\\:") && name != ".." && name != "."
+                    && carried.contains(name))
+                    names.addIfNotAlreadyThere(name);
+            return names.isEmpty() ? carried : names;
+        }
+
+        // The recorded uninstaller is deleted only where an install puts it: <uninstaller folder>\<Uninstall name>.exe,
+        // for the user's install or the computer's (or the folder this run was given).
+        bool trustedUninstaller(const juce::File& program, const Product& product, const Target& target)
+        {
+            const juce::String name = product.uninstallerFileName();
+            for (const juce::File& folder : {target.uninstallerFolder, platform::uninstallerFolder(product, false),
+                                             platform::uninstallerFolder(product, true)})
+                if (folder != juce::File() && program == folder.getChildFile(name))
+                    return true;
+            return false;
+        }
+
+        // Deletes a folder the installer made, once it is empty: only one named for the product (never the VST3 folder
+        // itself, never a link or junction), and only when it can be listed and holds nothing.
+        void deleteIfEmpty(const juce::File& folder, const Product& product)
+        {
+            // (A junction would go even with files behind it, hence the link test; a folder with anything in it never
+            // goes, since only an empty one can be deleted without deleting what is in it.)
+            if (folder.getFileName() == product.name && folder.isDirectory() && !folder.isSymbolicLink()
+                && folder.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0)
+                folder.deleteFile();
+        }
+
+        // A folder at or inside a plug-in bundle: installing there would nest one bundle in another.
+        juce::File enclosingBundle(const juce::File& folder)
+        {
+            for (juce::File at = folder; at.getParentDirectory() != at; at = at.getParentDirectory())
+                if (at.getFileName().endsWithIgnoreCase(".vst3"))
+                    return at;
+            return {};
+        }
+
+        // The recorded install: this run's store first, then the other scope's (Windows: HKCU and HKLM).
+        struct Recorded
+        {
+            std::optional<InstallRecord> record;
+            RecordStore* store = nullptr;
+        };
+        Recorded findRecord(const Target& target)
+        {
+            for (RecordStore* store : {target.records.get(), target.otherRecords.get()})
+                if (store != nullptr)
+                    if (auto record = store->read(); record.has_value())
+                        return {std::move(record), store};
+            return {};
+        }
+
+        // Deletes an uninstaller a record named, when an install put it there and it is not this program.
+        void deleteUninstaller(const juce::File& program, const Product& product, const Target& target, Outcome& outcome)
+        {
+            if (program == juce::File() || !program.existsAsFile())
+                return;
+            if (!trustedUninstaller(program, product, target))
+            {
+                outcome.cautions.add("Left " + program.getFullPathName()
+                                     + " alone: the record names it, but an install never puts the uninstaller there.");
+                return;
+            }
+            if (!program.deleteFile())
+            {
+                outcome.cautions.add("Could not delete " + program.getFullPathName() + ".");
+                return;
+            }
+            deleteIfEmpty(program.getParentDirectory(), product);
         }
     }
 
@@ -635,25 +737,31 @@ namespace spool::installer
         const juce::File folder = target.folder;
         const juce::StringArray bundles = payload.bundles();
         if (!juce::File::isAbsolutePath(folder.getFullPathName()) || folder.existsAsFile())
-            return failure(folder.getFullPathName() + " is not a folder.");
+            return failure(folder.getFullPathName() + " is not a folder. Nothing was changed.");
+        if (const juce::File inside = enclosingBundle(folder); inside != juce::File())
+            return failure(folder.getFullPathName() + " is inside the plug-in bundle " + inside.getFileName()
+                           + ". Choose the folder that holds the bundles. Nothing was changed.");
 
-        const std::optional<InstallRecord> record = target.records ? target.records->read() : std::nullopt;
+        const platform::FolderLock lock(folder);
+        if (!lock.held())
+            return failure("Another installer is working in " + folder.getFullPathName()
+                           + ". Let it finish, then try again. Nothing was changed.");
+
+        const Recorded recorded = findRecord(target);
+        const std::optional<InstallRecord>& record = recorded.record;
         juce::File previous;
         juce::StringArray previousBundles;
-        if (record.has_value() && record->folder != juce::File() && !platform::sameFolder(record->folder, folder))
+        if (record.has_value() && juce::File::isAbsolutePath(record->folder.getFullPathName())
+            && !platform::sameFolder(record->folder, folder) && enclosingBundle(record->folder) == juce::File())
         {
             previous = record->folder;
-            previousBundles = record->bundles.isEmpty() ? bundles : record->bundles;
+            previousBundles = trustedBundles(record->bundles, payload);
         }
 
         for (const auto& name : bundles)
             if (folder.getChildFile(name).isSymbolicLink())
-            {
-                Outcome outcome = failure(folder.getChildFile(name).getFullPathName()
-                                          + " is a link; the installer never replaces or follows one. Nothing was changed.");
-                outcome.result = Result::Refused;
-                return outcome;
-            }
+                return failure(folder.getChildFile(name).getFullPathName()
+                               + " is a link; the installer never replaces or follows one. Nothing was changed.");
 
         // No program may have anything loaded that this run replaces or removes, here or in the previous folder.
         const juce::Array<juce::File> stale = leftovers(folder, bundles);
@@ -678,8 +786,9 @@ namespace spool::installer
         Outcome outcome;
         juce::String error;
         for (const auto& left : stale)
-            if (!left.deleteRecursively())
+            if (!retire(left))
                 outcome.cautions.add("Could not delete " + left.getFullPathName() + ", left by an earlier run.");
+        const bool folderWasThere = folder.isDirectory();
         if (!folder.createDirectory() && !folder.isDirectory())
             return failure("Cannot create " + folder.getFullPathName() + ". Nothing was changed.");
         meter(Step::Checking, 1.0);
@@ -692,9 +801,12 @@ namespace spool::installer
             const juce::String inside = file.path.fromFirstOccurrenceOf("/", false, false);
             return temporaryOf(bundle).getChildFile(inside + ".part");
         };
+        // Takes away what this run made: its temporary bundles, and the folder if it made it and it is empty again.
         const auto cleanTemporaries = [&] {
             for (const auto& bundle : bundles)
                 temporaryOf(bundle).deleteRecursively();
+            if (!folderWasThere)
+                deleteIfEmpty(folder, product);
         };
 
         juce::int64 done = 0;
@@ -813,27 +925,30 @@ namespace spool::installer
             swapped.push_back(swap);
         }
         for (const auto& swap : swapped)
-            if (swap.aside != juce::File()
-                && (!allowed(target, "delete " + swap.aside.getFileName()) || !swap.aside.deleteRecursively()))
+            if (swap.aside != juce::File() && (!allowed(target, "delete " + swap.aside.getFileName()) || !retire(swap.aside)))
                 outcome.cautions.add("Could not delete the old version in " + swap.aside.getFullPathName()
                                      + "; delete it by hand.");
         meter(Step::Swapping, 0.5);
 
-        // An install moved from another folder: the bundles there go, with the same rename-aside-and-delete.
-        if (previous != juce::File())
+        // An install moved from another folder: the bundles there go, with the same rename-aside-and-delete. Now that
+        // the new bundles exist, a "previous" one that is really one of them (the same folder by another path, through
+        // a junction or link) or that holds the new folder is left alone.
+        if (previous != juce::File() && !platform::sameFolder(previous, folder))
         {
             for (const auto& name : previousBundles)
             {
                 const juce::File old = previous.getChildFile(name);
-                if (old.isDirectory() && !old.isSymbolicLink() && !removeBundle(old, id, target, outcome, error))
+                const juce::File fresh = folder.getChildFile(name);
+                if (!old.isDirectory() || old.isSymbolicLink() || platform::sameFolder(old, fresh) || folder.isAChildOf(old))
+                    continue;
+                if (!removeBundle(old, id, target, outcome, error))
                     outcome.cautions.add(error + " The old copy is still in " + previous.getFullPathName() + ".");
             }
-            if (previous.isDirectory() && previous.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0)
-                previous.deleteFile();
+            deleteIfEmpty(previous, product);
         }
         meter(Step::Swapping, 1.0);
 
-        // The uninstaller and the record.
+        // The uninstaller and the record; an install recorded in the other scope moves into this one.
         meter(Step::Registering, 0.0, "Recording the install");
         InstallRecord installed;
         installed.version = product.version;
@@ -853,7 +968,15 @@ namespace spool::installer
                 installed.bytes += installed.uninstaller.getSize();
         }
         if (target.records && !target.records->write(installed, product, error))
-            outcome.cautions.add(error);
+            outcome.cautions.add(error + " Settings > Apps may not list this install, and a later Remove may not find it.");
+        else
+        {
+            if (record.has_value() && record->uninstaller != installed.uninstaller
+                && record->uninstaller != juce::File::getSpecialLocation(juce::File::currentExecutableFile))
+                deleteUninstaller(record->uninstaller, product, target, outcome);
+            if (recorded.store != nullptr && recorded.store != target.records.get() && !recorded.store->erase(error))
+                outcome.cautions.add(error);
+        }
         meter(Step::Registering, 1.0);
 
         outcome.result = Result::Done;
@@ -865,22 +988,29 @@ namespace spool::installer
     {
         const Meter meter{progress};
         meter(Step::Checking, 0.0);
-        const std::optional<InstallRecord> record = target.records ? target.records->read() : std::nullopt;
+        const Recorded recorded = findRecord(target);
+        const std::optional<InstallRecord>& record = recorded.record;
         const juce::File folder = record.has_value() ? record->folder : target.folder;
+        if (!juce::File::isAbsolutePath(folder.getFullPathName()))
+            return failure("The record names no folder. Nothing was changed.");
+        if (const juce::File inside = enclosingBundle(folder); inside != juce::File())
+            return failure(folder.getFullPathName() + " is inside the plug-in bundle " + inside.getFileName()
+                           + "; the installer never removes from there. Nothing was changed.");
         const juce::StringArray bundles =
-            record.has_value() && !record->bundles.isEmpty() ? record->bundles : payload.bundles();
+            record.has_value() ? trustedBundles(record->bundles, payload) : payload.bundles();
+
+        const platform::FolderLock lock(folder);
+        if (!lock.held())
+            return failure("Another installer is working in " + folder.getFullPathName()
+                           + ". Let it finish, then try again. Nothing was changed.");
 
         juce::StringArray present;
         for (const auto& name : bundles)
         {
             const juce::File bundle = folder.getChildFile(name);
             if (bundle.isSymbolicLink())
-            {
-                Outcome outcome = failure(bundle.getFullPathName()
-                                          + " is a link; the installer never removes or follows one. Nothing was changed.");
-                outcome.result = Result::Refused;
-                return outcome;
-            }
+                return failure(bundle.getFullPathName()
+                               + " is a link; the installer never removes or follows one. Nothing was changed.");
             if (bundle.isDirectory())
                 present.add(name);
         }
@@ -904,29 +1034,19 @@ namespace spool::installer
                                i > 0);
             meter(Step::Removing, static_cast<double>(i + 1) / present.size(), "Removed " + present[i]);
         }
-        if (!present.isEmpty() && folder.isDirectory()
-            && folder.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0)
-            folder.deleteFile();
+        if (!present.isEmpty())
+            deleteIfEmpty(folder, product);
 
         meter(Step::Registering, 0.0, "Removing the record");
         if (record.has_value() && record->uninstaller != juce::File())
         {
             const juce::File self = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
             if (record->uninstaller == self)
-                outcome.removedRunningUninstaller = true;
-            else if (record->uninstaller.existsAsFile())
-            {
-                if (record->uninstaller.deleteFile())
-                {
-                    const juce::File parent = record->uninstaller.getParentDirectory();
-                    if (parent.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0)
-                        parent.deleteFile();
-                }
-                else
-                    outcome.cautions.add("Could not delete " + record->uninstaller.getFullPathName() + ".");
-            }
+                outcome.removedRunningUninstaller = trustedUninstaller(self, product, target);
+            else
+                deleteUninstaller(record->uninstaller, product, target, outcome);
         }
-        if (target.records && !target.records->erase(error))
+        if (recorded.store != nullptr && !recorded.store->erase(error))
             outcome.cautions.add(error);
         meter(Step::Registering, 1.0);
 

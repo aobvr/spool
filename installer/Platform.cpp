@@ -1,5 +1,7 @@
 #include "Platform.h"
 
+#include <juce_cryptography/juce_cryptography.h>
+
 #include <set>
 #include <string>
 #include <vector>
@@ -17,7 +19,9 @@
 #else
  #include <climits>
  #include <cstdlib>
+ #include <fcntl.h>
  #include <libproc.h>
+ #include <sys/file.h>
  #include <sys/stat.h>
  #include <sys/xattr.h>
  #include <unistd.h>
@@ -175,18 +179,22 @@ namespace spool::installer::platform
             return "\"" + quoted + "\"";
         }
        #else
+        // Runs a tool and returns what it printed. Its output is short (lsof's process numbers, codesign's verdict), so
+        // the pipe never fills: the tool is waited for first, with a deadline that holds, and read after. exitCode is
+        // -1 when it did not start or did not finish in time (and was killed).
         juce::String runAndRead(const juce::StringArray& command, int& exitCode, int timeoutMs)
         {
             juce::ChildProcess child;
             exitCode = -1;
             if (!child.start(command, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
                 return {};
-            const juce::String output = child.readAllProcessOutput();
-            if (child.waitForProcessToFinish(timeoutMs))
-                exitCode = static_cast<int>(child.getExitCode());
-            else
+            if (!child.waitForProcessToFinish(timeoutMs))
+            {
                 child.kill();
-            return output;
+                return {};
+            }
+            exitCode = static_cast<int>(child.getExitCode());
+            return child.readAllProcessOutput();
         }
        #endif
     }
@@ -207,6 +215,12 @@ namespace spool::installer::platform
                 command.add(file.getFullPathName());
             int exitCode = 0;
             const juce::String output = runAndRead(command, exitCode, 60000);
+            if (exitCode != 0 && exitCode != 1)  // 1: none of the files is open anywhere
+            {
+                programs.add("A program that could not be checked (lsof " + juce::String(exitCode < 0 ? "did not finish" : "exited "
+                                                                                   + juce::String(exitCode)) + ")");
+                return programs;
+            }
             const int self = static_cast<int>(getpid());
             for (const auto& line : juce::StringArray::fromLines(output))
             {
@@ -350,8 +364,11 @@ namespace spool::installer::platform
        #if JUCE_WINDOWS
         // cmd waits about three seconds (ping), by which time this process has exited, then deletes the program and
         // the folder if it is empty (rmdir never removes a folder with anything in it).
-        const juce::String shell = juce::SystemStats::getEnvironmentVariable(
-            "ComSpec", juce::File::getSpecialLocation(juce::File::windowsSystemDirectory).getChildFile("cmd.exe").getFullPathName());
+        // cmd.exe from the system folder, never %ComSpec%: this may run elevated.
+        wchar_t system[MAX_PATH] = {};
+        if (GetSystemDirectoryW(system, MAX_PATH) == 0)
+            return;
+        const juce::String shell = juce::File(juce::String(system)).getChildFile("cmd.exe").getFullPathName();
         juce::String command = "\"" + shell + "\" /d /c ping -n 4 127.0.0.1 >nul & del /f /q \"" + program.getFullPathName()
                                + "\" & rmdir \"" + folder.getFullPathName() + "\"";
         STARTUPINFOW startup{};
@@ -400,12 +417,68 @@ namespace spool::installer::platform
     juce::File logFolder()
     {
         const juce::String override = juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {});
-        if (juce::File::isAbsolutePath(override))
+        if (juce::File::isAbsolutePath(override) && !isElevated())
             return juce::File(override);
        #if JUCE_WINDOWS
         return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Spool").getChildFile("logs");
        #else
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Logs").getChildFile("Spool");
        #endif
+    }
+
+    juce::String folderLockName(const juce::File& folder)
+    {
+        const juce::String key = folder.getFullPathName().toLowerCase();
+        const juce::MemoryBlock hash = juce::SHA256(key.toRawUTF8(), key.getNumBytesAsUTF8()).getRawData();
+        return "SpoolInstall-" + juce::String::toHexString(hash.getData(), 8, 0);
+    }
+
+    struct FolderLock::Impl
+    {
+       #if JUCE_WINDOWS
+        HANDLE mutex = nullptr;
+       #else
+        int fd = -1;
+       #endif
+        bool held = false;
+    };
+
+    FolderLock::FolderLock(const juce::File& folder) : impl(std::make_unique<Impl>())
+    {
+       #if JUCE_WINDOWS
+        const juce::String name = "Local\\" + folderLockName(folder);
+        impl->mutex = CreateMutexW(nullptr, FALSE, name.toWideCharPointer());
+        if (impl->mutex != nullptr)
+        {
+            const DWORD waited = WaitForSingleObject(impl->mutex, 0);
+            impl->held = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;
+        }
+       #else
+        // flock() on a file named after the folder: held per open file, so even two runs in one process exclude
+        // each other, and the system lets go when a run dies.
+        const juce::File file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(folderLockName(folder) + ".lock");
+        impl->fd = ::open(file.getFullPathName().toRawUTF8(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        impl->held = impl->fd >= 0 && ::flock(impl->fd, LOCK_EX | LOCK_NB) == 0;
+       #endif
+    }
+
+    FolderLock::~FolderLock()
+    {
+       #if JUCE_WINDOWS
+        if (impl->mutex != nullptr)
+        {
+            if (impl->held)
+                ReleaseMutex(impl->mutex);
+            CloseHandle(impl->mutex);
+        }
+       #else
+        if (impl->fd >= 0)
+            ::close(impl->fd);  // and with it the lock
+       #endif
+    }
+
+    bool FolderLock::held() const noexcept
+    {
+        return impl->held;
     }
 }

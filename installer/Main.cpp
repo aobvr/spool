@@ -59,8 +59,10 @@ namespace spool::installer
                     arguments.silent = true;
                 else if (option == "--uninstall")
                     arguments.uninstall = true;
-                else if (option == "--install-now" || option == "--remove-now")
+                else if (option == "--install-now")
                     arguments.startNow = true;
+                else if (option == "--remove-now")
+                    arguments.startNow = arguments.uninstall = true;
                 else if (option == "--dest")
                     value(arguments.destination);
                 else if (option == "--record-file")
@@ -70,6 +72,10 @@ namespace spool::installer
                 else if (option.isNotEmpty() && !option.startsWith("-psn_"))  // macOS may pass a process serial number
                     arguments.problem = "Unknown option " + option + ".";
             }
+            if (arguments.problem.isEmpty() && arguments.recordFile != juce::File() && !arguments.silent)
+                arguments.problem = "--record-file is for --silent runs only.";
+            if (arguments.problem.isEmpty() && arguments.uninstall && list.contains("--install-now"))
+                arguments.problem = "--install-now and --uninstall do not go together.";
             return arguments;
         }
 

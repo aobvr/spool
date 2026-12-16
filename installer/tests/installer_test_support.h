@@ -81,6 +81,29 @@ namespace spool::installer::test
         return names;
     }
 
+    // A link at `link` to the folder `target`: a junction on Windows (as this PC's VST3 folder is), a symbolic link
+    // on macOS.
+    inline bool makeLink(const juce::File& link, const juce::File& target)
+    {
+       #if JUCE_WINDOWS
+        juce::ChildProcess mklink;
+        if (!mklink.start(juce::StringArray{"cmd.exe", "/c", "mklink", "/J", link.getFullPathName(), target.getFullPathName()}))
+            return false;
+        mklink.readAllProcessOutput();
+        mklink.waitForProcessToFinish(20000);
+       #else
+        target.createSymbolicLink(link, false);
+       #endif
+        return link.isDirectory() && link.isSymbolicLink();
+    }
+
+    // The folder an install makes, named for the product ("Spool", or "Spool Dev" in a development build): the only
+    // kind the installer deletes once it is empty.
+    inline juce::String productFolder()
+    {
+        return Product::thisBuild().name;
+    }
+
     inline Target targetFor(const juce::File& folder, const juce::File& recordFile)
     {
         Target target;
