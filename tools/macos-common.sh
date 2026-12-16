@@ -10,9 +10,13 @@
 #   spool_preset_name <preset> the macOS preset for tools/build.sh's argument: dev -> mac-dev,
 #                              release -> mac-release (mac-dev and mac-release are taken as they are)
 #
-# Written for the bash 3.2 that macOS ships as /bin/bash.
+# Written for the bash 3.2 that macOS ships as /bin/bash; it can also be sourced from zsh, the Mac's login shell.
 
-spool_tools_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -n "${BASH_VERSION:-}" ]; then
+  spool_tools_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+else
+  eval 'spool_tools_dir="$(cd "$(dirname "${(%):-%x}")" && pwd)"'
+fi
 spool_repo_root="$(cd "$spool_tools_dir/.." && pwd)"
 
 spool_refuse() {
