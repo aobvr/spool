@@ -1,8 +1,9 @@
-# Build trees, fetched dependencies, downloaded tools and archived releases (PLAN 0)
+# Build trees, fetched dependencies, downloaded tools, archived releases and release downloads (PLAN 0)
 build/
 .deps/
 .tools/
 releases/
+dist/
 *.user
 
 # Research scratch and saved third-party pages from the planning run, not project files

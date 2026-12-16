@@ -10,7 +10,7 @@ cmake_minimum_required(VERSION 3.22)
 # (DESIGN 12.1), so no plugin depends on the host's copy of msvcp140.dll.
 cmake_policy(SET CMP0091 NEW)
 
-project(Spool VERSION 0.1.0 LANGUAGES C CXX)
+project(Spool VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
