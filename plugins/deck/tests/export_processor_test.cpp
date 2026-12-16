@@ -14,6 +14,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -21,6 +22,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -61,12 +63,12 @@ namespace
         explicit TestSettings(const juce::File& dir) : file(dir.getChildFile("settings.json"))
         {
             REQUIRE(file.replaceWithText(R"({"printFormat":"float32"})"));
-            _wputenv_s(L"SPOOL_TEST_SETTINGS", file.getFullPathName().toWideCharPointer());
+            spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", file.getFullPathName());
         }
 
         ~TestSettings()
         {
-            _wputenv_s(L"SPOOL_TEST_SETTINGS", L"");
+            spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", {});
         }
 
         TestSettings(const TestSettings&) = delete;
@@ -75,6 +77,7 @@ namespace
         const juce::File file;
     };
 
+#if defined(_WIN32)
     class FlMainWindow
     {
     public:
@@ -102,6 +105,7 @@ namespace
 
         HWND window = nullptr;
     };
+#endif
 
     bool apply(Processor& p, const juce::String& json)
     {
@@ -262,6 +266,9 @@ TEST_CASE("Deck export print: an armed MASTER render found at once prints the in
 
 TEST_CASE("Deck export print: the project field takes FL's title, never during a load and never over a typed name", "[deck][export]")
 {
+#if !defined(_WIN32)
+    SKIP("FL's main window title is read on Windows only so far: on macOS the project field is never prefilled");
+#else
     const juce::ScopedJuceInitialiser_GUI juceRuntime;
     const juce::File dir = freshDirectory("export-title");
     const TestSettings settings(dir);
@@ -314,4 +321,5 @@ TEST_CASE("Deck export print: the project field takes FL's title, never during a
     CHECK_FALSE(p->prefillProjectName());
     CHECK(p->makePrintRequest().project == "typed");
     p.reset();
+#endif
 }

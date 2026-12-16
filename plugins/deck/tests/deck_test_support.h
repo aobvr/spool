@@ -20,8 +20,56 @@
 #include <string>
 #include <vector>
 
+#if !JUCE_WINDOWS
+#include <chrono>
+#include <thread>
+
+#include <unistd.h>
+
+// The two Win32 calls the Deck's tests make, for macOS: the process id (which names a test's own settings lock) and a
+// sleep of whole milliseconds.
+inline unsigned long GetCurrentProcessId()
+{
+    return static_cast<unsigned long>(getpid());
+}
+
+inline void Sleep(unsigned long milliseconds)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+#endif
+
 namespace spool::test::deck
 {
+    // Sets an environment variable of this process, as the code under test reads it (juce::SystemStats::
+    // getEnvironmentVariable), or removes it when the value is empty.
+    inline void setTestEnvironment(const char* name, const juce::String& value)
+    {
+       #if JUCE_WINDOWS
+        _wputenv_s(juce::String(name).toWideCharPointer(), value.toWideCharPointer()); // empty removes it
+       #else
+        if (value.isEmpty())
+            unsetenv(name);
+        else
+            setenv(name, value.toRawUTF8(), 1);
+       #endif
+    }
+
+    // A path the tests only show, written the Windows way ("C:\\Prints\\beat"), for this platform: as it is on Windows;
+    // on macOS without the drive and with '/' ("/Prints/beat"), since there a Windows path is not absolute (JUCE asserts
+    // and takes it from the working folder).
+    inline juce::String platformPath(const juce::String& windowsPath)
+    {
+       #if JUCE_WINDOWS
+        return windowsPath;
+       #else
+        juce::String path = windowsPath;
+        if (path.length() >= 2 && path[1] == ':')
+            path = path.substring(2);
+        return path.replaceCharacter('\\', '/');
+       #endif
+    }
+
     // <build>\plugins\deck\deck-test-out\<name>, emptied and made.
     inline juce::File freshDirectory(const char* name)
     {
@@ -40,12 +88,12 @@ namespace spool::test::deck
             : folder(freshDirectory(name)),
               previous(juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}))
         {
-            _wputenv_s(L"SPOOL_LOG_DIR", folder.getFullPathName().toWideCharPointer());
+            setTestEnvironment("SPOOL_LOG_DIR", folder.getFullPathName());
         }
 
         ~LogFolder()
         {
-            _wputenv_s(L"SPOOL_LOG_DIR", previous.toWideCharPointer()); // empty removes it
+            setTestEnvironment("SPOOL_LOG_DIR", previous); // empty removes it
         }
 
         LogFolder(const LogFolder&) = delete;

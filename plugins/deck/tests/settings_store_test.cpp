@@ -1,12 +1,14 @@
 // The settings store (T1.08; DESIGN 6.11 "Files", 11.3): settings.json is written to a temporary file and moved
 // over the original, under the named mutex Local\Spool.Settings, re-reading and merging first. These tests use
 // their own file and their own mutex name, so the user's settings and any running Spool are never touched; one
-// test checks the real names without opening them.
+// test checks the real names without opening them. On macOS the mutex is a lock file the store takes with flock,
+// and "a file another program holds" is a file this user may not read (POSIX has no sharing modes).
 
 #include "deck_test_support.h"
 
 #include "common/SettingsStore.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,11 +16,16 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 using spool::common::SettingsStore;
 using namespace spool::test::deck;
@@ -36,8 +43,14 @@ TEST_CASE("Settings store: the real file and mutex names", "[settings]")
     const juce::File file = SettingsStore::defaultFile();
     CHECK(file.getFileName() == "settings.json");
     CHECK(file.getParentDirectory().getFileName() == "Spool");
+#if JUCE_MAC
+    // ~/Library/Application Support/Spool/settings.json: JUCE's user application data folder is ~/Library there.
+    CHECK(file.getParentDirectory().getParentDirectory()
+          == juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Application Support"));
+#else
     CHECK(file.getParentDirectory().getParentDirectory()
           == juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory));
+#endif
     CHECK(juce::String(SettingsStore::kMutexName) == "Local\\Spool.Settings");
 }
 
@@ -107,6 +120,7 @@ TEST_CASE("Settings store: a change waits for the mutex, and gives up after its 
     // Another instance holds the mutex (here a thread with its own handle, which a mutex treats the same).
     std::atomic<bool> held{false};
     std::atomic<bool> release{false};
+#if defined(_WIN32)
     std::thread holder([&] {
         const HANDLE m = CreateMutexW(nullptr, FALSE, name.toWideCharPointer());
         WaitForSingleObject(m, INFINITE);
@@ -116,6 +130,19 @@ TEST_CASE("Settings store: a change waits for the mutex, and gives up after its 
         ReleaseMutex(m);
         CloseHandle(m);
     });
+#else
+    // On macOS another store holds the lock: its change waits inside the lock until it is let go. Its own open file,
+    // so the lock excludes this one as another process's would.
+    std::thread holder([&] {
+        SettingsStore other(file, name);
+        other.setLockTimeoutMs(-1);
+        other.update([&](juce::DynamicObject&) {
+            held = true;
+            while (!release)
+                Sleep(1);
+        });
+    });
+#endif
     while (!held)
         Sleep(1);
 
@@ -164,6 +191,7 @@ TEST_CASE("Settings store: a file another program holds is not replaced", "[sett
     REQUIRE(store.set("printFormat", "int24"));
     const juce::String before = file.loadFileAsString();
 
+#if defined(_WIN32)
     // Opened with no sharing at all: the store can neither read it nor move a new one over it.
     const HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -171,6 +199,13 @@ TEST_CASE("Settings store: a file another program holds is not replaced", "[sett
     CHECK_FALSE(store.set("printOvers", "trim"));
     CHECK(store.lastError().contains("could not open"));
     CloseHandle(h);
+#else
+    // POSIX has no sharing modes: the store cannot read a file without read permission, so it must not replace it.
+    REQUIRE(chmod(file.getFullPathName().toRawUTF8(), 0) == 0);
+    CHECK_FALSE(store.set("printOvers", "trim"));
+    CHECK(store.lastError().contains("could not open"));
+    REQUIRE(chmod(file.getFullPathName().toRawUTF8(), 0644) == 0);
+#endif
 
     CHECK(file.loadFileAsString() == before);
     CHECK(store.get("printFormat").toString() == "int24");

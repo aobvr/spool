@@ -57,11 +57,11 @@ namespace
             : dir(test::deck::freshDirectory("editor-v2-settings"))
         {
             REQUIRE(dir.getChildFile("settings.json").replaceWithText(R"({"printFormat":"int24","printOvers":"trim"})"));
-            _wputenv_s(L"SPOOL_TEST_SETTINGS", dir.getChildFile("settings.json").getFullPathName().toWideCharPointer());
+            spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", dir.getChildFile("settings.json").getFullPathName());
             if (juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}).isEmpty())
-                _wputenv_s(L"SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName().toWideCharPointer());
+                spool::test::deck::setTestEnvironment("SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName());
         }
-        ~OwnSettings() { _wputenv_s(L"SPOOL_TEST_SETTINGS", L""); }
+        ~OwnSettings() { spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", {}); }
         OwnSettings(const OwnSettings&) = delete;
         OwnSettings& operator=(const OwnSettings&) = delete;
         const juce::File dir;

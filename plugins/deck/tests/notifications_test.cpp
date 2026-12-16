@@ -6,6 +6,8 @@
 //   - the window goes, with any icon left, at JUCE's shutdown (the last plugin instance going);
 //   - the Deck raises PRINT INCOMPLETE after an export whose print is incomplete.
 // The shell call is replaced in these tests (development builds), so nothing reaches the taskbar of the user's desktop.
+// On macOS, which has no notifications of Spool's yet, the Windows window and icon cases are skipped (and say so); the
+// routes and the Deck's PRINT INCOMPLETE are checked there through the log line a notification is.
 
 #include "Processor.h"
 #include "deck_test_support.h"
@@ -16,6 +18,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -24,6 +27,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -41,7 +45,7 @@ TEST_CASE("notifications: a host gets Windows notifications and Spool's own test
     CHECK(notifications::routeFor("C:\\Program Files\\Image-Line\\FL Studio 2026\\FL64.exe", {}) == Route::Shell);
     CHECK(notifications::routeFor("Ableton Live 12 Suite.exe", {}) == Route::Shell);
     for (const char* tool : {"spool_deck_tests.exe", "spool_fakehost.exe", "FLFakeHost.exe", "validator.exe", "pluginval.exe",
-                             "spool_deckprint.exe"})
+                             "spool_deckprint.exe", "OsxFLFakeHost", "spool_deck_tests"})
     {
         INFO(tool);
         CHECK(notifications::routeFor(tool, {}) == Route::Log);
@@ -61,7 +65,7 @@ TEST_CASE("notifications: a host gets Windows notifications and Spool's own test
 #endif
 }
 
-#if SPOOL_TEST_FEATURES
+#if SPOOL_TEST_FEATURES && defined(_WIN32)
 namespace
 {
     struct ShellCallRecord
@@ -197,6 +201,19 @@ TEST_CASE("notifications: from a thread other than the message thread the text i
     CHECK(shellCalls.empty());
 }
 
+#elif SPOOL_TEST_FEATURES
+TEST_CASE("notifications: shown from a hidden message-only window and removed after display", "[deck][notify]")
+{
+    SKIP("Windows notifications (Shell_NotifyIcon): not on macOS, where a notification is a log line for now");
+}
+
+TEST_CASE("notifications: from a thread other than the message thread the text is only logged", "[deck][notify]")
+{
+    SKIP("Windows notifications (Shell_NotifyIcon): not on macOS, where a notification is a log line for now");
+}
+#endif
+
+#if SPOOL_TEST_FEATURES
 TEST_CASE("notifications: the Deck raises PRINT INCOMPLETE after an export whose print is incomplete", "[deck][notify][export]")
 {
     // An armed MASTER render, found at once (process() on the message thread), with a jump in the PPQ: the length check
@@ -206,12 +223,17 @@ TEST_CASE("notifications: the Deck raises PRINT INCOMPLETE after an export whose
     constexpr double kFs = 48000.0;
     constexpr int kBlock = 480;
 
+#if defined(_WIN32)
     FakeShell shell;
+#else
+    // The notification is the log line "notification: PRINT INCOMPLETE: ...".
+    LogFolder logs("notify-incomplete-logs");
+#endif
     const juce::ScopedJuceInitialiser_GUI juce;
     const juce::File work = freshDirectory("notify-incomplete");
     const juce::File settings = work.getChildFile("settings.json");
     REQUIRE(settings.replaceWithText(R"({"printFormat":"float32"})"));
-    _wputenv_s(L"SPOOL_TEST_SETTINGS", settings.getFullPathName().toWideCharPointer());
+    spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", settings.getFullPathName());
 
     struct Head final : juce::AudioPlayHead
     {
@@ -262,14 +284,25 @@ TEST_CASE("notifications: the Deck raises PRINT INCOMPLETE after an export whose
                && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         REQUIRE(p.printService().exportResult().status == PrintService::ExportResult::Status::Incomplete);
+#if defined(_WIN32)
         CHECK(shellCalls.empty());
+#endif
         p.runTimerForTest();
     }
-    _wputenv_s(L"SPOOL_TEST_SETTINGS", L"");
+    spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", {});
 
+#if !defined(_WIN32)
+    juce::String logged;
+    for (const auto& file : filesIn(logs.folder))
+        logged << file.loadFileAsString();
+    CHECK(logged.contains("notification: PRINT INCOMPLETE: "));
+    CHECK(logged.fromFirstOccurrenceOf("notification: PRINT INCOMPLETE: ", false, false).upToFirstOccurrenceOf("\n", false, false)
+              .contains("missing at bar"));
+#else
     REQUIRE(countOf(NIM_ADD) == 1);
     const auto& added = *std::find_if(shellCalls.begin(), shellCalls.end(), [](const auto& c) { return c.message == NIM_ADD; });
     CHECK(std::wstring(added.data.szInfoTitle) == L"Spool Deck: PRINT INCOMPLETE");
     CHECK(std::wstring(added.data.szInfo).find(L"missing at bar") != std::wstring::npos);
+#endif
 }
 #endif

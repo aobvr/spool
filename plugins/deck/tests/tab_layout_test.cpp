@@ -847,11 +847,11 @@ namespace
             : dir(test::deck::freshDirectory("tab-layout-settings"))
         {
             REQUIRE(dir.getChildFile("settings.json").replaceWithText(R"({"printFormat":"int24","printOvers":"trim"})"));
-            _wputenv_s(L"SPOOL_TEST_SETTINGS", dir.getChildFile("settings.json").getFullPathName().toWideCharPointer());
+            spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", dir.getChildFile("settings.json").getFullPathName());
             if (juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}).isEmpty())
-                _wputenv_s(L"SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName().toWideCharPointer());
+                spool::test::deck::setTestEnvironment("SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName());
         }
-        ~OwnSettings() { _wputenv_s(L"SPOOL_TEST_SETTINGS", L""); }
+        ~OwnSettings() { spool::test::deck::setTestEnvironment("SPOOL_TEST_SETTINGS", {}); }
         OwnSettings(const OwnSettings&) = delete;
         OwnSettings& operator=(const OwnSettings&) = delete;
         const juce::File dir;
@@ -1090,7 +1090,7 @@ namespace
         auto& e = in.exportPrint;
         e = {};
         e.status = PrintService::ExportResult::Status::Incomplete;
-        e.file = juce::File("C:\\Prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav");
+        e.file = juce::File(spool::test::deck::platformPath("C:\\Prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav"));
         e.message = kIncompleteMessage;
         e.frames = static_cast<std::int64_t>(65.6 * kRate);
         e.sampleRate = 48000;
@@ -1275,7 +1275,7 @@ namespace
     // what the line says of a real folder (its size, a print a crash left in it) keeps that folder.
     juce::File pictureFolder()
     {
-        return juce::File("C:\\Prints\\beat");
+        return juce::File(spool::test::deck::platformPath("C:\\Prints\\beat"));
     }
 
     // The window drawn offscreen with JUCE's software renderer: <build>/snapshots/tabs-<name>-<scale>.png.
@@ -3906,13 +3906,14 @@ TEST_CASE("print tab: a 120-character name is elided and whole in the tooltip", 
     REQUIRE(sourceName.length() == 120);
     REQUIRE(printName.length() == 120);
     REQUIRE(exportName.length() == 120);
-    const juce::File folder("C:\\Prints\\summer tape session");
+    const juce::File folder(spool::test::deck::platformPath("C:\\Prints\\summer tape session"));
     PrintPanel::ServiceState service;
     service.source = loadedFile(folder.getChildFile(sourceName));
     service.results = {printJob(Status::Done, 150.0, folder.getChildFile(printName))};
     panel.showService(service);
-    panel.setFolderForDisplay(juce::File("C:\\Users\\someone with a long name\\Documents\\Music projects of the year\\Spool\\"
-                                         "Prints\\summer tape session, every stem bounced twice, and their alternates"));
+    panel.setFolderForDisplay(juce::File(spool::test::deck::platformPath(
+        "C:\\Users\\someone with a long name\\Documents\\Music projects of the year\\Spool\\"
+        "Prints\\summer tape session, every stem bounced twice, and their alternates")));
     view::Inputs in = printInputs();
     exportDone(in, folder.getChildFile(exportName));
     editor->showInputs(in);
@@ -4009,11 +4010,11 @@ TEST_CASE("print tab: a 120-character name is elided and whole in the tooltip", 
     // The folder's line: the path cut, its size kept, the whole path in the tooltip.
     {
         juce::Label& folderLine = printLabel(panel, "folder");
-        CHECK(folderLine.getText().startsWith("folder C:\\Users"));
+        CHECK(folderLine.getText().startsWith("folder " + spool::test::deck::platformPath("C:\\Users")));
         CHECK(folderLine.getText().contains("..."));
         CHECK(folderLine.getText().endsWith("   0 B"));
         CHECK(showsWhole(folderLine));
-        CHECK(folderLine.getTooltip().startsWith("C:\\Users\\someone with a long name\\Documents"));
+        CHECK(folderLine.getTooltip().startsWith(spool::test::deck::platformPath("C:\\Users\\someone with a long name\\Documents")));
         CHECK(folderLine.getTooltip().endsWith("every stem bounced twice, and their alternates"));
     }
     checkBesideEachOther(panel);
@@ -4025,7 +4026,7 @@ TEST_CASE("print tab: a 120-character name is elided and whole in the tooltip", 
     service.source = loadedFile(folder.getChildFile("beat export.wav"));
     service.results = {printJob(Status::Done, 150.0, shortPrint)};
     panel.showService(service);
-    panel.setFolderForDisplay(juce::File("C:\\Prints\\beat"));
+    panel.setFolderForDisplay(juce::File(spool::test::deck::platformPath("C:\\Prints\\beat")));
     editor->showInputs(in);
     CHECK(line.getText() == "beat export.wav" + facts);
     CHECK(line.getTooltip() == folder.getChildFile("beat export.wav").getFullPathName());
@@ -4033,8 +4034,8 @@ TEST_CASE("print tab: a 120-character name is elided and whole in the tooltip", 
     REQUIRE(tiles.size() == 2);
     CHECK(tileLabel(*tiles[1], "name").getText() == shortPrint.getFileName());
     CHECK(tileLabel(*tiles[1], "name").getTooltip() == shortPrint.getFullPathName());
-    CHECK(printLabel(panel, "folder").getText() == "folder C:\\Prints\\beat   0 B");
-    CHECK(printLabel(panel, "folder").getTooltip() == "C:\\Prints\\beat");
+    CHECK(printLabel(panel, "folder").getText() == "folder " + spool::test::deck::platformPath("C:\\Prints\\beat") + "   0 B");
+    CHECK(printLabel(panel, "folder").getTooltip() == spool::test::deck::platformPath("C:\\Prints\\beat"));
 }
 
 TEST_CASE("print tab: the role and the format live on Settings and still work", "[deck][editor][tabs]")
@@ -5483,7 +5484,7 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     {
         auto& e = incomplete.exportPrint;
         e.status = PrintService::ExportResult::Status::Incomplete;
-        e.file = juce::File("C:\\Prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav");
+        e.file = juce::File(spool::test::deck::platformPath("C:\\Prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav"));
         e.message = "PRINT INCOMPLETE: 1.71 s missing at bar 9 (a jump in the PPQ)";
         e.frames = static_cast<std::int64_t>(160.0 * kRate);
         e.sampleRate = 48000;

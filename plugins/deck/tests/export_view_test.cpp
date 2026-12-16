@@ -6,6 +6,7 @@
 //   - the EFFECT render notes ("N s of slowed audio were cut at the end", "speed-up played at 1.00x from bar X").
 
 #include "DeckViewModel.h"
+#include "deck_test_support.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -97,7 +98,7 @@ TEST_CASE("export view: the last export's tile", "[deck][export-view]")
     CHECK(makeView(in).exportPrint.empty());
 
     PrintService::ExportResult& e = in.exportPrint;
-    e.file = juce::File("C:\\prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav");
+    e.file = juce::File(spool::test::deck::platformPath("C:\\prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav"));
     e.sampleRate = 48000;
     e.frames = 8064000;
     e.peak = 0.5;

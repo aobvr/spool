@@ -24,6 +24,7 @@
 #include "spool_core/PrintNames.h"
 #include "spool_core/Units.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -31,6 +32,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -208,6 +210,7 @@ namespace
         return {noise(frames, amplitude, seed), noise(frames, amplitude, seed + 1)};
     }
 
+#if defined(_WIN32)
     // A window of FL's main window class, with a title, owned by this thread, for the title tests (M28).
     class FlMainWindow
     {
@@ -236,6 +239,7 @@ namespace
 
         HWND window = nullptr;
     };
+#endif
 }
 
 TEST_CASE("Export print: the head by the presentation latency; the exact resample at its exact length", "[print-service][export]")
@@ -728,6 +732,7 @@ TEST_CASE("Project name: from FL's main window title (6.8.5, M28)", "[print-serv
 
     // The window is found by its class in this process, and its title read without a message.
     CHECK(P::flMainWindowTitle().isEmpty());
+#if defined(_WIN32)
     {
         FlMainWindow window(L"set 2026-12.flp - FL Studio 2026");
         REQUIRE(window.window != nullptr);
@@ -736,4 +741,7 @@ TEST_CASE("Project name: from FL's main window title (6.8.5, M28)", "[print-serv
         CHECK(P::flMainWindowTitle() == "FL Studio 2026");
     }
     CHECK(P::flMainWindowTitle().isEmpty());
+#else
+    WARN("FL's main window title is read on Windows only so far: on macOS flMainWindowTitle() is always empty");
+#endif
 }

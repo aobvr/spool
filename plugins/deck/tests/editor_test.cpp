@@ -183,7 +183,7 @@ namespace
         Deck()
         {
             if (juce::SystemStats::getEnvironmentVariable("SPOOL_LOG_DIR", {}).isEmpty())
-                _wputenv_s(L"SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName().toWideCharPointer());
+                spool::test::deck::setTestEnvironment("SPOOL_LOG_DIR", juce::File(SPOOL_DECK_TEST_DIR).getChildFile("logs").getFullPathName());
             owner.reset(createPluginFilter());
             processor = dynamic_cast<Processor*>(owner.get());
             REQUIRE(processor != nullptr);
