@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <limits>
 
+#if JUCE_WINDOWS
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -17,6 +18,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "common/Log.h"
+
+#include <atomic>
+#include <cerrno>
+#include <string>
+
+#include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace spool::deck
 {
@@ -36,6 +48,7 @@ namespace spool::deck
             formats.registerFormat(new juce::MP3AudioFormat(), false);
         }
 
+#if JUCE_WINDOWS
         std::filesystem::path toPath(const juce::File& file)
         {
             return std::filesystem::path(file.getFullPathName().toWideCharPointer());
@@ -44,6 +57,59 @@ namespace spool::deck
         juce::File toFile(const std::filesystem::path& path)
         {
             return juce::File(juce::String(path.wstring().c_str()));
+        }
+#else
+        // Paths are UTF-8 bytes off Windows: no wide strings, no locale.
+        std::filesystem::path toPath(const juce::File& file)
+        {
+            return print::pathFromUtf8(file.getFullPathName().toStdString());
+        }
+
+        juce::File toFile(const std::filesystem::path& path)
+        {
+            return juce::File(juce::String::fromUTF8(print::utf8FromPath(path).c_str()));
+        }
+#endif
+
+        // The capture's two auto-reset events: set from the audio thread (no lock, no allocation), waited on with a
+        // timeout. A Win32 event on Windows; on macOS a dispatch semaphore, whose signal is an atomic increment that
+        // only enters the kernel to wake a waiter. A semaphore counts every signal where the event keeps at most one,
+        // so a waiter can wake once more than it needs to; the loops that wait check their state again anyway.
+        void* makeEvent()
+        {
+#if JUCE_WINDOWS
+            return CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#else
+            return dispatch_semaphore_create(0);
+#endif
+        }
+
+        void setEvent(void* event) noexcept
+        {
+#if JUCE_WINDOWS
+            SetEvent(static_cast<HANDLE>(event));
+#else
+            dispatch_semaphore_signal(static_cast<dispatch_semaphore_t>(event));
+#endif
+        }
+
+        void waitEvent(void* event, int milliseconds) noexcept
+        {
+#if JUCE_WINDOWS
+            WaitForSingleObject(static_cast<HANDLE>(event), static_cast<DWORD>(milliseconds));
+#else
+            dispatch_semaphore_wait(static_cast<dispatch_semaphore_t>(event),
+                                    dispatch_time(DISPATCH_TIME_NOW, static_cast<std::int64_t>(milliseconds) * NSEC_PER_MSEC));
+#endif
+        }
+
+        void closeEvent(void* event) noexcept
+        {
+#if JUCE_WINDOWS
+            CloseHandle(static_cast<HANDLE>(event));
+#else
+            dispatch_release(static_cast<dispatch_semaphore_t>(event));
+#endif
         }
 
         print::LocalTime localTimeNow()
@@ -94,6 +160,7 @@ namespace spool::deck
 
         // ---- the export capture's helpers ----
 
+#if JUCE_WINDOWS
         // An absolute path with the \\?\ prefix, so paths longer than MAX_PATH work (as PrintFile does).
         std::wstring win32Path(const std::filesystem::path& path)
         {
@@ -109,6 +176,7 @@ namespace spool::deck
                 return L"\\\\?\\UNC\\" + w.substr(2);
             return L"\\\\?\\" + w;
         }
+#endif
 
         void put16(unsigned char* p, std::uint32_t v)
         {
@@ -140,6 +208,7 @@ namespace spool::deck
                 for (int n = 1; n <= print::PrintFile::kMaxCounter; ++n)
                 {
                     const std::filesystem::path path = print::partialName(folder, stemUtf8, n);
+#if JUCE_WINDOWS
                     const HANDLE h = CreateFileW(win32Path(path).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                                                  CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
                     if (h != INVALID_HANDLE_VALUE)
@@ -154,8 +223,27 @@ namespace spool::deck
                         error = "could not create " + print::utf8FromPath(path) + " (error " + std::to_string(e) + ")";
                         return false;
                     }
+#else
+                    // O_EXCL: only a file that does not exist yet.
+                    int fd = -1;
+                    do
+                        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                    while (fd < 0 && errno == EINTR);
+                    if (fd >= 0)
+                    {
+                        fd_ = fd;
+                        path_ = path;
+                        break;
+                    }
+                    const int e = errno;
+                    if (e != EEXIST)
+                    {
+                        error = "could not create " + print::utf8FromPath(path) + " (errno " + std::to_string(e) + ")";
+                        return false;
+                    }
+#endif
                 }
-                if (handle_ == INVALID_HANDLE_VALUE)
+                if (!isOpen())
                 {
                     error = "no free name for " + stemUtf8;
                     return false;
@@ -184,7 +272,7 @@ namespace spool::deck
 
             bool write(const float* const* ch, int frames) override
             {
-                if (handle_ == INVALID_HANDLE_VALUE)
+                if (!isOpen())
                     return false;
                 for (int n = 0; n < frames; ++n)
                 {
@@ -203,8 +291,25 @@ namespace spool::deck
             // The buffered bytes to the end of the file.
             bool flush()
             {
-                if (handle_ == INVALID_HANDLE_VALUE)
+                if (!isOpen())
                     return false;
+#if !JUCE_WINDOWS
+                // Appended at the end the file has grown to; read() uses pread, which leaves no file position to restore.
+                std::size_t at = 0;
+                while (at < fill_)
+                {
+                    const auto chunk = std::min<std::size_t>(fill_ - at, std::size_t{1} << 30);
+                    const ssize_t wrote = ::pwrite(fd_, buffer_.data() + at, chunk, static_cast<off_t>(end_));
+                    if (wrote < 0 && errno == EINTR)
+                        continue;
+                    if (wrote <= 0)
+                        return fail("could not write the capture's stream");
+                    at += static_cast<std::size_t>(wrote);
+                    end_ += static_cast<std::uint64_t>(wrote);
+                }
+                fill_ = 0;
+                return true;
+#else
                 LARGE_INTEGER zero{};
                 if (!SetFilePointerEx(handle_, zero, nullptr, FILE_END))
                     return fail("could not seek");
@@ -219,13 +324,29 @@ namespace spool::deck
                 }
                 fill_ = 0;
                 return true;
+#endif
             }
 
             // Frames [from, from + count) of what was flushed, one array per channel.
             bool read(std::int64_t from, int count, float* const* out)
             {
-                if (handle_ == INVALID_HANDLE_VALUE || count <= 0)
+                if (!isOpen() || count <= 0)
                     return count == 0;
+#if !JUCE_WINDOWS
+                const std::uint64_t offset = kHeaderBytes + static_cast<std::uint64_t>(from) * frameBytes_;
+                readBuffer_.resize(static_cast<std::size_t>(count) * frameBytes_);
+                std::size_t got = 0;
+                while (got < readBuffer_.size())
+                {
+                    const ssize_t read = ::pread(fd_, readBuffer_.data() + got, readBuffer_.size() - got,
+                                                 static_cast<off_t>(offset + got));
+                    if (read < 0 && errno == EINTR)
+                        continue;
+                    if (read <= 0)
+                        return fail("could not read the capture's stream back");
+                    got += static_cast<std::size_t>(read);
+                }
+#else
                 LARGE_INTEGER at{};
                 at.QuadPart = static_cast<LONGLONG>(kHeaderBytes + static_cast<std::uint64_t>(from) * frameBytes_);
                 if (!SetFilePointerEx(handle_, at, nullptr, FILE_BEGIN))
@@ -240,6 +361,7 @@ namespace spool::deck
                         return fail("could not read the capture's stream back");
                     got += read;
                 }
+#endif
                 const unsigned char* p = readBuffer_.data();
                 for (int n = 0; n < count; ++n)
                     for (int c = 0; c < channels_; ++c)
@@ -253,15 +375,28 @@ namespace spool::deck
             // Closes the file and deletes it.
             void remove()
             {
+#if JUCE_WINDOWS
                 if (handle_ != INVALID_HANDLE_VALUE)
                 {
                     CloseHandle(handle_);
                     handle_ = INVALID_HANDLE_VALUE;
                     DeleteFileW(win32Path(path_).c_str());
                 }
+#else
+                if (fd_ >= 0)
+                {
+                    ::close(fd_);
+                    fd_ = -1;
+                    ::unlink(path_.c_str());
+                }
+#endif
             }
 
+#if JUCE_WINDOWS
             [[nodiscard]] bool isOpen() const noexcept { return handle_ != INVALID_HANDLE_VALUE; }
+#else
+            [[nodiscard]] bool isOpen() const noexcept { return fd_ >= 0; }
+#endif
             [[nodiscard]] std::int64_t frames() const noexcept { return frames_; }
             [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
 
@@ -270,12 +405,22 @@ namespace spool::deck
         private:
             bool fail(const char* what)
             {
+#if JUCE_WINDOWS
                 if (error.empty())
                     error = std::string(what) + " (" + print::utf8FromPath(path_) + ", error " + std::to_string(GetLastError()) + ")";
+#else
+                if (error.empty())
+                    error = std::string(what) + " (" + print::utf8FromPath(path_) + ", errno " + std::to_string(errno) + ")";
+#endif
                 return false;
             }
 
+#if JUCE_WINDOWS
             HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+            int fd_ = -1;
+            std::uint64_t end_ = 0;  // the file's length: where the next flush writes
+#endif
             std::filesystem::path path_;
             int channels_ = 2;
             std::size_t frameBytes_ = 8;
@@ -764,7 +909,7 @@ namespace spool::deck
         shutdown();
         for (void* event : {dataEvent_, spaceEvent_})
             if (event != nullptr)
-                CloseHandle(static_cast<HANDLE>(event));
+                closeEvent(event);
     }
 
     void PrintService::shutdown()
@@ -1379,13 +1524,13 @@ namespace spool::deck
     void PrintService::signalData() noexcept
     {
         if (dataEvent_ != nullptr)
-            SetEvent(static_cast<HANDLE>(dataEvent_));
+            setEvent(dataEvent_);
     }
 
     void PrintService::signalSpace() noexcept
     {
         if (spaceEvent_ != nullptr)
-            SetEvent(static_cast<HANDLE>(spaceEvent_));
+            setEvent(spaceEvent_);
     }
 
     void PrintService::setExportSetup(const ExportSetup& setup)
@@ -1437,9 +1582,9 @@ namespace spool::deck
         if (captureThread_.joinable() || captureStopping_)
             return;
         if (dataEvent_ == nullptr)
-            dataEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            dataEvent_ = makeEvent();
         if (spaceEvent_ == nullptr)
-            spaceEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            spaceEvent_ = makeEvent();
         writerHeartbeat_.store(wallSeconds());
         writerAlive_.store(true);
         captureThread_ = std::thread([this] { captureMain(); });
@@ -1502,7 +1647,7 @@ namespace spool::deck
                 skipCapture(SkipReason::NotReady, start.render);
                 return false;
             }
-            WaitForSingleObject(static_cast<HANDLE>(spaceEvent_), 2);
+            waitEvent(spaceEvent_, 2);
         }
         fifo->fifo.reset();
         captureStart_ = start;
@@ -1605,7 +1750,7 @@ namespace spool::deck
                     fifoWaits_.fetch_add(1, std::memory_order_relaxed);
                 }
                 signalData();
-                WaitForSingleObject(static_cast<HANDLE>(spaceEvent_), 2);
+                waitEvent(spaceEvent_, 2);
                 continue;
             }
             const int n = std::min(room, block.frames - done);
@@ -1847,7 +1992,7 @@ namespace spool::deck
                     break;
             }
 
-            WaitForSingleObject(static_cast<HANDLE>(dataEvent_), job ? 20 : 50);
+            waitEvent(dataEvent_, job ? 20 : 50);
         }
         writerAlive_.store(false);
         signalSpace();
@@ -1855,6 +2000,7 @@ namespace spool::deck
 
     // ---- 6.8.5: the project name from FL's main window title ----
 
+#if JUCE_WINDOWS
     namespace
     {
         struct MainWindowSearch
@@ -1891,6 +2037,18 @@ namespace spool::deck
         EnumWindows(findMainWindow, reinterpret_cast<LPARAM>(&search));
         return search.found ? juce::String(search.title.c_str()) : juce::String();
     }
+#else
+    juce::String PrintService::flMainWindowTitle()
+    {
+        // Not read on macOS yet: FL's window there is not TFruityLoopsMainForm, and its title's form has not been
+        // checked. No title means no project name, so the name is not prefilled (projectNameFromTitle gives nothing).
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            common::Log::write("print: the project name is not read from FL's window on macOS yet; prints are named "
+                               "without it");
+        return {};
+    }
+#endif
 
     std::optional<juce::String> PrintService::projectNameFromTitle(const juce::String& title)
     {
