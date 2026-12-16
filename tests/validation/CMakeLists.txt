@@ -24,6 +24,7 @@ if(NOT WIN32)
   # macOS: Steinberg's validator runs straight from ctest, and pluginval through tools/pluginval.sh with the pinned
   # macOS build (tools/tools-macos.lock; tools/fetch-tools.sh pluginval fetches it). Without it the pluginval tests
   # fail and say so, as on Windows. The PowerShell runners' self-test and its stand-in pluginval are Windows-only.
+  # macOS also has bundle.<plugin> (label validator): the bundle's signature and exports, check_bundle.cmake.
   spool_add_vst3sdk()
   if(TARGET validator)
     add_custom_target(spool_validation_tools ALL)
@@ -36,6 +37,14 @@ if(NOT WIN32)
       continue()
     endif()
     string(TOLOWER "${_kind}" _name)
+    if(APPLE)
+      # The bundle as it leaves the build: signed last, so codesign --verify --strict passes with moduleinfo.json in
+      # it, and exporting only the VST3 entry points (check_bundle.cmake).
+      add_test(NAME bundle.${_name}
+        COMMAND "${CMAKE_COMMAND}" "-Dbundle=$<TARGET_BUNDLE_DIR:${_target}>" "-Dmodule=$<TARGET_FILE:${_target}>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_bundle.cmake")
+      set_tests_properties(bundle.${_name} PROPERTIES LABELS validator TIMEOUT 120)
+    endif()
     if(TARGET validator)
       add_test(NAME validator.${_name}
         COMMAND "$<TARGET_FILE:validator>" -e

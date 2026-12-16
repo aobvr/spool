@@ -94,7 +94,12 @@ check_bundle() {
   [ -f "$b/Contents/MacOS/$exe" ] || spool_refuse "$b has no Contents/MacOS/$exe (a configure makes the folder; only a build puts the module in it)"
   file -b "$b/Contents/MacOS/$exe" | grep -q 'Mach-O.*bundle' || spool_refuse "$b/Contents/MacOS/$exe is not a Mach-O bundle"
   [ -f "$b/Contents/Resources/moduleinfo.json" ] || spool_refuse "$b has no Contents/Resources/moduleinfo.json"
-  codesign --verify "$b" 2>/dev/null || spool_refuse "$b's signature does not verify (codesign --verify); build it again"
+  # The build signs each bundle last, after JUCE writes its moduleinfo.json (cmake/SpoolPlugin.cmake). A bundle built
+  # before that was signed too early: building again does nothing while nothing changed, so say how to sign it.
+  local why
+  if ! why="$(codesign --verify --strict "$b" 2>&1)"; then
+    spool_refuse "$b's signature does not verify (codesign --verify --strict: $(printf '%s\n' "$why" | tail -n 1)). Sign it again with: codesign --force --sign - \"$b\""
+  fi
   echo "$exe"
 }
 
@@ -185,7 +190,7 @@ for b in "${bundles[@]}"; do
   tmp="$destination/$name.tmp-$run_id"
   act "copy" "$name -> $tmp" ditto "$b" "$tmp"
   if [ "$dry_run" = 0 ]; then
-    if ! same_files "$b" "$tmp" || ! codesign --verify "$tmp" 2>/dev/null; then
+    if ! same_files "$b" "$tmp" || ! codesign --verify --strict "$tmp" 2>/dev/null; then
       rm -rf "$tmp"
       echo "failed: the copy of $name does not match the build, or its signature does not verify; nothing was installed" >&2
       exit 4

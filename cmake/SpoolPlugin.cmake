@@ -19,7 +19,8 @@
 # else: COPY_PLUGIN_AFTER_BUILD stays FALSE, and installing is tools\install.ps1's job (tools/install-macos.sh on
 # macOS, where the dev bundle is named without parentheses: "Spool Deck dev.vst3", see below).
 # VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7 writes Contents\Resources\moduleinfo.json
-# with a helper compiled from the plugin's definitions (it no longer loads the module). Hosts'
+# with a helper compiled from the plugin's definitions (it no longer loads the module; on macOS the
+# bundle is signed after it, see "post-build steps" below). Hosts'
 # scanners still create plugins only to read them, so no plugin may write a file in its
 # constructor (DESIGN 11.4 rule 8).
 #
@@ -194,14 +195,30 @@ function(spool_add_plugin target)
   # RelWithDebInfo links incrementally by default, and the linker's .ilk file (about 90 MB) would
   # sit inside the bundle, which tools\install.ps1 copies whole. The PDB stays beside the bundle
   # (JUCE's PDB_OUTPUT_DIRECTORY), in Release too ("PDBs" above).
-  # macOS: a bundle exports every global symbol, so the allocation counter's operator new and delete
-  # (plugins/common/AllocationCounter.cpp) would be exported, and dyld could hand them to other images or hand the
-  # module the C++ library's instead (weak-symbol coalescing). Kept inside the module, as a DLL keeps them on Windows:
-  # the module's own calls bind to its own at link time, and the host never sees them.
+  # macOS: a bundle exports every global symbol it does not hide, and spool_core and the libwebp code JUCE compiles in
+  # are built with default visibility, so the module would export hundreds of them: spool_core's functions, its
+  # typeinfo as weak symbols (which dyld merges across images, a dev and a release Deck in one host among them) and
+  # the allocation counter's operator new and delete (plugins/common/AllocationCounter.cpp), which dyld could hand to
+  # other images or replace with the C++ library's. The module exports what a DLL exports on Windows, the VST3 entry
+  # points and nothing else: GetPluginFactory, and bundleEntry and bundleExit, which macOS hosts call around it.
+  # Everything else stays inside the module, and its own calls bind to its own code at link time. The validator
+  # label's bundle.<plugin> test checks the list (tests/validation/check_bundle.cmake).
   if(APPLE)
     target_link_options(${target}_VST3 PRIVATE
-      "LINKER:-unexported_symbol,__Znw*" "LINKER:-unexported_symbol,__Zna*"
-      "LINKER:-unexported_symbol,__Zdl*" "LINKER:-unexported_symbol,__Zda*")
+      "LINKER:-exported_symbol,_GetPluginFactory"
+      "LINKER:-exported_symbol,_bundleEntry"
+      "LINKER:-exported_symbol,_bundleExit")
+  endif()
+
+  # macOS: JUCE 9.0.7 adds three post-build steps to a VST3 in this order: the ad-hoc signature (only when the old
+  # one no longer verifies), then removing moduleinfo.json, then writing it again. So the seal is made before the
+  # manifest exists, or over the previous build's manifest, and a clean build's bundle fails codesign --verify ("a
+  # sealed resource is missing or invalid"). Post-build steps run in the order they are added, so this one, added
+  # after juce_add_plugin, signs the finished bundle last, on every link. A failed signature fails the build.
+  if(APPLE)
+    add_custom_command(TARGET ${target}_VST3 POST_BUILD
+      COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:${target}_VST3>"
+      VERBATIM)
   endif()
 
   if(MSVC)
