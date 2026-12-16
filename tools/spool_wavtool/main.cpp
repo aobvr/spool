@@ -14,6 +14,7 @@
 #include "spool_testaudio/Signals.h"
 #include "spool_testaudio/Wav.h"
 
+#include "spool_core/CharConv.h"
 #include "spool_core/PrintWriter.h"
 #include "spool_core/Units.h"
 
@@ -146,7 +147,7 @@ JSON reports write dB values of an exact null as null (JSON has no -inf) and say
     double parseNumber(std::string_view text, std::string_view what)
     {
         double value = 0.0;
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+        const auto [end, error] = spool::fromChars(text.data(), text.data() + text.size(), value);
         if (error != std::errc() || end != text.data() + text.size() || !std::isfinite(value))
             throw UsageError(std::format("{}: '{}' is not a number", what, text));
         return value;

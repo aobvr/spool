@@ -1,5 +1,7 @@
 #include "spool_core/Analysis.h"
 
+#include "spool_core/CharConv.h"
+
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -96,7 +98,7 @@ namespace spool::analysis
             if (text.empty())
                 return std::nullopt;
             double value = 0.0;
-            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, std::chars_format::fixed);
+            const auto [end, error] = spool::fromChars(text.data(), text.data() + text.size(), value, std::chars_format::fixed);
             if (error != std::errc{} || end != text.data() + text.size())
                 return std::nullopt;
             return tempoIfInRange(value);
@@ -898,7 +900,7 @@ namespace spool::analysis
             if (followed || preceded)
             {
                 double value = 0.0;
-                const auto [ptr, error] = std::from_chars(s.data() + start, s.data() + end, value, std::chars_format::fixed);
+                const auto [ptr, error] = spool::fromChars(s.data() + start, s.data() + end, value, std::chars_format::fixed);
                 if (error == std::errc{} && ptr == s.data() + end && inTempoRange(value))
                     return value;
             }

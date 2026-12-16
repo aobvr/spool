@@ -528,7 +528,10 @@ namespace spool
         [[nodiscard]] std::int64_t lookaheadFill() const noexcept;
         // The loop's pre-roll at this start (6.6.4), or a Fill of length 0.
         [[nodiscard]] Fill loopPreRoll(const DeckTransport& transport, const DeckControls& controls) const noexcept;
-        void requestRelocation(Relocation kind, Fill fill = {}) noexcept;
+        void requestRelocation(Relocation kind, Fill fill) noexcept;
+        // No bank to fill. An overload rather than a default argument: clang needs Fill's member initializers before
+        // the class is complete, which a default argument "= {}" inside the class does not give it.
+        void requestRelocation(Relocation kind) noexcept { requestRelocation(kind, Fill{}); }
         // A seek's, a refuted loop's or Re-prime's resync from the new place at `at`, with the lookahead's bank to fill.
         void requestSeekRelocation(Relocation kind, std::int64_t at) noexcept;
         void startRelocation(Relocation kind, std::int64_t newest) noexcept;

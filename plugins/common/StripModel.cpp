@@ -1,5 +1,7 @@
 #include "common/StripModel.h"
 
+#include "spool_core/CharConv.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -56,7 +58,7 @@ namespace spool::common::strip
             if (t.empty() || !((t.front() >= '0' && t.front() <= '9') || t.front() == '.'))
                 return std::nullopt;
             double value = 0.0;
-            const auto [end, error] = std::from_chars(t.data(), t.data() + t.size(), value, std::chars_format::general);
+            const auto [end, error] = spool::fromChars(t.data(), t.data() + t.size(), value, std::chars_format::general);
             if (error != std::errc{} || end != t.data() + t.size() || !std::isfinite(value))
                 return std::nullopt;
             return negative ? -value : value;
