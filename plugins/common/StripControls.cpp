@@ -207,11 +207,20 @@ namespace spool::common::ui
         value.onEditorShow = [this] {
             if (auto* editor = value.getCurrentTextEditor())
             {
-                editor->setJustification(juce::Justification::centred);
+                editor->setJustification(value.getJustificationType());
+                // A text set from the left is typed from where it stands.
+                if (value.getJustificationType().testFlags(juce::Justification::left))
+                    editor->setIndents(std::max(0, value.getBorderSize().getLeft() - editor->getBorder().getLeft()),
+                                       editor->getTopIndent());
                 editor->setFont(value.getFont());
                 editor->setSelectAllWhenFocused(true);
                 editor->selectAll();
             }
+        };
+        value.onHover = [this](bool over) {
+            hovered = over;
+            if (quiet)
+                repaint();
         };
         addAndMakeVisible(value);
 
@@ -266,6 +275,28 @@ namespace spool::common::ui
         value.setFont(valueFont(height));
     }
 
+    void ValueField::setDisplayStyle(float fontHeight)
+    {
+        value.setFont(displayFont(fontHeight));
+        setQuiet(true);
+    }
+
+    void ValueField::setQuiet(bool shouldBeQuiet)
+    {
+        if (quiet == shouldBeQuiet)
+            return;
+        quiet = shouldBeQuiet;
+        repaint();
+    }
+
+    void ValueField::setTextFromLeft(int inset)
+    {
+        const juce::BorderSize<int> border = value.getBorderSize();
+        value.setJustificationType(juce::Justification::centredLeft);
+        value.setBorderSize(juce::BorderSize<int>(border.getTop(), std::max(0, inset), border.getBottom(), border.getRight()));
+        repaint();
+    }
+
     void ValueField::setTooltip(const juce::String& text)
     {
         value.setTooltip(text);
@@ -279,6 +310,13 @@ namespace spool::common::ui
         return valueWidth + tagWidth;
     }
 
+    int ValueField::fittedWidth() const
+    {
+        // The text, the box's borders, and two pixels so the text is never squeezed by a rounding.
+        const float text = juce::GlyphArrangement::getStringWidth(value.getFont(), value.getText());
+        return static_cast<int>(std::ceil(text)) + value.getBorderSize().getLeftAndRight() + 2;
+    }
+
     void ValueField::resized()
     {
         auto area = getLocalBounds();
@@ -288,10 +326,11 @@ namespace spool::common::ui
 
     void ValueField::paint(juce::Graphics& g)
     {
-        // deck-style.md, "Shapes": a wash fill, a 1 px line outline, a 10 px radius; silver while typing.
+        // deck-style.md, "Shapes": a wash fill, a 1 px line outline, a 10 px radius; silver while typing. A quiet field
+        // shows them only under the mouse or while it is typed in.
         const auto box = value.getBounds().toFloat().reduced(0.5f);
         const float radius = std::min(10.0f, box.getHeight() * 0.5f);
-        if (editable)
+        if (editable && (!quiet || hovered || value.isBeingEdited()))
         {
             g.setColour(tokens::wash);
             g.fillRoundedRectangle(box, radius);
@@ -304,6 +343,20 @@ namespace spool::common::ui
             g.setFont(font(13.0f));
             g.drawFittedText(placeholder, value.getBounds().reduced(4, 0), juce::Justification::centred, 1);
         }
+    }
+
+    void ValueField::Box::mouseEnter(const juce::MouseEvent& e)
+    {
+        juce::Label::mouseEnter(e);
+        if (onHover)
+            onHover(true);
+    }
+
+    void ValueField::Box::mouseExit(const juce::MouseEvent& e)
+    {
+        juce::Label::mouseExit(e);
+        if (onHover)
+            onHover(false);
     }
 
     // ---- ChoiceButtons ----
@@ -393,11 +446,12 @@ namespace spool::common::ui
     namespace
     {
         // The fader is the site's ruler (deck-style.md, "The axis motif"): the value over the thumb, the line, its ticks
-        // and their labels 19 px below it. The line's ends sit kSideInset in from the edges so the end labels fit.
-        constexpr float kSideInset = 18.0f;
+        // and their labels 19 px below it. The line's ends sit in from the component's sides: by default far enough
+        // for the end labels to be centred under them.
         constexpr float kValueTextHeight = 18.0f;
         constexpr float kLineBelowText = 12.0f;
-        constexpr float kThumbSize = 12.0f;
+        constexpr float kThumbSize = 2.0f * StripFader::kThumbHalf;
+        constexpr float kValueTextPad = 6.0f;  // at each side of the value's words, in their box
 
         void hatch(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour colour)
         {
@@ -481,6 +535,15 @@ namespace spool::common::ui
         repaint();
     }
 
+    void StripFader::setSideInset(float pixels)
+    {
+        const float next = std::max(0.0f, pixels);
+        if (next == sideInset)
+            return;
+        sideInset = next;
+        repaint();
+    }
+
     float StripFader::lineY() const
     {
         return std::min(kValueTextHeight + kLineBelowText, static_cast<float>(getHeight()) - 14.0f);
@@ -490,8 +553,8 @@ namespace spool::common::ui
     {
         // Where a press takes the fader: the line's length, a thumb's height around it.
         const float y = lineY();
-        const float width = std::max(10.0f, static_cast<float>(getWidth()) - 2.0f * kSideInset);
-        return {kSideInset, y - 10.0f, width, 20.0f};
+        const float width = std::max(10.0f, static_cast<float>(getWidth()) - 2.0f * sideInset);
+        return {sideInset, y - 10.0f, width, 20.0f};
     }
 
     float StripFader::xForPercent(double percent) const
@@ -513,6 +576,9 @@ namespace spool::common::ui
         const auto track = trackArea();
         const float y = lineY();
         const auto band = juce::Rectangle<float>(track.getX(), y - 9.0f, track.getWidth(), 21.0f);
+        // With less than its usual inset the ruler keeps its words inside the component: see the class.
+        const bool toTheSides = sideInset < kDefaultSideInset;
+        const float fullWidth = static_cast<float>(getWidth());
 
         // The parts that cannot be reached (the parameter's floor) or honoured now (6.6.3, 8.8: the warning colour).
         if (unreachableBelow > low)
@@ -538,7 +604,7 @@ namespace spool::common::ui
                 return highText;
             return percentLabel(v);
         });
-        drawRuler(g, track.getX(), track.getRight(), y, low, high, ticks, 11.5f);
+        drawRuler(g, track.getX(), track.getRight(), y, low, high, ticks, 11.5f, 0.0f, toTheSides ? fullWidth : 0.0f);
 
         // The thumb: a silver square on the line; steel at an end when the value lies outside the range.
         const bool inside = current >= low && current <= high;
@@ -549,8 +615,10 @@ namespace spool::common::ui
 
         // The value, over the thumb, kept inside the component.
         g.setFont(styleFont(Face::SemiBold, 14.5f, 0.0f, true));
-        const float textWidth = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), valueText) + 12.0f;
-        const float left = std::clamp(x - textWidth * 0.5f, 0.0f, std::max(0.0f, static_cast<float>(getWidth()) - textWidth));
+        const float textWidth = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), valueText) + 2.0f * kValueTextPad;
+        // Its box inside the component; or, to the sides, its words.
+        const float spare = toTheSides ? kValueTextPad : 0.0f;
+        const float left = std::clamp(x - textWidth * 0.5f, -spare, std::max(-spare, fullWidth - textWidth + spare));
         g.setColour(inside ? tokens::light : tokens::steel);
         g.drawText(valueText, juce::Rectangle<float>(left, 0.0f, textWidth, kValueTextHeight), juce::Justification::centred);
     }

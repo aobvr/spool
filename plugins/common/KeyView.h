@@ -46,9 +46,23 @@ namespace spool::common
 
     // The KEY row (8.6, 8.7): the typed key and tuning, the sounding key with its cents, and the equivalent A4; and
     // below them the nearest exact landing and the other advice of 9.1. Shared by the Deck and, in MS2, the Host.
+    //
+    // It can show a subset (the Deck's tab layout, docs/design/deck-layout.md): the compact form for the Speed tab,
+    // or the tuning alone for the Settings tab. The parts not shown stay children, hidden and with empty bounds, so
+    // setContent and the callbacks work the same in every layout.
     class KeyView final : public juce::Component
     {
     public:
+        enum class Layout
+        {
+            Full,     // the whole row, as the strip has it
+            Compact,  // "KEY [A min (8A)] -> Bb min (3A) +19.4 c" with the advice under it, in 280 x 44. A reading
+                      // too long for its line (both neighbours) takes two, smaller, breaking between the two keys;
+                      // the reading and the advice are whole in their tooltips. In 280 x 28 it is its first line
+                      // alone (the Deck's Speed tab says the advice itself, on a line that is long enough)
+            Tuning,   // the tuning field and the equivalent A4
+        };
+
         struct Content
         {
             juce::String typedKey;    // empty: the field invites a key
@@ -59,7 +73,7 @@ namespace spool::common
             strip::Tone readingTone = strip::Tone::Accent;
         };
 
-        KeyView();
+        explicit KeyView(Layout layout = Layout::Full);
 
         void setContent(const Content& content);
 
@@ -70,6 +84,10 @@ namespace spool::common
         void resized() override;
 
     private:
+        void fitCompactReading();
+
+        const Layout layout;
+        juce::String readingText;  // the compact layout's reading as given; it may be shown with other break points
         ui::Caption caption{"KEY", 12.0f, true};
         ui::ValueField key;
         ui::ValueField tuning;

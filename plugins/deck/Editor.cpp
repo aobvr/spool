@@ -4,8 +4,10 @@
 
 #include "spool_core/Units.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 
 namespace spool::deck
 {
@@ -32,13 +34,15 @@ namespace spool::deck
                 label.setText(text, juce::dontSendNotification);
         }
 
+        // A line of text in the window: no border, so it starts at its left edge.
         void styleLabel(juce::Label& label, const juce::Font& font, juce::Colour colour,
-                   juce::Justification justification = juce::Justification::centredLeft)
+                        juce::Justification justification = juce::Justification::centredLeft)
         {
             label.setFont(font);
             label.setColour(juce::Label::textColourId, colour);
             label.setJustificationType(justification);
             label.setMinimumHorizontalScale(0.8f);
+            label.setBorderSize(juce::BorderSize<int>(0));
             label.setInterceptsMouseClicks(false, false);
         }
 
@@ -56,15 +60,71 @@ namespace spool::deck
             button.setClickingTogglesState(false);
         }
 
-        // ---- the window's rows (deck-style.md: no boxes, space and headings; wash panels for the groups) ----
-        constexpr int kMargin = 24;
-        constexpr int kHeaderHeight = 72;
-        constexpr float kWordmarkHeight = 30.0f;
-        constexpr int kHeadingWidth = 84;
-        constexpr int kCorridorHeight = 150;
-        constexpr int kGesturesHeight = 40;
-        // The PRINT panel: its rows, three tiles, the rule note, the export tile, the pre-fader line and the folder
-        // (PrintPanel::kHeight).
+        int textWidth(const juce::Font& font, const juce::String& text)
+        {
+            return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, text)));
+        }
+
+        // Every text being typed under a component is taken, as when its field loses the focus.
+        void finishEdits(juce::Component& root)
+        {
+            std::vector<juce::Component::SafePointer<juce::Label>> editing;
+            const std::function<void(juce::Component&)> collect = [&](juce::Component& c) {
+                if (auto* label = dynamic_cast<juce::Label*>(&c); label != nullptr && label->isBeingEdited())
+                    editing.emplace_back(label);
+                for (auto* child : c.getChildren())
+                    collect(*child);
+            };
+            collect(root);
+            for (auto& label : editing)
+                if (label != nullptr)
+                    label->hideEditor(false);
+        }
+
+        // ---- the window at 100 % (docs/design/deck-layout.md) ----
+        constexpr int kLeft = Editor::kMargin;
+        constexpr int kRight = Editor::kWidth - Editor::kMargin;
+        constexpr int kFullWidth = kRight - kLeft;
+        constexpr int kTabTop = Editor::kTopBar + 8;  // a tab's first row
+        constexpr float kWordmarkHeight = 28.0f;
+        constexpr float kWordmarkBaseline = 43.0f;    // the top bar's parts are centred on y 34
+        constexpr int kTabsLeft = 150;
+        constexpr int kCaptionWidth = 84;             // a row's heading, on Live and Settings
+
+        // Speed: the labels over the two tempos, the tempos, the readings and the key, the ruler, PRINT ON EXPORT.
+        constexpr int kLabelsRow = 14;
+        constexpr int kBpmRow = 70;
+        constexpr float kLeftNumber = 18.0f;
+        constexpr float kRightNumber = 60.0f;
+        constexpr int kLeftNumberHeight = 26;
+        constexpr int kNumberInset = 7;               // from the large number's box to its first digit
+        constexpr int kTagGap = 5;                    // between a label and its tag
+        constexpr int kArrowWidth = 34;
+        constexpr int kBpmCaptionWidth = 36;
+        constexpr int kBpmCaptionHeight = 16;
+        constexpr int kHintRow = 17;
+        constexpr int kHintRows = 3;
+        constexpr int kReadingsTop = kTabTop + kLabelsRow + kBpmRow + 8;
+        constexpr int kReadingsHeight = 28;           // the readings, and the key beside them
+        constexpr int kKeyWidth = 280;
+        constexpr int kAdviceRow = 16;                // the key's advice, under the key
+        constexpr int kAdviceLeft = kRight - kKeyWidth + 30;  // under the key's field, while the advice is short
+        constexpr int kFaderTop = kReadingsTop + kReadingsHeight + kAdviceRow + 4;
+        constexpr int kArmRow = 32;
+        constexpr float kArmFont = 12.5f;
+
+        // Live: the meter, then its rows.
+        constexpr int kMeterHeight = 78;
+        constexpr int kLiveRow = 26;
+        constexpr int kGesturesRow = 30;
+
+        // Settings: rows of 30 px in two columns, then two rows over both. Each of those two ends in a quiet readout.
+        constexpr int kSettingsRow = 30;
+        constexpr int kLeftColumn = 372;
+        constexpr int kColumnGap = 24;
+        constexpr int kRangeRow = 6;                  // the ranges; the latency
+        constexpr int kPrintRow = 7;                  // the print's role and format; the version
+        constexpr int kReadout = 16;
     }
 
     int Editor::liveEditors() noexcept
@@ -83,46 +143,32 @@ namespace spool::deck
 
         const juce::String storedNotation = processor.printService().settings().get(kNotationKey).toString();
         window.notation = storedNotation == "camelot" ? keys::Notation::CamelotFirst : keys::Notation::NoteNames;
+        // The tab this instance last showed; a number that is no tab opens on Speed.
+        const int storedTab = processor.editorTab();
+        tab = storedTab >= 0 && storedTab <= static_cast<int>(Tab::Settings) ? static_cast<Tab>(storedTab) : Tab::Speed;
 
-        // ---- header: the wordmark is painted; the identity, mode, badge, status line and latency are parts ----
-        styleLabel(identity, ui::headingFont(11.5f), tokens::slate);
+        // ---- the top bar: the wordmark is painted; the identity, the tabs and the mode are parts ----
+        styleLabel(identity, ui::headingFont(10.0f), tokens::slate);
         identity.setText(SPOOL_IDENTITY_DEV ? "DEV" : "", juce::dontSendNotification);
+        tabs.setSelected(static_cast<int>(tab));
+        tabs.onSelect = [this](int index) { selectTab(static_cast<Tab>(index)); };
         mode.setTooltipAt(0, "THRU: audio passes untouched, 66 samples late; the strip is a calculator");
         mode.setTooltipAt(1, "TAPE: true varispeed of the live input (FL stays at the original tempo)");
         mode.onChoose = [this](int index) { pressMode(index == 1 ? DeckMode::Tape : DeckMode::Thru); };
-        armedSwitch(restoreTape, 12.0f, "Reopen in TAPE: a project saved in TAPE opens in TAPE, armed as saved. Off: it opens in "
-                                        "THRU with a resume button (11.2)");
-        restoreTape.onClick = [this] { applyEdit(view::setRestoreTape(inputs(), !current.restoreTape)); };
-        styleLabel(badge, ui::displayFont(17.0f), tokens::light);
-        armedSwitch(resume, 13.0f, "Reopened in THRU from a TAPE save (11.2): press to play TAPE again");
-        resume.setToggleState(true, juce::dontSendNotification);
-        resume.onClick = [this] {
-            processor.resumeTape();
-            refresh();
-        };
-        // The status line is read while it changes: a little less tight than the badge, so its words stay apart.
-        styleLabel(state, ui::styleFont(ui::Face::Display, 16.0f, -0.012f, true), tokens::light);
-        styleLabel(latency, ui::styleFont(ui::Face::Medium, 12.5f, 0.02f, true), tokens::steel, juce::Justification::centredRight);
-        latency.setTooltip("The latency the Deck reports to the host, at the current sample rate");
 
-        // ---- "FL is at" and placement ----
-        tempoRef.setTooltipAt(0, "FL plays at the material's own tempo; the Deck's speed is the varispeed (TAPE, Print)");
-        tempoRef.setTooltipAt(1, "FL is already at the new tempo (Resample clips): the Deck reads what happened");
-        tempoRef.onChoose = [this](int index) { pressTempoRef(index == 1); };
-        styleLabel(hint, ui::font(13.5f), tokens::silver);
-        styleLabel(placement, ui::styleFont(ui::Face::Medium, 13.5f), tokens::light);
-        placementButtons.setTooltipAt(0, "From the track name the host sends");
-        placementButtons.onChoose = [this](int index) {
-            const PlacementSetting setting = index == 1 ? PlacementSetting::Master : index == 2 ? PlacementSetting::Track
-                                                                                               : PlacementSetting::Auto;
-            applyEdit(view::choosePlacement(inputs(), setting));
-        };
-
-        // ---- the BPM row ----
-        leftLabel.setFont(ui::font(13.0f, true));
-        rightLabel.setFont(ui::font(13.0f, true));
-        left.setValueWidth(92);
-        right.setValueWidth(92);
+        // ---- Speed: the two tempos ----
+        for (ui::Caption* label : {&leftLabel, &rightLabel})
+        {
+            // Section headings, starting where their number's first digit does (the left one: layoutBpmRow).
+            label->setFont(ui::headingFont(11.0f));
+            label->setColour(juce::Label::textColourId, tokens::slate);
+            label->setBorderSize(juce::BorderSize<int>(0, kNumberInset, 0, 0));
+        }
+        styleLabel(leftTag, ui::styleFont(ui::Face::SemiBold, 10.5f, 0.06f), tokens::steel);
+        styleLabel(rightTag, ui::styleFont(ui::Face::SemiBold, 10.5f, 0.06f), tokens::steel);
+        left.setFontHeight(kLeftNumber);
+        left.setTextFromLeft(kNumberHang);
+        right.setDisplayStyle(kRightNumber);
         left.onCommit = [this](const juce::String& text) { applyEdit(view::typeLeft(inputs(), text.toStdString())); };
         right.onCommit = [this](const juce::String& text) {
             const view::Inputs in = inputs();
@@ -130,35 +176,35 @@ namespace spool::deck
         };
         left.setTooltip("SOURCE: the material's own tempo (typing it changes RESULT only). ORIGINAL at the new tempo");
         right.setTooltip("RESULT: type a tempo to solve for the speed");
-        styleButton(equalsHost, 12.5f, "SOURCE follows FL's tempo");
-        equalsHost.onClick = [this] {
-            const view::Inputs in = inputs();
-            applyEdit(view::atNewTempo(in) ? view::originalEqualsHost(in) : view::sourceEqualsHost(in));
-        };
-        styleButton(half, 12.5f, "Halve ORIGINAL");
-        half.onClick = [this] { applyEdit(view::originalHalf(inputs())); };
-        styleButton(twice, 12.5f, "Double ORIGINAL");
-        twice.onClick = [this] { applyEdit(view::originalDouble(inputs())); };
-        styleButton(manual, 12.5f, "Use the manual tempo even when the host sends one");
-        manual.onClick = [this] {
-            const view::Inputs in = inputs();
-            applyEdit(view::setManualForce(in, !in.settings.manualForce));
-        };
         arrow.setJustificationType(juce::Justification::centred);
-        styleLabel(tempoNote, ui::font(13.0f), tokens::red);
+        styleLabel(tempoNote, ui::font(12.5f), tokens::red);
+        styleLabel(hint, ui::font(12.5f), tokens::silver, juce::Justification::topLeft);
 
-        // ---- the strip ----
-        total.onTotalTyped = [this](cs::Field field, const juce::String& text) {
+        // ---- Speed: the readings, the key, the ruler (their tuning parts and the ranges are on Settings) ----
+        const auto totalTyped = [this](cs::Field field, const juce::String& text) {
             applyEdit(view::typeTotal(inputs(), field, text.toStdString()));
         };
-        total.onHzFromTyped = [this](const juce::String& text) { applyEdit(view::typeHzFrom(inputs(), text.toStdString())); };
-        total.onHzToTyped = [this](const juce::String& text) { applyEdit(view::typeHzTo(inputs(), text.toStdString())); };
-        total.onHzPreset = [this](int preset) {
+        const auto hzFromTyped = [this](const juce::String& text) { applyEdit(view::typeHzFrom(inputs(), text.toStdString())); };
+        const auto hzToTyped = [this](const juce::String& text) { applyEdit(view::typeHzTo(inputs(), text.toStdString())); };
+        const auto hzPreset = [this](int preset) {
             const view::Inputs in = inputs();
             applyEdit(preset < 0 ? view::resetHzFrom(in) : view::chooseHzPreset(in, static_cast<std::size_t>(preset)));
         };
-        key.onKeyTyped = [this](const juce::String& text) { applyEdit(view::typeKey(inputs(), text.toStdString())); };
-        key.onTuningTyped = [this](const juce::String& text) { applyEdit(view::typeTuning(inputs(), text.toStdString())); };
+        for (ui::TotalRow* row : {&total, &tuningHz})
+        {
+            row->onTotalTyped = totalTyped;
+            row->onHzFromTyped = hzFromTyped;
+            row->onHzToTyped = hzToTyped;
+            row->onHzPreset = hzPreset;
+        }
+        for (common::KeyView* keyView : {&key, &tuningKey})
+        {
+            keyView->onKeyTyped = [this](const juce::String& text) { applyEdit(view::typeKey(inputs(), text.toStdString())); };
+            keyView->onTuningTyped = [this](const juce::String& text) { applyEdit(view::typeTuning(inputs(), text.toStdString())); };
+        }
+        // The key's advice, as the key's own part draws it: its text starts 5 px in, under the key field's.
+        styleLabel(keyAdvice, ui::font(13.0f), tokens::steel);
+        keyAdvice.setBorderSize(juce::BorderSize<int>(0, 5, 0, 0));
 
         fader.fader.onDragStart = [this] {
             dragging = true;
@@ -179,50 +225,20 @@ namespace spool::deck
             refresh();
         };
         fader.fader.onReset = [this] { applyEdit(view::faderReset(inputs())); };
-        fader.ranges.onChoose = [this](int index) { applyEdit(view::chooseRange(inputs(), static_cast<std::size_t>(index))); };
-        fader.onCustomTyped = [this](const juce::String& text) { applyEdit(view::typeCustomRange(inputs(), text.toStdString())); };
-        snap.snap.onChoose = [this](int index) {
-            const auto setting = index == 1 ? DeckSettings::Snap::Semitone : index == 2 ? DeckSettings::Snap::Key : DeckSettings::Snap::Off;
-            applyEdit(view::chooseSnap(inputs(), setting));
-        };
-        snap.onGlideTyped = [this](const juce::String& text) { applyEdit(view::typeGlide(inputs(), text.toStdString())); };
-        notation.setTooltipAt(0, "Keys as note names first: \"Bb min (3A)\"");
-        notation.setTooltipAt(1, "Keys as Camelot codes first, as in rekordbox: \"3A (Bb min)\"");
-        notation.onChoose = [this](int index) { setNotation(index == 1 ? keys::Notation::CamelotFirst : keys::Notation::NoteNames); };
-        styleLabel(outputPeak, ui::valueFont(13.0f), tokens::steel, juce::Justification::centredRight);
-        outputPeak.setTooltip("The Deck's output peak, held for 1.5 s: resampling a limited master can go over 0 dBFS");
-        for (int i = 0; i < 4; ++i)
-            trim.setTooltipAt(i, "Monitor trim: TAPE's live output only, never a print or FL's export (6.6.6)");
-        trim.onChoose = [this](int index) {
-            applyEdit(view::chooseTrim(inputs(), view::kTrimSteps[static_cast<std::size_t>(std::clamp(index, 0, 3))]));
-        };
+        ranges.ranges.onChoose = [this](int index) { applyEdit(view::chooseRange(inputs(), static_cast<std::size_t>(index))); };
+        ranges.onCustomTyped = [this](const juce::String& text) { applyEdit(view::typeCustomRange(inputs(), text.toStdString())); };
 
-        // ---- the corridor ----
-        ring.setValueWidth(52);
-        ring.setFontHeight(13.5f);
-        ring.setTooltip("The ring's length, 10 .. 300 s: how far behind a slow-down can fall, and the longest loop slip can "
-                        "use (used from the next stop)");
-        ring.onCommit = [this](const juce::String& text) { applyEdit(view::typeRing(inputs(), text.toStdString())); };
+        // ---- Speed: PRINT ON EXPORT, the Print tab's switch ----
+        armedSwitch(armSpeed, kArmFont, print.armButton().getTooltip());
+        armSpeed.onClick = [this] { print.pressArm(); };
+        styleLabel(armSentence, ui::font(13.0f), tokens::steel);
+
+        // ---- Live: the corridor's controls ----
         lookahead.setValueWidth(60);
         lookahead.setFontHeight(13.5f);
         lookahead.setTooltip("Lookahead: silence after each start or seek while a bank fills, which a speed-up then spends (6.6.2)");
         lookahead.onCommit = [this](const juce::String& text) { applyEdit(view::typeLookahead(inputs(), text.toStdString())); };
-        armedSwitch(reportLookahead, 12.0f, "Report the lookahead to the host as latency (at most 0.50 s), so a bus stays "
-                                            "aligned with the other tracks");
-        reportLookahead.onClick = [this] { applyEdit(view::setReportLookahead(inputs(), !current.reportLookahead)); };
-        styleLabel(lookaheadNote, ui::font(13.0f), tokens::steel);
-        styleButton(reprime, 12.5f, "Re-prime: forget the loop and start detecting it again (6.6.4)");
-        reprime.onClick = [this] {
-            processor.requestReprime();
-            refresh();
-        };
-        styleButton(hearLive, 12.5f, "Hold to hear the live signal (THRU) while TAPE carries on underneath (6.6.6)");
-        hearLive.onHold = [this](bool held) { holdHearLive(held); };
-        styleButton(returnButton, 12.5f, "Return to rest: back in sync with FL now, behind a crossfade");
-        returnButton.onClick = [this] {
-            processor.requestReturn();
-            refresh();
-        };
+        styleLabel(lookaheadNote, ui::font(12.5f), tokens::steel);
         loop.setTooltipAt(0, "Loop slip from FL's loop points, confirmed by a wrap or the audio");
         loop.setTooltipAt(1, "No loop slip");
         loop.setTooltipAt(2, "A loop length typed in bars (Live's Session view)");
@@ -235,48 +251,194 @@ namespace spool::deck
         loopBars.setFontHeight(13.5f);
         loopBars.setTooltip("The loop's length in bars, 1 .. 64");
         loopBars.onCommit = [this](const juce::String& text) { applyEdit(view::typeLoopBars(inputs(), text.toStdString())); };
+        styleButton(reprime, 12.5f, "Re-prime: forget the loop and start detecting it again (6.6.4)");
+        reprime.onClick = [this] {
+            processor.requestReprime();
+            refresh();
+        };
+        styleButton(hearLive, 12.5f, "Hold to hear the live signal (THRU) while TAPE carries on underneath (6.6.6)");
+        hearLive.onHold = [this](bool held) { holdHearLive(held); };
+        styleButton(returnButton, 12.5f, "Return to rest: back in sync with FL now, behind a crossfade");
+        returnButton.onClick = [this] {
+            processor.requestReturn();
+            refresh();
+        };
 
-        // ---- the gestures (6.7): each is also a host parameter ----
-        armedSwitch(stopGesture, 13.0f, "Tape stop: on stops the tape over the stop time, off starts it again (the Tape stop parameter)");
+        // ---- Live: the gestures (6.7), each also a host parameter ----
+        armedSwitch(stopGesture, 12.5f, "Tape stop: on stops the tape over the stop time, off starts it again (the Tape stop parameter)");
         stopGesture.onClick = [this] {
             processor.setGestureSwitch(Processor::GestureButton::Stop, !processor.gestureSwitch(Processor::GestureButton::Stop));
             refresh();
         };
-        styleButton(dipGesture, 13.0f, "Dip: the speed drops for the dip's length, then catches up exactly (the Dip parameter)");
+        styleButton(dipGesture, 12.5f, "Dip: the speed drops for the dip's length, then catches up exactly (the Dip parameter)");
         dipGesture.onClick = [this] {
             processor.pressGesture(Processor::GestureButton::Dip);
             refresh();
         };
         bendGesture.onBend = [this](double amount) { processor.beginBend(amount); };
         bendGesture.onRelease = [this] { processor.endBend(); };
-        styleButton(returnGesture, 13.0f, "Return on the next bar or beat as heard (the Return parameter)");
+        styleButton(returnGesture, 12.5f, "Return on the next bar or beat as heard (the Return parameter)");
         returnGesture.onClick = [this] {
             processor.pressGesture(Processor::GestureButton::Return);
             refresh();
         };
-        styleLabel(gestureNote, ui::font(13.0f), tokens::steel);
+        styleLabel(liveNote, ui::font(12.5f), tokens::steel);
 
-        // ---- print, lines, questions ----
-        print.onEdit = [this](const view::Edit& e) { applyEdit(e); };
-        lines.onDismiss = [this](std::uint32_t bit) {
+        // ---- Settings: the left column ----
+        tempoRef.setTooltipAt(0, "FL plays at the material's own tempo; the Deck's speed is the varispeed (TAPE, Print)");
+        tempoRef.setTooltipAt(1, "FL is already at the new tempo (Resample clips): the Deck reads what happened");
+        tempoRef.onChoose = [this](int index) { pressTempoRef(index == 1); };
+        styleButton(equalsHost, 12.5f, "SOURCE follows FL's tempo");
+        equalsHost.onClick = [this] {
+            const view::Inputs in = inputs();
+            applyEdit(view::atNewTempo(in) ? view::originalEqualsHost(in) : view::sourceEqualsHost(in));
+        };
+        styleButton(manual, 12.5f, "Use the manual tempo even when the host sends one");
+        manual.onClick = [this] {
+            const view::Inputs in = inputs();
+            applyEdit(view::setManualForce(in, !in.settings.manualForce));
+        };
+        styleButton(half, 12.5f, "Halve ORIGINAL");
+        half.onClick = [this] { applyEdit(view::originalHalf(inputs())); };
+        styleButton(twice, 12.5f, "Double ORIGINAL");
+        twice.onClick = [this] { applyEdit(view::originalDouble(inputs())); };
+        placementButtons.setTooltipAt(0, "From the track name the host sends");
+        placementButtons.onChoose = [this](int index) {
+            const PlacementSetting setting = index == 1 ? PlacementSetting::Master : index == 2 ? PlacementSetting::Track
+                                                                                               : PlacementSetting::Auto;
+            applyEdit(view::choosePlacement(inputs(), setting));
+        };
+        styleLabel(placement, ui::styleFont(ui::Face::Medium, 12.0f), tokens::light);
+        snap.snap.onChoose = [this](int index) {
+            const auto setting = index == 1 ? DeckSettings::Snap::Semitone : index == 2 ? DeckSettings::Snap::Key : DeckSettings::Snap::Off;
+            applyEdit(view::chooseSnap(inputs(), setting));
+        };
+        snap.onGlideTyped = [this](const juce::String& text) { applyEdit(view::typeGlide(inputs(), text.toStdString())); };
+        notation.setTooltipAt(0, "Keys as note names first: \"Bb min (3A)\"");
+        notation.setTooltipAt(1, "Keys as Camelot codes first, as in rekordbox: \"3A (Bb min)\"");
+        notation.onChoose = [this](int index) { setNotation(index == 1 ? keys::Notation::CamelotFirst : keys::Notation::NoteNames); };
+        for (int i = 0; i < 4; ++i)
+            trim.setTooltipAt(i, "Monitor trim: TAPE's live output only, never a print or FL's export (6.6.6)");
+        trim.onChoose = [this](int index) {
+            applyEdit(view::chooseTrim(inputs(), view::kTrimSteps[static_cast<std::size_t>(std::clamp(index, 0, 3))]));
+        };
+
+        // ---- Settings: the right column ----
+        ring.setValueWidth(52);
+        ring.setFontHeight(13.5f);
+        ring.setTooltip("The ring's length, 10 .. 300 s: how far behind a slow-down can fall, and the longest loop slip can "
+                        "use (used from the next stop)");
+        ring.onCommit = [this](const juce::String& text) { applyEdit(view::typeRing(inputs(), text.toStdString())); };
+        armedSwitch(restoreTape, 12.0f, "Reopen in TAPE: a project saved in TAPE opens in TAPE, armed as saved. Off: it opens in "
+                                        "THRU with a resume button (11.2)");
+        restoreTape.onClick = [this] { applyEdit(view::setRestoreTape(inputs(), !current.restoreTape)); };
+        armedSwitch(reportLookahead, 12.0f, "Report the lookahead to the host as latency (at most 0.50 s), so a bus stays "
+                                            "aligned with the other tracks");
+        reportLookahead.onClick = [this] { applyEdit(view::setReportLookahead(inputs(), !current.reportLookahead)); };
+        styleLabel(outputPeak, ui::valueFont(13.0f), tokens::steel);
+        outputPeak.setTooltip("The Deck's output peak, held for 1.5 s: resampling a limited master can go over 0 dBFS");
+
+        // ---- Settings: the readouts at the right of the last two rows. The latency is a reading (steel); the version
+        // is the quietest text of the window (slate) ----
+        styleLabel(latency, ui::styleFont(ui::Face::Medium, 11.5f, 0.02f, true), tokens::steel, juce::Justification::centredRight);
+        latency.setTooltip("The latency the Deck reports to the host, at the current sample rate");
+        styleLabel(version, ui::styleFont(ui::Face::Medium, 11.5f, 0.02f, true), tokens::slate, juce::Justification::centredRight);
+        version.setText(juce::String("version ") + JucePlugin_VersionString, juce::dontSendNotification);
+
+        // A row's heading starts at the margin.
+        for (ui::Caption* caption : {&lookaheadCaption, &loopCaption, &tapeCaption, &gesturesCaption, &flIsAt, &sourceCaption,
+                                     &placementCaption, &snapCaption, &notationCaption, &trimCaption, &tuningHzCaption,
+                                     &tuningKeyCaption, &ringCaption, &reopenCaption, &reportCaption, &peakCaption,
+                                     &rangeCaption, &printCaption})
+            caption->setBorderSize(juce::BorderSize<int>(0, 0, 0, 2));
+
+        // ---- the footer, the resume button over its status row, the print panel, questions ----
+        statusFooter.onDismiss = [this](std::uint32_t bit) {
             processor.clearNotes(bit);
             refresh();
         };
+        armedSwitch(resume, 12.5f, "Reopened in THRU from a TAPE save (11.2): press to play TAPE again");
+        resume.setToggleState(true, juce::dontSendNotification);
+        resume.onClick = [this] {
+            processor.resumeTape();
+            refresh();
+        };
+        print.onEdit = [this](const view::Edit& e) { applyEdit(e); };
 
-        for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &identity, &mode, &restoreTape, &badge, &state, &latency, &flIsAt, &tempoRef, &hint, &placementCaption, &placement,
-                 &placementButtons, &bpmCaption, &leftLabel, &left, &equalsHost, &manual, &arrow, &rightLabel, &right, &tempoNote,
-                 &total, &key, &fader, &snap, &notationCaption, &notation, &outputPeak, &trimCaption, &trim, &trimUnit, &corridor,
-                 &print, &lines})
-            addAndMakeVisible(c);
-        for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &resume, &half, &twice, &ring, &ringCaption, &ringUnit, &lookaheadCaption, &lookahead, &lookaheadUnit,
-                 &reportLookahead, &lookaheadNote, &reprime, &hearLive, &returnButton, &loopCaption, &loop, &loopBars,
-                 &loopBarsUnit, &gesturesCaption, &stopGesture, &dipGesture, &bendGesture, &returnGesture,
-                 &gestureNote, &question})
-            addChildComponent(c);
+        // The names the window's tests find the parts by.
+        const auto name = [](juce::Component& part, const char* id) { part.setComponentID(id); };
+        name(identity, "identity");
+        name(tabs, "tabs");
+        name(mode, "mode");
+        name(statusFooter, "footer");
+        name(cover, "cover");
+        name(resume, "resume");
+        name(leftLabel, "bpm.leftLabel");
+        name(leftTag, "bpm.leftTag");
+        name(rightLabel, "bpm.rightLabel");
+        name(rightTag, "bpm.rightTag");
+        name(left, "bpm.left");
+        name(right, "bpm.right");
+        name(tempoNote, "bpm.tempoNote");
+        name(hint, "bpm.hint");
+        name(total, "readings");
+        name(key, "key");
+        name(keyAdvice, "key.advice");
+        name(fader, "fader");
+        name(armSpeed, "arm.speed");
+        name(armSentence, "arm.sentence");
+        name(corridor, "corridor");
+        name(lookahead, "lookahead");
+        name(lookaheadNote, "lookahead.note");
+        name(loop, "loop");
+        name(loopBars, "loop.bars");
+        name(reprime, "reprime");
+        name(hearLive, "hearLive");
+        name(returnButton, "return");
+        name(stopGesture, "gesture.stop");
+        name(dipGesture, "gesture.dip");
+        name(bendGesture, "gesture.bend");
+        name(returnGesture, "gesture.return");
+        name(liveNote, "live.note");
+        name(print, "print");
+        name(tempoRef, "tempoRef");
+        name(equalsHost, "source.equalsHost");
+        name(manual, "source.manual");
+        name(half, "source.half");
+        name(twice, "source.twice");
+        name(placementButtons, "placement.buttons");
+        name(placement, "placement.text");
+        name(snapCaption, "snap.caption");
+        name(snap, "snap");
+        name(notation, "notation");
+        name(trim, "trim");
+        name(tuningHz, "tuning.hz");
+        name(tuningKey, "tuning.key");
+        name(ring, "ring");
+        name(restoreTape, "restoreTape");
+        name(reportLookahead, "lookahead.report");
+        name(outputPeak, "outputPeak");
+        name(ranges, "ranges");
+        name(print.roleControl(), "print.role");
+        name(print.formatControl(), "print.format");
+        name(latency, "latency");
+        name(version, "version");
 
+        // The tabs' parts first, then the top bar and the footer, which is in front of every tab; the resume button
+        // is over the footer, and a question over everything.
+        for (const Tab each : {Tab::Speed, Tab::Live, Tab::Print, Tab::Settings})
+            for (juce::Component* part : controlsOn(each))
+                addChildComponent(part);
+        addChildComponent(cover);
+        for (juce::Component* part : {static_cast<juce::Component*>(&identity), static_cast<juce::Component*>(&tabs),
+                                      static_cast<juce::Component*>(&mode), static_cast<juce::Component*>(&statusFooter)})
+            addAndMakeVisible(part);
+        addChildComponent(resume);
+        addChildComponent(question);
+
+        measureSpeed();
         setSize(kWidth, kHeight);
+        showTab();
         refresh();
         startTimerHz(30);
     }
@@ -292,6 +454,76 @@ namespace spool::deck
         question.dismiss();
         setLookAndFeel(nullptr);
         --editorCount;
+    }
+
+    // ---- the tabs ----
+
+    juce::Rectangle<int> Editor::bodyArea() const noexcept
+    {
+        return {kLeft, kTopBar, kFullWidth, kHeight - kTopBar - StatusFooter::kNormalHeight};
+    }
+
+    std::vector<juce::Component*> Editor::controlsOn(Tab which)
+    {
+        switch (which)
+        {
+        case Tab::Speed:
+            return {&leftLabel, &leftTag, &rightLabel, &rightTag, &left, &arrow, &right, &bpmCaption, &tempoNote, &hint,
+                    &total, &key, &keyAdvice, &fader, &armSpeed, &armSentence};
+        case Tab::Live:
+            return {&corridor, &lookaheadCaption, &lookahead, &lookaheadUnit, &lookaheadNote, &loopCaption, &loop, &loopBars,
+                    &loopBarsUnit, &tapeCaption, &reprime, &hearLive, &returnButton, &gesturesCaption, &stopGesture,
+                    &dipGesture, &bendGesture, &returnGesture, &liveNote};
+        case Tab::Print:
+            return {&print};
+        case Tab::Settings:
+            return {&flIsAt, &tempoRef, &sourceCaption, &equalsHost, &manual, &half, &twice, &placementCaption,
+                    &placementButtons, &placement, &snapCaption, &snap, &notationCaption, &notation, &trimCaption, &trim,
+                    &trimUnit,
+                    &tuningHzCaption, &tuningHz, &tuningKeyCaption, &tuningKey, &ringCaption, &ring, &ringUnit,
+                    &reopenCaption, &restoreTape, &reportCaption, &reportLookahead, &peakCaption, &outputPeak,
+                    &rangeCaption, &ranges, &printCaption, &print.roleControl(), &printsFor, &print.formatControl(),
+                    &latency, &version};
+        }
+        return {};
+    }
+
+    std::vector<juce::Component*> Editor::controlsAlways()
+    {
+        return {&identity, &tabs, &mode, &cover, &statusFooter, &resume};
+    }
+
+    void Editor::selectTab(Tab next)
+    {
+        if (next == tab)
+            return;
+
+        // What the tab being left was in the middle of is finished first: a text being typed is taken, and what is
+        // held on Live lets go.
+        finishEdits(*this);
+        if (tab == Tab::Live)
+        {
+            hearLive.setState(juce::Button::buttonNormal);
+            processor.setHearLive(false);
+            bendGesture.release();
+        }
+
+        tab = next;
+        processor.setEditorTab(static_cast<int>(tab));
+        tabs.setSelected(static_cast<int>(tab));
+        showTab();
+        repaint();
+    }
+
+    void Editor::showTab()
+    {
+        for (const Tab each : {Tab::Speed, Tab::Live, Tab::Print, Tab::Settings})
+            for (juce::Component* part : controlsOn(each))
+                part->setVisible(each == tab);
+        // /2 and x2 are ORIGINAL's: there only with FL at the new tempo.
+        half.setVisible(tab == Tab::Settings && current.newTempo);
+        twice.setVisible(tab == Tab::Settings && current.newTempo);
+        hintToFooter();
     }
 
     // ---- reading the processor ----
@@ -334,6 +566,9 @@ namespace spool::deck
         window.keyBoth = current.readingBoth;
         update(current);
         print.refresh(current, in);
+        mirrorArm();
+        layoutPrintRow();
+        layoutCover();
 
         // The live output peak, held for 1.5 s (6.6.6).
         const float peak = processor.takeOutputPeak();
@@ -342,7 +577,7 @@ namespace spool::deck
             heldPeak = peak;
             peakHoldUntil = now + 1500;
         }
-        setText(outputPeak, "output peak " + fromStd(view::dbfsText(heldPeak)));
+        setText(outputPeak, fromStd(view::dbfsText(heldPeak)));
         outputPeak.setColour(juce::Label::textColourId, heldPeak > 1.0f ? tokens::red : tokens::steel);
     }
 
@@ -351,80 +586,66 @@ namespace spool::deck
         current = view::makeView(in);
         update(current);
         print.refresh(current, in);
+        mirrorArm();
+        layoutPrintRow();
+        layoutCover();
     }
 
     void Editor::update(const view::View& v)
     {
-        // Header.
+        // The top bar.
         mode.setSelected(v.tape ? 1 : 0);
-        restoreTape.setToggleState(v.restoreTape, juce::dontSendNotification);
-        setText(badge, fromStd(v.badge));
-        badge.setColour(juce::Label::textColourId, ui::toneColour(v.badgeTone));
-        const bool resumeShown = !v.resume.empty();
-        if (resumeShown)
-            resume.setButtonText(fromStd(v.resume));
-        if (resume.isVisible() != resumeShown)
-        {
-            resume.setVisible(resumeShown);
-            resized();
-        }
-        setText(state, fromStd(v.state));
-        state.setColour(juce::Label::textColourId, ui::toneColour(v.stateTone));
-        setText(latency, "latency " + fromStd(v.latency));
 
-        // "FL is at" and placement.
-        tempoRef.setSelected(v.newTempo ? 1 : 0);
-        tempoRef.setEnabledAt(1, v.newTempoAllowed || v.newTempo);
-        tempoRef.setTooltipAt(1, v.newTempoAllowed ? "FL is already at the new tempo (Resample clips): the Deck reads what happened"
-                                                   : "TAPE needs FL at the original tempo");
-        placementButtons.setSelected(static_cast<int>(v.placementSetting));
-        setText(placement, fromStd(v.placement));
-
-        // The BPM row.
-        leftLabel.setText(fromStd(v.leftLabel), juce::dontSendNotification);
+        // ---- Speed: the two tempos with their labels, each tag after its label unless it only repeats it ----
+        setText(leftLabel, fromStd(v.leftLabel));
+        setText(leftTag, fromStd(v.leftTag == v.leftLabel ? std::string() : v.leftTag));
+        leftTag.setColour(juce::Label::textColourId, ui::toneColour(v.leftTagTone));
         left.setText(fromStd(v.leftValue));
-        left.setTag(fromStd(v.leftTag), v.leftTagTone);
         left.setPlaceholder(v.newTempo ? "type it" : "");
-        equalsHost.setToggleState(!v.newTempo && v.sourceIsHost, juce::dontSendNotification);
-        if (half.isVisible() != v.newTempo)
-        {
-            half.setVisible(v.newTempo);
-            twice.setVisible(v.newTempo);
-            resized();
-        }
-        manual.setToggleState(v.manualForce, juce::dontSendNotification);
-        rightLabel.setText(fromStd(v.rightLabel), juce::dontSendNotification);
+        left.setQuiet(!v.leftValue.empty());  // an ORIGINAL not typed yet shows its box
+        setText(rightLabel, fromStd(v.rightLabel));
+        setText(rightTag, fromStd(v.rightTag == v.rightLabel ? std::string() : v.rightTag));
+        rightTag.setColour(juce::Label::textColourId, ui::toneColour(v.rightTagTone));
         right.setText(fromStd(v.rightValue));
-        right.setTag(fromStd(v.rightTag), v.rightTagTone);
         right.setEditable(v.rightEditable);
         setText(tempoNote, fromStd(v.tempoNote));
+        layoutBpmRow();
 
-        // The strip.
-        total.setContent({fromStd(v.totals.percent), fromStd(v.totals.semitones), fromStd(v.totals.semitonesAndCents),
-                          fromStd(v.totals.cents), fromStd(v.totals.ratio), fromStd(v.hzFrom), fromStd(v.hzTo)});
-        // At the new tempo with a snap, the snap's advice says what the landing says, phrased for the snap (8.5).
-        juce::String advice = fromStd(v.snapAdvice.empty() ? v.landing : v.snapAdvice);
-        if (!v.keepTempo.empty())
-            advice << (advice.isEmpty() ? "" : "     ") << fromStd(v.keepTempo);
-        key.setContent({fromStd(v.typedKey), fromStd(v.tuning), fromStd(v.reading), fromStd(v.a4), advice, Tone::Normal});
+        // ---- the readings and the key (Speed), their tuning (Settings) ----
+        const ui::TotalRow::Content totals{fromStd(v.totals.percent), fromStd(v.totals.semitones), fromStd(v.totals.semitonesAndCents),
+                                           fromStd(v.totals.cents), fromStd(v.totals.ratio), fromStd(v.hzFrom), fromStd(v.hzTo)};
+        total.setContent(totals);
+        tuningHz.setContent(totals);
+        // The key's advice (9.1) has lines of its own, each long enough for it: the nearest landing under the key, and
+        // how to keep the project's tempo under the ruler (below). At the new tempo with a snap, the snap's advice says
+        // what the landing says, phrased for the snap (8.5).
+        const common::KeyView::Content keyContent{fromStd(v.typedKey), fromStd(v.tuning), fromStd(v.reading), fromStd(v.a4), {},
+                                                  Tone::Normal};
+        key.setContent(keyContent);
+        tuningKey.setContent(keyContent);
+        setText(keyAdvice, fromStd(v.snapAdvice.empty() ? v.landing : v.snapAdvice));
+        layoutAdvice();
 
+        // ---- the ruler (Speed) and its ranges (Settings) ----
         fader.fader.setRange(v.faderLow, v.faderHigh, v.faderStep);
         fader.fader.setValue(v.faderPercent);
         fader.fader.setValueText(fromStd(v.faderText));
         fader.fader.setEndTexts(fromStd(v.faderLowText), fromStd(v.faderHighText));
         fader.fader.setShading(v.shadeFrom, v.shadeTo);
         fader.fader.setUnreachableBelow(v.unreachableBelow);
-        fader.ranges.setSelected(static_cast<int>(v.rangeIndex));
-        fader.custom.setText(fromStd(v.customPercent));
-        setText(fader.side, fromStd(v.bankText));
-        snap.snap.setSelected(static_cast<int>(v.snap));
-        snap.glide.setText(fromStd(v.glide));
-        notation.setSelected(window.notation == keys::Notation::CamelotFirst ? 1 : 0);
-        trim.setSelected(static_cast<int>(v.trimIndex));
+        // Under the ruler: TAPE's bank, or with FL at the new tempo how to keep the project's tempo. TAPE needs FL at
+        // the original tempo, so one of them at most is there.
+        juce::String underRuler = fromStd(v.bankText);
+        if (!v.keepTempo.empty())
+            underRuler << (underRuler.isEmpty() ? "" : "     ") << fromStd(v.keepTempo);
+        setText(fader.side, underRuler);
+        ranges.ranges.setSelected(static_cast<int>(v.rangeIndex));
+        ranges.custom.setText(fromStd(v.customPercent));
 
-        // The corridor: TAPE's meter and controls; in THRU one line (8.7: the panels collapse).
+        // ---- Live: the meter and the corridor's controls. In THRU they stay where they are, disabled ----
+        const bool tape = v.corridorVisible;
         CorridorMeter::Content meter;
-        meter.tape = v.corridorVisible;
+        meter.tape = tape;
         meter.ringSeconds = v.ringSeconds;
         meter.headSeconds = v.headSeconds;
         meter.restSeconds = v.restSeconds;
@@ -433,26 +654,10 @@ namespace spool::deck
         meter.loopText = fromStd(v.loopText);
         meter.hearing = fromStd(v.hearing);
         meter.note = fromStd(v.meterNote);
-        meter.thruText = "THRU: the input passes through, 66 samples late. In TAPE the ring, the read head, the lookahead, "
-                         "the loop and the gestures show here.";
+        meter.thruText = "THRU: the input passes through, 66 samples late.";
         meter.tone = v.corridorTone;
         corridor.setContent(meter);
-        const bool tape = v.corridorVisible;
-        if (tape != laidOutTape)
-        {
-            // TAPE's corridor and gestures open, or collapse to THRU's one line.
-            laidOutTape = tape;
-            resized();
-            repaint();
-        }
-        for (juce::Component* c : std::initializer_list<juce::Component*>{
-                 &ring, &ringCaption, &ringUnit, &lookaheadCaption, &lookahead, &lookaheadUnit, &reportLookahead, &lookaheadNote,
-                 &reprime, &hearLive, &returnButton, &loopCaption, &loop, &loopBars, &loopBarsUnit, &gesturesCaption, &stopGesture,
-                 &dipGesture, &bendGesture, &returnGesture})
-            c->setVisible(tape);
-        ring.setText(fromStd(v.ring));
         lookahead.setText(fromStd(v.lookahead));
-        reportLookahead.setToggleState(v.reportLookahead, juce::dontSendNotification);
         {
             juce::String note = fromStd(v.lookaheadBuys);
             if (!v.lookaheadTag.empty())
@@ -460,11 +665,14 @@ namespace spool::deck
             setText(lookaheadNote, note);
             lookaheadNote.setColour(juce::Label::textColourId, v.lookaheadTag.empty() ? tokens::steel : ui::toneColour(v.lookaheadTagTone));
         }
-        reprime.setEnabled(v.reprimeEnabled);
-        hearLive.setEnabled(tape);
-        returnButton.setEnabled(v.returnEnabled);
         loop.setSelected(static_cast<int>(v.loopSetting));
         loopBars.setText(fromStd(v.loopBars));
+        lookahead.setEnabled(tape);
+        loop.setEnabled(tape);
+        loopBars.setEnabled(tape);
+        reprime.setEnabled(tape && v.reprimeEnabled);
+        hearLive.setEnabled(tape);
+        returnButton.setEnabled(tape && v.returnEnabled);
 
         // The gestures.
         stopGesture.setButtonText(fromStd(v.stopLabel));
@@ -473,11 +681,50 @@ namespace spool::deck
         bendGesture.setLabel(fromStd(v.bendLabel));
         returnGesture.setButtonText(fromStd(v.returnLabel));
         for (juce::Component* c : std::initializer_list<juce::Component*>{&stopGesture, &dipGesture, &bendGesture, &returnGesture})
-            c->setEnabled(v.gesturesEnabled || (c == &stopGesture && v.stopOn));
-        gestureNote.setVisible(tape);
-        setText(gestureNote, v.gesturesEnabled ? juce::String() : juce::String("the gestures act while TAPE plays"));
+            c->setEnabled(tape && (v.gesturesEnabled || (c == &stopGesture && v.stopOn)));
+        setText(liveNote, !tape ? juce::String("Live controls work in TAPE.")
+                          : v.gesturesEnabled ? juce::String()
+                                              : juce::String("the gestures act while TAPE plays"));
 
-        lines.setContent(v.lines, v.notes);
+        // ---- Settings ----
+        tempoRef.setSelected(v.newTempo ? 1 : 0);
+        tempoRef.setEnabledAt(1, v.newTempoAllowed || v.newTempo);
+        tempoRef.setTooltipAt(1, v.newTempoAllowed ? "FL is already at the new tempo (Resample clips): the Deck reads what happened"
+                                                   : "TAPE needs FL at the original tempo");
+        equalsHost.setToggleState(!v.newTempo && v.sourceIsHost, juce::dontSendNotification);
+        manual.setToggleState(v.manualForce, juce::dontSendNotification);
+        half.setVisible(tab == Tab::Settings && v.newTempo);
+        twice.setVisible(tab == Tab::Settings && v.newTempo);
+        placementButtons.setSelected(static_cast<int>(v.placementSetting));
+        setText(placement, fromStd(v.placement));
+        snap.snap.setSelected(static_cast<int>(v.snap));
+        snap.glide.setText(fromStd(v.glide));
+        notation.setSelected(window.notation == keys::Notation::CamelotFirst ? 1 : 0);
+        trim.setSelected(static_cast<int>(v.trimIndex));
+        ring.setText(fromStd(v.ring));
+        restoreTape.setToggleState(v.restoreTape, juce::dontSendNotification);
+        reportLookahead.setToggleState(v.reportLookahead, juce::dontSendNotification);
+        setText(latency, "latency " + fromStd(v.latency));
+        layoutReadouts();
+
+        // ---- the footer: the badge and the status, the resume button, the warnings and the sticky notes ----
+        const bool resumeShown = !v.resume.empty();
+        if (resumeShown)
+            resume.setButtonText(fromStd(v.resume));
+        resume.setVisible(resumeShown);
+        statusFooter.setContent(v);
+        layoutFooter();
+    }
+
+    void Editor::mirrorArm()
+    {
+        // One switch in two places: the Print tab's button says what this one says.
+        const juce::TextButton& onPrint = print.armButton();
+        if (armSpeed.getButtonText() != onPrint.getButtonText())
+            armSpeed.setButtonText(onPrint.getButtonText());
+        armSpeed.setToggleState(onPrint.getToggleState(), juce::dontSendNotification);
+        setText(armSentence, fromStd(current.exportShort));
+        layoutArmRow();
     }
 
     // ---- actions ----
@@ -558,25 +805,26 @@ namespace spool::deck
     {
         setText(hint, fromStd(text));
         hint.setColour(juce::Label::textColourId, ui::toneColour(tone));
+        hintTone = tone;
         hintClearsAtBpm = text.empty() ? std::nullopt : clearsAtBpm;
         hintUntil = milliseconds > 0 ? juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(milliseconds) : 0;
+        hintToFooter();
+    }
+
+    void Editor::hintToFooter()
+    {
+        // Speed has the hint's own place beside the tempos; on the other tabs the footer says it.
+        statusFooter.setHint(tab == Tab::Speed ? juce::String() : hint.getText(), hintTone);
+        layoutFooter();
     }
 
     // ---- painting and layout ----
 
     void Editor::paint(juce::Graphics& g)
     {
-        // deck-style.md: the night ground with its soft lights; the wordmark; groups as wash panels, no heavy borders.
+        // deck-style.md: the night ground with its soft lights, and the wordmark. No boxes: space and headings.
         ui::drawGround(g, getLocalBounds());
-        const float wordmarkWidth = ui::drawWordmark(g, {static_cast<float>(kMargin), 40.0f}, kWordmarkHeight);
-        ui::drawHeading(g, "deck", {static_cast<float>(kMargin) + wordmarkWidth + 10.0f, 25.0f, 60.0f, 16.0f});
-        g.setColour(tokens::line);
-        g.fillRect(juce::Rectangle<int>(kMargin, kHeaderHeight - 1, getWidth() - 2 * kMargin, 1));
-        // In THRU the corridor and the gestures collapse to one line (8.7).
-        if (!corridorArea.isEmpty())
-            ui::drawWashPanel(g, (laidOutTape ? corridorArea : corridorArea.withHeight(44)).toFloat());
-        if (!gesturesArea.isEmpty() && laidOutTape)
-            ui::drawWashPanel(g, gesturesArea.toFloat());
+        ui::drawWordmark(g, {static_cast<float>(kLeft), kWordmarkBaseline}, kWordmarkHeight);
     }
 
     void Editor::paintOverChildren(juce::Graphics& g)
@@ -585,172 +833,327 @@ namespace spool::deck
         ui::drawGrain(g, getLocalBounds());
     }
 
-    void Editor::layoutHeader(juce::Rectangle<int> area)
+    void Editor::layoutTopBar()
     {
-        // Row one: the wordmark (painted), the identity, the mode pills, reopen in TAPE or the resume button, the badge,
-        // the latency. Row two: the status line, from under the badge to the edge.
-        area = area.withTrimmedLeft(kMargin).withTrimmedRight(kMargin);
-        auto top = area.removeFromTop(46).withTrimmedTop(16);
-        // After the painted wordmark and its "DECK".
-        const int wordmark = juce::roundToInt(ui::wordmarkWidth(kWordmarkHeight)) + 10
-                             + juce::roundToInt(juce::GlyphArrangement::getStringWidth(ui::headingFont(12.0f), "DECK")) + 8;
-        top.removeFromLeft(wordmark);
-        identity.setBounds(top.removeFromLeft(40).withTrimmedTop(4));
-        top.removeFromLeft(std::max(8, 160 - wordmark));
-        mode.setBounds(top.removeFromLeft(150).withSizeKeepingCentre(150, 28));
-        top.removeFromLeft(10);
-        if (resume.isVisible())
-        {
-            resume.setBounds(top.removeFromLeft(250).withSizeKeepingCentre(250, 26));
-            restoreTape.setBounds({});
-        }
-        else
-        {
-            restoreTape.setBounds(top.removeFromLeft(132).withSizeKeepingCentre(132, 24));
-        }
-        top.removeFromLeft(16);
-        latency.setBounds(top.removeFromRight(150));
-        badge.setBounds(top);
-        auto bottom = area.withTrimmedTop(2).withTrimmedBottom(6);
-        bottom.removeFromLeft(152 + 40 + 8);
-        state.setBounds(bottom);
+        // The wordmark (painted), the identity after it on its baseline, the tabs, the mode pills at the right margin.
+        const int afterWordmark = kLeft + static_cast<int>(std::ceil(ui::wordmarkWidth(kWordmarkHeight))) + 6;
+        identity.setBounds(afterWordmark, 32, std::max(0, kTabsLeft - 4 - afterWordmark), 14);
+        tabs.setBounds(kTabsLeft, 19, tabs.idealWidth(), 30);
+        mode.setBounds(kRight - 150, 20, 150, 28);
     }
 
-    void Editor::layoutBpmRow(juce::Rectangle<int> row)
+    void Editor::measureSpeed()
     {
-        bpmCaption.setBounds(row.removeFromLeft(kHeadingWidth));
-        leftLabel.setBounds(row.removeFromLeft(74));
-        left.setBounds(row.removeFromLeft(160));
-        row.removeFromLeft(6);
-        equalsHost.setBounds(row.removeFromLeft(70).reduced(0, 2));
-        if (half.isVisible())
+        // The widest a tempo is in a face: "000.000" in its widest digit.
+        const auto widest = [](const juce::Font& font) {
+            float width = 0.0f;
+            for (int digit = 0; digit < 10; ++digit)
+            {
+                const juce::String three = juce::String::repeatedString(juce::String(digit), 3);
+                width = std::max(width, juce::GlyphArrangement::getStringWidth(font, three + "." + three));
+            }
+            return static_cast<int>(std::ceil(width));
+        };
+        const juce::Font small = ui::valueFont(kLeftNumber);
+        const juce::Font large = ui::displayFont(kRightNumber);
+        const juce::Font unit = bpmCaption.getFont();
+        const int boxEdges = 2 * 6 + 2;  // ValueField::fittedWidth(): the box's borders and its two spare pixels
+        leftNumberWidth = widest(small) + boxEdges;
+        const int rightNumberWidth = widest(large) + boxEdges;
+
+        // Over the left number, room for its longest label and tag ("ORIGINAL", "MANUAL"), so the right number, and
+        // with it the hint, starts at one place whatever the labels say. The label starts on the left margin, and
+        // so does the number's first digit: its box starts kNumberHang before.
+        const int labels = textWidth(leftLabel.getFont(), "ORIGINAL") + 2 + kTagGap + textWidth(leftTag.getFont(), "MANUAL") + 2;
+        rightNumberLeft = kLeft + std::max(leftNumberWidth - kNumberHang + kArrowWidth, labels + 8);
+        hintLeft = rightNumberLeft + rightNumberWidth + 2 + kBpmCaptionWidth + 12;
+
+        // One baseline for the row: the large number's, in the middle of the row; the small number and "BPM" sit on it.
+        const float baseline = static_cast<float>(kTabTop + kLabelsRow) + (static_cast<float>(kBpmRow) - large.getHeight()) * 0.5f
+                               + large.getAscent();
+        leftNumberTop = juce::roundToInt(baseline - small.getAscent() - (static_cast<float>(kLeftNumberHeight) - small.getHeight()) * 0.5f);
+        bpmCaptionTop = juce::roundToInt(baseline - unit.getAscent() - (static_cast<float>(kBpmCaptionHeight) - unit.getHeight()) * 0.5f);
+    }
+
+    void Editor::layoutBpmRow()
+    {
+        const int labelsTop = kTabTop;
+        const int rowTop = kTabTop + kLabelsRow;
+
+        // The left number, small, and its label and tag over it. The number reads as text, so its first digit stands
+        // on the left margin and its box, which shows only under the mouse, reaches kNumberHang px beyond. A number
+        // that shows its box (an ORIGINAL not typed yet) starts on the margin itself. The label starts with its
+        // number's box, its words on the margin.
+        const int leftX = left.isQuiet() ? kLeft - kNumberHang : kLeft;
+        const int leftWidth = std::max(left.fittedWidth(), leftNumberWidth);
+        left.setValueWidth(leftWidth);
+        left.setBounds(leftX, leftNumberTop, leftWidth, kLeftNumberHeight);
+        leftLabel.setBorderSize(juce::BorderSize<int>(0, kLeft - leftX, 0, 0));
+        leftLabel.setBounds(leftX, labelsTop, kLeft - leftX + textWidth(leftLabel.getFont(), leftLabel.getText()) + 2, kLabelsRow);
+        leftTag.setBounds(leftLabel.getRight() + kTagGap, labelsTop, textWidth(leftTag.getFont(), leftTag.getText()) + 2, kLabelsRow);
+
+        // The right number, large, as wide as its digits, with its label and tag over it and "BPM" after it. It starts
+        // at one place; only a number or a label wider than any expected pushes it.
+        const int rightLeft = std::max(rightNumberLeft, std::max(left.getRight() + kArrowWidth, leftTag.getRight() + 8));
+        arrow.setBounds(left.getRight(), leftNumberTop, rightLeft - left.getRight(), kLeftNumberHeight);
+        const int rightWidth = std::max(right.fittedWidth(), 40);
+        right.setValueWidth(rightWidth);
+        right.setBounds(rightLeft, rowTop, rightWidth, kBpmRow);
+        rightLabel.setBounds(rightLeft, labelsTop, kNumberInset + textWidth(rightLabel.getFont(), rightLabel.getText()) + 2, kLabelsRow);
+        rightTag.setBounds(rightLabel.getRight() + kTagGap, labelsTop, textWidth(rightTag.getFont(), rightTag.getText()) + 2, kLabelsRow);
+        bpmCaption.setBounds(right.getRight() + 2, bpmCaptionTop, kBpmCaptionWidth, kBpmCaptionHeight);
+
+        // At the right of the row, in every state: 8.8's "the host sends no tempo" over the hint that follows an edit
+        // or a tempo step (6.2). Neither moves when the other appears.
+        const int hintX = std::min(kRight - 120, std::max(hintLeft, std::max(bpmCaption.getRight(), rightTag.getRight()) + 12));
+        tempoNote.setBounds(hintX, rowTop + 2, kRight - hintX, kHintRow);
+        hint.setBounds(hintX, rowTop + 2 + kHintRow, kRight - hintX, kHintRows * kHintRow);
+    }
+
+    void Editor::layoutArmRow()
+    {
+        // The pill as wide as its words with "armed" after them, so it keeps its width when it is armed.
+        const juce::String words = armSpeed.getButtonText().upToFirstOccurrenceOf("  armed", false, false) + "  armed";
+        const int width = textWidth(ui::font(kArmFont, true), words) + 28;
+        const int top = kFaderTop + fader.idealHeight() + 6;
+        armSpeed.setBounds(kLeft, top + 2, width, kArmRow - 4);
+        const int after = armSpeed.getRight() + 12;
+        armSentence.setBounds(after, top, kRight - after, kArmRow);
+    }
+
+    void Editor::layoutSpeed()
+    {
+        layoutBpmRow();
+        // The readings are numbers that read as text: the first starts on the left margin, as the left tempo does.
+        total.setBounds(kLeft - kNumberHang, kReadingsTop, total.idealWidth(), kReadingsHeight);
+        // The key on the readings' line. Its own part has no room for the advice here: the window says it on the
+        // line under it.
+        key.setBounds(kRight - kKeyWidth, kReadingsTop, kKeyWidth, kReadingsHeight);
+        layoutAdvice();
+        fader.setBounds(kLeft, kFaderTop, kFullWidth, fader.idealHeight());
+        layoutArmRow();
+    }
+
+    void Editor::layoutAdvice()
+    {
+        // The line under the key, ending at the right margin. A short advice starts under the key's field; a long one
+        // (the landings with FL at the new tempo) starts as far left as it needs to show whole, the margin at most,
+        // and is whole in its tooltip if even that is too little.
+        const int needed = textWidth(keyAdvice.getFont(), keyAdvice.getText()) + keyAdvice.getBorderSize().getLeftAndRight() + 1;
+        const int from = std::max(kLeft, std::min(kAdviceLeft, kRight - needed));
+        keyAdvice.setBounds(from, kReadingsTop + kReadingsHeight, kRight - from, kAdviceRow);
+        const bool cut = needed > kRight - from;
+        keyAdvice.setTooltip(cut ? keyAdvice.getText() : juce::String());
+        keyAdvice.setInterceptsMouseClicks(cut, false);
+    }
+
+    void Editor::layoutLive()
+    {
+        const int controls = kLeft + kCaptionWidth;
+        int y = kTabTop;
+        corridor.setBounds(kLeft, y, kFullWidth, kMeterHeight);
+        y += kMeterHeight + 6;
+
+        // The lookahead, and what it buys.
+        lookaheadCaption.setBounds(kLeft, y, kCaptionWidth, kLiveRow);
+        lookahead.setBounds(controls, y + 1, 60, kLiveRow - 2);
+        lookaheadUnit.setBounds(lookahead.getRight() + 2, y, 16, kLiveRow);
+        const int noteLeft = lookaheadUnit.getRight() + 10;
+        lookaheadNote.setBounds(noteLeft, y, kRight - noteLeft, kLiveRow);
+        y += kLiveRow + 4;
+
+        // The loop.
+        loopCaption.setBounds(kLeft, y, kCaptionWidth, kLiveRow);
+        loop.setBounds(controls, y + 1, loop.idealWidth() + 12, kLiveRow - 2);
+        loopBars.setBounds(loop.getRight() + 8, y + 1, 40, kLiveRow - 2);
+        loopBarsUnit.setBounds(loopBars.getRight() + 2, y, 40, kLiveRow);
+        y += kLiveRow + 4;
+
+        // The tape's buttons.
+        tapeCaption.setBounds(kLeft, y, kCaptionWidth, kLiveRow);
+        reprime.setBounds(controls, y + 1, 88, kLiveRow - 2);
+        hearLive.setBounds(reprime.getRight() + 8, y + 1, 128, kLiveRow - 2);
+        returnButton.setBounds(hearLive.getRight() + 8, y + 1, 80, kLiveRow - 2);
+        y += kLiveRow + 6;
+
+        // The gestures, from the controls' column to the right margin, and the note under them.
+        gesturesCaption.setBounds(kLeft, y, kCaptionWidth, kGesturesRow);
+        stopGesture.setBounds(controls, y + 1, 122, kGesturesRow - 2);
+        dipGesture.setBounds(stopGesture.getRight() + 8, y + 1, 152, kGesturesRow - 2);
+        bendGesture.setBounds(dipGesture.getRight() + 8, y + 1, 168, kGesturesRow - 2);
+        returnGesture.setBounds(bendGesture.getRight() + 8, y + 1, kRight - (bendGesture.getRight() + 8), kGesturesRow - 2);
+        y += kGesturesRow + 6;
+        liveNote.setBounds(controls, y, kRight - controls, 20);
+    }
+
+    void Editor::layoutSettings()
+    {
+        const auto rowTop = [](int index) { return kTabTop + index * kSettingsRow; };
+        const auto heading = [&rowTop](juce::Component& caption, int x, int index) {
+            caption.setBounds(x, rowTop(index), kCaptionWidth, kSettingsRow);
+        };
+        const auto pill = [&rowTop](juce::Component& control, int x, int index, int width) {
+            control.setBounds(x, rowTop(index) + 2, width, kSettingsRow - 4);
+        };
+
+        // ---- the left column ----
+        const int leftControls = kLeft + kCaptionWidth;
+        const int leftEnd = kLeft + kLeftColumn;
+        heading(flIsAt, kLeft, 0);
+        pill(tempoRef, leftControls, 0, std::min(tempoRef.idealWidth(), leftEnd - leftControls));
+        heading(sourceCaption, kLeft, 1);
+        pill(equalsHost, leftControls, 1, 66);
+        pill(manual, equalsHost.getRight() + 6, 1, 72);
+        pill(half, manual.getRight() + 6, 1, 40);
+        pill(twice, half.getRight() + 6, 1, 40);
+        heading(placementCaption, kLeft, 2);
+        pill(placementButtons, leftControls, 2, placementButtons.idealWidth());
+        const int placementLeft = placementButtons.getRight() + 8;
+        placement.setBounds(placementLeft, rowTop(2), leftEnd - placementLeft, kSettingsRow);
+        // Snap and glide: the strip's controls, headed like the tab's other rows.
+        heading(snapCaption, kLeft, 3);
+        snap.setBounds(leftControls, rowTop(3), snap.idealWidth(), kSettingsRow);
+        heading(notationCaption, kLeft, 4);
+        pill(notation, leftControls, 4, notation.idealWidth() + 8);
+        heading(trimCaption, kLeft, 5);
+        pill(trim, leftControls, 5, trim.idealWidth() + 8);
+        trimUnit.setBounds(trim.getRight() + 4, rowTop(5), 24, kSettingsRow);
+
+        // ---- the right column ----
+        const int rightColumn = leftEnd + kColumnGap;
+        const int rightControls = rightColumn + kCaptionWidth;
+        const int rightWidth = kRight - rightControls;
+        heading(tuningHzCaption, rightColumn, 0);
+        tuningHz.setBounds(rightControls, rowTop(0) + 1, rightWidth, kSettingsRow - 2);
+        heading(tuningKeyCaption, rightColumn, 1);
+        tuningKey.setBounds(rightControls, rowTop(1) + 1, rightWidth, kSettingsRow - 2);
+        heading(ringCaption, rightColumn, 2);
+        ring.setBounds(rightControls, rowTop(2) + 3, 52, kSettingsRow - 6);
+        ringUnit.setBounds(ring.getRight() + 2, rowTop(2), 16, kSettingsRow);
+        heading(reopenCaption, rightColumn, 3);
+        pill(restoreTape, rightControls, 3, 132);
+        heading(reportCaption, rightColumn, 4);
+        pill(reportLookahead, rightControls, 4, 124);
+        heading(peakCaption, rightColumn, 5);
+        outputPeak.setBounds(rightControls, rowTop(5), rightWidth, kSettingsRow);
+
+        // ---- over both columns: the range, then the print's role and format; a readout ends each ----
+        heading(rangeCaption, kLeft, kRangeRow);
+        ranges.setBounds(leftControls, rowTop(kRangeRow), ranges.idealWidth(), kSettingsRow);
+        heading(printCaption, kLeft, kPrintRow);
+        layoutReadouts();
+        layoutPrintRow();
+    }
+
+    void Editor::layoutPrintRow()
+    {
+        // The print panel's two controls that are set once: the export role, then "PRINTS FOR" and the format, its
+        // button as wide as its words (they change when the format question is answered) and ending before the
+        // version at the row's end.
+        const int top = kTabTop + kPrintRow * kSettingsRow;
+        ui::ChoiceButtons& role = print.roleControl();
+        juce::TextButton& format = print.formatControl();
+        role.setBounds(kLeft + kCaptionWidth, top + 2, role.idealWidth() + 8, kSettingsRow - 4);
+        printsFor.setBounds(role.getRight() + 16, top, textWidth(printsFor.getFont(), printsFor.getText()) + 6, kSettingsRow);
+        const int formatLeft = printsFor.getRight() + 4;
+        format.setBounds(formatLeft, top + 2,
+                         std::min(version.getX() - 8 - formatLeft, textWidth(ui::font(12.5f, true), format.getButtonText()) + 28),
+                         kSettingsRow - 4);
+    }
+
+    void Editor::layoutReadouts()
+    {
+        // The latency ends the range's row and the version the print's: each at the right margin, on its row's middle
+        // line. No row is under these two, so a footer with more to say than its status row hides neither.
+        const auto place = [](juce::Label& readout, int row) {
+            const int width = textWidth(readout.getFont(), readout.getText()) + 2;
+            readout.setBounds(kRight - width, kTabTop + row * kSettingsRow + (kSettingsRow - kReadout) / 2, width, kReadout);
+        };
+        place(latency, kRangeRow);
+        place(version, kPrintRow);
+    }
+
+    void Editor::layoutFooter()
+    {
+        // The footer is as tall as it needs and ends at the window's bottom; it grows over the tab, which stays put. The
+        // resume button is in its status row, at the right margin, and the status keeps clear of it.
+        const bool resumeShown = resume.isVisible();
+        const int resumeWidth = resumeShown ? textWidth(ui::font(12.5f, true), resume.getButtonText()) + 28 : 0;
+        statusFooter.setReservedRight(resumeShown ? resumeWidth + 12 : 0);
+        const int height = std::min(statusFooter.heightNeeded(kWidth), kHeight - kTopBar);
+        statusFooter.setBounds(0, kHeight - height, kWidth, height);
+        // The Print tab fills its tab down to the footer: its list of tiles gives a taller footer the room, so the
+        // panel's last two lines stay in view. The panel itself, like every tab's parts, stays where it is.
+        print.setShownHeight(statusFooter.getY() - print.getY());
+        if (resumeShown)
+            resume.setBounds(kRight - resumeWidth, statusFooter.getY() + StatusFooter::kTopPad + 1, resumeWidth,
+                             StatusFooter::kStatusRow - 2);
+        layoutCover();
+    }
+
+    std::vector<juce::Rectangle<int>> Editor::rowsShown()
+    {
+        std::vector<juce::Rectangle<int>> rows;
+        // A part that is one row: it holds nothing, or what it holds is one line of controls (a field, a row of
+        // pills, the readings, the key) or looks after its own rows (the list of tiles). A label that says nothing
+        // draws nothing.
+        const std::function<void(juce::Component&)> collect = [&](juce::Component& part) {
+            if (!part.isVisible() || part.getBounds().isEmpty())
+                return;
+            const bool oneRow = part.getNumChildComponents() == 0 || dynamic_cast<ui::ValueField*>(&part) != nullptr
+                                || dynamic_cast<ui::ChoiceButtons*>(&part) != nullptr || dynamic_cast<ui::TotalRow*>(&part) != nullptr
+                                || dynamic_cast<ui::SnapRow*>(&part) != nullptr || dynamic_cast<common::KeyView*>(&part) != nullptr
+                                || dynamic_cast<juce::Viewport*>(&part) != nullptr;
+            if (!oneRow)
+            {
+                for (juce::Component* child : part.getChildren())
+                    collect(*child);
+                return;
+            }
+            if (const auto* label = dynamic_cast<juce::Label*>(&part); label != nullptr && label->getText().isEmpty())
+                return;
+            rows.push_back(getLocalArea(part.getParentComponent(), part.getBounds()));
+        };
+        for (juce::Component* part : controlsOn(tab))
+            collect(*part);
+        // The two tempos with their labels over them are one row; so is the drop zone with what is in it.
+        if (tab == Tab::Speed)
+            rows.push_back({kLeft - kNumberHang, kTabTop, kFullWidth + kNumberHang, kLabelsRow + kBpmRow});
+        if (tab == Tab::Print)
+            rows.push_back(print.dropZone() + print.getPosition());
+        return rows;
+    }
+
+    void Editor::layoutCover()
+    {
+        // A footer with much to say grows over the tab (layoutFooter). A row its top edge would cut through is
+        // covered whole, and so is any row that the cover's own top would then cut: a row is seen whole or not at
+        // all. In everyday states every row ends above the footer, and there is no cover.
+        const int top = statusFooter.getY();
+        int from = top;
+        const auto rows = rowsShown();
+        for (bool moved = true; moved;)
         {
-            row.removeFromLeft(6);
-            half.setBounds(row.removeFromLeft(42).reduced(0, 2));
-            row.removeFromLeft(6);
-            twice.setBounds(row.removeFromLeft(42).reduced(0, 2));
+            moved = false;
+            for (const auto& row : rows)
+                if (row.getY() < from && row.getBottom() > from)
+                {
+                    from = row.getY();
+                    moved = true;
+                }
         }
-        row.removeFromLeft(6);
-        manual.setBounds(row.removeFromLeft(78).reduced(0, 2));
-        arrow.setBounds(row.removeFromLeft(34));
-        rightLabel.setBounds(row.removeFromLeft(66));
-        right.setBounds(row.removeFromLeft(160));
-        row.removeFromLeft(12);
-        // The rest of the row, in every state: the hint that follows an edit or a tempo step, on two lines (6.2).
-        hint.setBounds(row.expanded(0, 3));
-    }
-
-    void Editor::layoutCorridor(juce::Rectangle<int> area)
-    {
-        corridorArea = area;
-        auto inner = area.reduced(12, 8);
-        // The meter, with the ring's size at its top right.
-        auto meterRow = inner.removeFromTop(78);
-        auto ringRow = meterRow.withHeight(22).removeFromRight(120);
-        ringUnit.setBounds(ringRow.removeFromRight(16));
-        ring.setBounds(ringRow.removeFromRight(52));
-        ringCaption.setBounds(ringRow.removeFromRight(36));
-        corridor.setBounds(meterRow);
-
-        // The lookahead and the corridor's buttons.
-        inner.removeFromTop(4);
-        auto row = inner.removeFromTop(24);
-        returnButton.setBounds(row.removeFromRight(84).reduced(0, 1));
-        row.removeFromRight(8);
-        hearLive.setBounds(row.removeFromRight(130).reduced(0, 1));
-        row.removeFromRight(8);
-        reprime.setBounds(row.removeFromRight(92).reduced(0, 1));
-        row.removeFromRight(16);
-        row.removeFromLeft(4);
-        lookaheadCaption.setBounds(row.removeFromLeft(kHeadingWidth));
-        lookahead.setBounds(row.removeFromLeft(60));
-        lookaheadUnit.setBounds(row.removeFromLeft(18));
-        row.removeFromLeft(6);
-        reportLookahead.setBounds(row.removeFromLeft(124).reduced(0, 1));
-        row.removeFromLeft(12);
-        lookaheadNote.setBounds(row);
-
-        // The loop control.
-        inner.removeFromTop(4);
-        row = inner.removeFromTop(24);
-        row.removeFromLeft(4);
-        loopCaption.setBounds(row.removeFromLeft(kHeadingWidth));
-        loop.setBounds(row.removeFromLeft(loop.idealWidth()).reduced(0, 1));
-        row.removeFromLeft(8);
-        loopBars.setBounds(row.removeFromLeft(40));
-        loopBarsUnit.setBounds(row.removeFromLeft(40));
-    }
-
-    void Editor::layoutGestures(juce::Rectangle<int> area)
-    {
-        gesturesArea = area;
-        auto row = area.reduced(16, 6);
-        gesturesCaption.setBounds(row.removeFromLeft(kHeadingWidth));
-        stopGesture.setBounds(row.removeFromLeft(150));
-        row.removeFromLeft(10);
-        dipGesture.setBounds(row.removeFromLeft(170));
-        row.removeFromLeft(10);
-        bendGesture.setBounds(row.removeFromLeft(190));
-        row.removeFromLeft(10);
-        returnGesture.setBounds(row.removeFromLeft(140));
-        row.removeFromLeft(16);
-        gestureNote.setBounds(row);
+        cover.setBounds(0, from, kWidth, top - from);
+        cover.setVisible(from < top);
     }
 
     void Editor::resized()
     {
-        auto area = getLocalBounds();
-        layoutHeader(area.removeFromTop(kHeaderHeight));
-        area = area.reduced(kMargin, 0);
-        area.removeFromTop(12);
-
-        // The strip: section headings on the left, no boxes (deck-style.md, "Groups").
-        auto strip = area;
-        auto row = strip.removeFromTop(28);
-        flIsAt.setBounds(row.removeFromLeft(kHeadingWidth));
-        tempoRef.setBounds(row.removeFromLeft(tempoRef.idealWidth() + 12).reduced(0, 1));
-        placementButtons.setBounds(row.removeFromRight(placementButtons.idealWidth() + 12).reduced(0, 1));
-        row.removeFromRight(8);
-        placement.setBounds(row.removeFromRight(170));
-        placementCaption.setBounds(row.removeFromRight(72));
-        // 8.8's "the host sends no tempo" (shown only then), in this row's free middle, after the switch it is about.
-        // On the BPM row it would take the width the hint needs for its two lines.
-        tempoNote.setBounds(row.withTrimmedLeft(16).withTrimmedRight(12));
-
-        strip.removeFromTop(6);
-        layoutBpmRow(strip.removeFromTop(30));
-        strip.removeFromTop(6);
-        total.setBounds(strip.removeFromTop(30));
-        strip.removeFromTop(6);
-        key.setBounds(strip.removeFromTop(48));
-        strip.removeFromTop(2);
-        fader.setBounds(strip.removeFromTop(60));
-        strip.removeFromTop(4);
-        row = strip.removeFromTop(28);
-        snap.setBounds(row.removeFromLeft(snap.idealWidth()));
-        row.removeFromLeft(24);
-        notationCaption.setBounds(row.removeFromLeft(72));
-        notation.setBounds(row.removeFromLeft(notation.idealWidth() + 8).reduced(0, 1));
-        trimUnit.setBounds(row.removeFromRight(24));
-        trim.setBounds(row.removeFromRight(trim.idealWidth() + 8).reduced(0, 1));
-        trimCaption.setBounds(row.removeFromRight(36));
-        row.removeFromRight(12);
-        outputPeak.setBounds(row);
-        stripArea = area.withBottom(strip.getY());
-
-        area.removeFromTop(strip.getY() - area.getY() + 12);
-        layoutCorridor(area.removeFromTop(kCorridorHeight));
-        if (!laidOutTape)
-            corridor.setBounds(corridorArea.withHeight(44).reduced(12, 0));
-        area.removeFromTop(8);
-        layoutGestures(area.removeFromTop(kGesturesHeight));
-
-        area.removeFromTop(10);
-        print.setBounds(area.removeFromTop(PrintPanel::kHeight));
-        area.removeFromTop(6);
-        lines.setBounds(area.withTrimmedBottom(6));
-        // 8.8: the standing warning and the sticky notes must never fall outside the window.
-        jassert(lines.getHeight() >= LinesView::heightFor(LinesView::kMostLines + LinesView::kMaxNotes));
+        layoutTopBar();
+        layoutSpeed();
+        layoutLive();
+        print.setBounds(kLeft, kTabTop, kFullWidth, bodyArea().getBottom() - kTabTop);
+        layoutSettings();
+        layoutFooter();
         question.setBounds(getLocalBounds());
     }
 }

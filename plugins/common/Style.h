@@ -120,6 +120,9 @@ namespace spool::common::ui
     [[nodiscard]] std::vector<RulerTick> rulerTicks(double low, double high, int wantMajors,
                                                     const std::function<juce::String(double)>& label);
     // Draws the ruler with its line at `lineY` from x0 to x1 for values low .. high; the labels' centre is 19 px below.
+    // A label is centred under its tick. With labelsFrom < labelsTo its words are kept between the two as well: on a
+    // ruler whose line ends close to them, the first label then starts at labelsFrom and the last ends at labelsTo.
     void drawRuler(juce::Graphics& g, float x0, float x1, float lineY, double low, double high,
-                   const std::vector<RulerTick>& ticks, float labelHeight = 12.0f);
+                   const std::vector<RulerTick>& ticks, float labelHeight = 12.0f, float labelsFrom = 0.0f,
+                   float labelsTo = 0.0f);
 }

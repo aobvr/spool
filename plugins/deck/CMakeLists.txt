@@ -62,7 +62,8 @@ if(SPOOL_DECK_TEST_FILES)
   target_include_directories(spool_deck_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     $<TARGET_PROPERTY:SpoolDeck,INCLUDE_DIRECTORIES>)
-  # The window's offscreen snapshots (tests/editor_test.cpp) go to <build>/snapshots, for a look without FL.
+  # The window's offscreen snapshots (tests/tab_layout_test.cpp, and the live walks of tests/editor_test.cpp and
+  # tests/editor_v2_test.cpp) go to <build>/snapshots as tabs-*.png, for a look without FL.
   target_compile_definitions(spool_deck_tests PRIVATE
     $<TARGET_PROPERTY:SpoolDeck,COMPILE_DEFINITIONS>
     SPOOL_DECK_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/deck-test-out"

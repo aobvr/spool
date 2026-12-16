@@ -84,6 +84,10 @@ namespace spool::common::ui
 
     // A typed value: a text box that edits on a click and commits on Enter or when the user leaves it, with a tag after
     // it ("HOST", "TYPED", "MANUAL"). setText never overwrites what the user is typing.
+    //
+    // A quiet field reads as plain text: its fill and outline show only while the mouse is over it or it is being
+    // typed in (the tab layout's readings, docs/design/deck-layout.md). The display style is a quiet field in the
+    // display face (the Deck's large BPM).
     class ValueField final : public juce::Component
     {
     public:
@@ -97,11 +101,20 @@ namespace spool::common::ui
         void setTag(const juce::String& tag, strip::Tone tone = strip::Tone::Dim);
         void setValueWidth(int width) { valueWidth = width; resized(); }
         void setFontHeight(float height);
+        void setDisplayStyle(float fontHeight);  // the display face at this height; fill and outline only on hover or focus
+        void setQuiet(bool shouldBeQuiet);       // fill and outline only on hover or focus
+        [[nodiscard]] bool isQuiet() const noexcept { return quiet; }
+        // The text from the box's left, `inset` px in, in place of centred: for a number whose first digit stands on
+        // an edge it shares with other texts. What is typed starts there too.
+        void setTextFromLeft(int inset = 6);
         void setTooltip(const juce::String& text);
         [[nodiscard]] bool isBeingEdited() const { return value.isBeingEdited(); }
 
         // The width the field wants: the value box and its tag.
         [[nodiscard]] int idealWidth() const;
+        // The width at which the value box shows its text whole, with nothing to spare. For a box that hugs its
+        // number, give it to setValueWidth.
+        [[nodiscard]] int fittedWidth() const;
 
         std::function<void(const juce::String&)> onCommit;
 
@@ -109,11 +122,23 @@ namespace spool::common::ui
         void paint(juce::Graphics& g) override;
 
     private:
-        juce::Label value;
+        // The text box. It says when the mouse comes over it and leaves, for a quiet field's fill and outline.
+        class Box final : public juce::Label
+        {
+        public:
+            std::function<void(bool)> onHover;
+
+            void mouseEnter(const juce::MouseEvent& e) override;
+            void mouseExit(const juce::MouseEvent& e) override;
+        };
+
+        Box value;
         juce::Label tag;
         juce::String placeholder;
         int valueWidth = 84;
         bool editable = true;
+        bool quiet = false;
+        bool hovered = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ValueField)
     };
@@ -154,10 +179,18 @@ namespace spool::common::ui
     // The part of the range that cannot be honoured now is shaded (6.6.3), and a part the parameter cannot reach
     // (below -75 % in a wide custom range) is greyed. The fader only reports positions; the owner grids and snaps them
     // and sets the value back.
+    //
+    // The ruler's line ends 18 px from the component's sides, which leaves the end labels room to be centred under
+    // its ends. A ruler that is a row of its own, in a window whose rows share one left and one right edge, takes a
+    // smaller inset (setSideInset): with half the thumb's square the thumb stops on the component's sides at the
+    // range's ends, and the end labels and the value over the thumb are kept inside the component, so they start and
+    // end on its sides too.
     class StripFader final : public juce::Component
     {
     public:
         static constexpr int kPixelsPerFineStep = 4;
+        static constexpr float kDefaultSideInset = 18.0f;
+        static constexpr float kThumbHalf = 6.0f;  // half the thumb's square
 
         StripFader();
 
@@ -168,6 +201,7 @@ namespace spool::common::ui
         void setEndTexts(const juce::String& low, const juce::String& high);
         void setShading(double from, double to);
         void setUnreachableBelow(double percent);
+        void setSideInset(float pixels);
 
         std::function<void()> onDragStart;
         std::function<void(double)> onMove;  // a position in percent, before the grid
@@ -199,6 +233,7 @@ namespace spool::common::ui
         double shadeFrom = 0.0;
         double shadeTo = 0.0;
         double unreachableBelow = -1000.0;
+        float sideInset = kDefaultSideInset;
         juce::String valueText;
         juce::String lowText;
         juce::String highText;

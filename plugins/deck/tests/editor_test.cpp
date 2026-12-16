@@ -1,9 +1,10 @@
-// The Deck's window (PLAN T1.10), label "deck": the editor opens and closes with its processor and leaves nothing
-// behind; its buttons drive the processor as the view-model says (mode, the "FL is at" question, typing, a fader drag
-// as one gesture); MS1's most crowded instruction lines and both sticky notes fit inside the window (8.8); the hint
-// after a host tempo step in TAPE (6.2); and offscreen snapshots of the window in the MS1 checklist's states, written as
-// PNG files to <build>/snapshots for a look without FL (the FL screenshot of T1.10's done criteria is taken at the FL
-// session).
+// The Deck's window (PLAN T1.10; the tab layout of docs/design/deck-layout.md), label "deck": the editor opens and
+// closes with its processor and leaves nothing behind; its buttons drive the processor as the view-model says (mode,
+// the "FL is at" question, typing, a fader drag as one gesture); MS1's most crowded lines and both sticky notes show
+// whole on every tab (8.8); the hint after a host tempo step in TAPE (6.2); and the window follows a running processor
+// through the MS1 checklist's states. The states the processor reaches there that tab_layout_test.cpp's set-up
+// snapshots do not have are drawn offscreen, on the tab where each shows, to <build>/snapshots/tabs-*.png for a look
+// without FL.
 //
 // The audio runs on its own thread at real-time pace, as a host's would: on the message thread, or faster than real
 // time, the Deck would take the blocks for an export (6.8.4).
@@ -132,23 +133,30 @@ namespace
         return folder;
     }
 
-    // The window as it would be on screen, drawn offscreen with JUCE's software renderer. It reads the processor first
-    // unless told not to (when a test has set a part's content itself).
-    juce::File snapshot(Editor& editor, const juce::String& name, float scale = 1.0f, bool readProcessor = true)
+    // The window as it would be on screen with a tab chosen, drawn offscreen with JUCE's software renderer at 100 % and
+    // 150 %: <build>/snapshots/tabs-<name>-<tab>-<scale>.png. It reads the processor first.
+    void snapshots(Editor& editor, Tab tab, const juce::String& name)
     {
-        if (readProcessor)
-            editor.refresh();
-        const juce::Image image = editor.createComponentSnapshot(editor.getLocalBounds(), true, scale, juce::SoftwareImageType{});
-        const juce::File file = snapshotFolder().getChildFile(name + ".png");
-        file.deleteFile();
+        static const char* const tabNames[] = {"speed", "live", "print", "settings"};
+        editor.selectTab(tab);
+        editor.refresh();
+        for (const int percent : {100, 150})
         {
-            juce::FileOutputStream out(file);
-            REQUIRE(out.openedOk());
-            juce::PNGImageFormat png;
-            REQUIRE(png.writeImageToStream(image, out));
+            const juce::Image image = editor.createComponentSnapshot(editor.getLocalBounds(), true, static_cast<float>(percent) / 100.0f,
+                                                                     juce::SoftwareImageType{});
+            CHECK(image.getWidth() == Editor::kWidth * percent / 100);
+            CHECK(image.getHeight() == Editor::kHeight * percent / 100);
+            const juce::File file = snapshotFolder().getChildFile("tabs-" + name + "-" + tabNames[static_cast<int>(tab)] + "-"
+                                                                  + juce::String(percent) + ".png");
+            file.deleteFile();
+            {
+                juce::FileOutputStream out(file);
+                REQUIRE(out.openedOk());
+                juce::PNGImageFormat png;
+                REQUIRE(png.writeImageToStream(image, out));
+            }
+            CHECK(file.getSize() > 10000);
         }
-        CHECK(file.getSize() > 10000);
-        return file;
     }
 
     // Closing a window as JUCE's VST3 wrapper does: the processor is told first, then the editor goes.
@@ -240,29 +248,48 @@ namespace
         return in;
     }
 
-    // Every line and note as placed, and every dismiss button shown, lies inside the lines area, which lies inside the
-    // window.
-    void checkAllInside(Editor& editor, std::size_t placedCount, std::size_t buttonCount)
+    // The footer as it stands: at the window's bottom and as tall as it needs, its status whole, and under the status
+    // `lineCount` warning lines and `noteCount` sticky notes, each whole and inside the window, each note with its
+    // dismiss button.
+    void checkFooter(Editor& editor, std::size_t lineCount, std::size_t noteCount)
     {
+        StatusFooter& footer = editor.footer();
         LinesView& lines = editor.linesView();
+        const auto window = editor.getLocalBounds();
+        INFO("the footer at " << footer.getBounds().toString().toStdString() << ", its lines at "
+                              << lines.getBounds().toString().toStdString() << ", in a window of " << editor.getWidth()
+                              << " x " << editor.getHeight());
+        CHECK(window.contains(footer.getBounds()));
+        CHECK(footer.getBottom() == editor.getHeight());
+        CHECK(footer.getHeight() == footer.heightNeeded(editor.getWidth()));
+        CHECK(footer.detailShowsWhole());
+        CHECK(lines.showsWhole());
         const auto inside = lines.getLocalBounds();
-        INFO("lines area " << lines.getBounds().toString().toStdString() << " in a window of " << editor.getWidth() << " x "
-                           << editor.getHeight());
-        CHECK(editor.getLocalBounds().contains(lines.getBounds()));
         const auto placed = lines.placedAreas();
-        CHECK(placed.size() == placedCount);
+        CHECK(placed.size() == lineCount + noteCount);
         for (const auto& area : placed)
         {
             INFO("placed at " << area.toString().toStdString());
             CHECK(inside.contains(area));
+            CHECK(window.contains(editor.getLocalArea(&lines, area)));
         }
         const auto buttons = lines.dismissAreas();
-        CHECK(buttons.size() == buttonCount);
+        CHECK(buttons.size() == noteCount);
         for (const auto& area : buttons)
         {
             INFO("dismiss button at " << area.toString().toStdString());
             CHECK(inside.contains(area));
+            CHECK(window.contains(editor.getLocalArea(&lines, area)));
         }
+    }
+
+    // A label of a tab, by the ID the window gives it; none if the tab has no such label.
+    juce::Label* labelOn(Editor& editor, Tab tab, const char* id)
+    {
+        for (auto* part : editor.controlsOn(tab))
+            if (part->getComponentID() == id)
+                return dynamic_cast<juce::Label*>(part);
+        return nullptr;
     }
 
     // The characters a Label draws, laid out as its paint() does it (JUCE 9.0.7, LookAndFeel_V2::drawLabel):
@@ -473,34 +500,25 @@ TEST_CASE("editor: the buttons drive the processor as the view-model says", "[de
     CHECK(editor->hintText().startsWith("not a percent"));
 }
 
-TEST_CASE("editor: MS1's most crowded instruction lines and both sticky notes fit the window", "[deck][editor]")
+TEST_CASE("editor: MS1's most crowded lines and both sticky notes show whole on every tab", "[deck][editor]")
 {
     // 8.8: the standing export line and the sticky notes are among the states that "must be impossible to miss". The
-    // most MS1 shows at once is four lines in TAPE and both notes. Each of TAPE's first lines is tried: slower, faster
-    // with nothing banked, faster from a bank, and on a track.
+    // most MS1 shows at once is four lines in TAPE and both notes. In the tabbed window the four lines have three
+    // places: the footer's status says what the Deck is doing while the tape plays and what FL's tempo must be
+    // otherwise; the export line is, in short, the sentence beside PRINT ON EXPORT on Speed and on Print; and the
+    // standing warning and the automated-speed line stand in the footer, over the two notes, on every tab. The footer
+    // grows over the tab for them, so the sentence is checked where the footer does not reach it: at the top of Print.
+    // Each of TAPE's first lines is tried: slower, faster with nothing banked, faster from a bank, and on a track.
     const juce::ScopedJuceInitialiser_GUI juce;
     Deck deck;
     TestPlayHead head;
     deck.prepare(head);
     auto editor = deck.openEditor();
-    CHECK(editor->linesView().getHeight() >= LinesView::heightFor(LinesView::kMostLines + LinesView::kMaxNotes));
-
-    // The PRINT panel gave the lines only its unused height: its rows, three tiles, the rule note and the folder line lay
-    // out exactly as they do with plenty of room, so none of them is squeezed.
-    {
-        PrintPanel& panel = editor->printPanel();
-        std::vector<juce::Rectangle<int>> asShown;
-        for (const auto* child : panel.getChildren())
-            asShown.push_back(child->getBounds());
-        const auto shownBounds = panel.getBounds();
-        panel.setSize(panel.getWidth(), panel.getHeight() + 200);
-        for (std::size_t i = 0; i < asShown.size(); ++i)
-        {
-            INFO("print panel part at " << asShown[i].toString().toStdString());
-            CHECK(panel.getChildren()[static_cast<int>(i)]->getBounds() == asShown[i]);
-        }
-        panel.setBounds(shownBounds);
-    }
+    const Tab tabs[] = {Tab::Speed, Tab::Live, Tab::Print, Tab::Settings};
+    juce::Label* const said = labelOn(*editor, Tab::Speed, "arm.sentence");
+    REQUIRE(said != nullptr);
+    auto* const saidOnPrint = dynamic_cast<juce::Label*>(editor->printPanel().findChildWithID("arm.sentence"));
+    REQUIRE(saidOnPrint != nullptr);
 
     struct Crowd
     {
@@ -516,14 +534,42 @@ TEST_CASE("editor: MS1's most crowded instruction lines and both sticky notes fi
                            Crowd{"on a track", 140.0, 150.0, EngineState::Starved, Placement::Track}})
     {
         INFO(c.name);
-        const view::View v = view::makeView(crowded(c.host, c.result, c.state, c.placement));
+        const view::Inputs in = crowded(c.host, c.result, c.state, c.placement);
+        const view::View v = view::makeView(in);
         REQUIRE(v.lines.size() == 4);
         REQUIRE(v.notes.size() == 2);
-        editor->linesView().setContent(v.lines, v.notes);
-        checkAllInside(*editor, 6, 2);
+        REQUIRE(v.warnings.size() == 2);
+        REQUIRE_FALSE(v.statusDetail.empty());
+        REQUIRE_FALSE(v.exportShort.empty());
+        for (const Tab tab : tabs)
+        {
+            INFO("on tab " << static_cast<int>(tab));
+            editor->selectTab(tab);
+            editor->showInputs(in);
+            CHECK(editor->footer().badgeLabel().getText() == juce::String(v.badge));
+            CHECK(editor->stateLabel().getText() == juce::String(v.statusDetail));
+            checkFooter(*editor, 2, 2);
+        }
+        // The export line's sentence beside PRINT ON EXPORT: whole on Speed, and on Print whole and clear of the footer.
+        editor->selectTab(Tab::Speed);
+        INFO("the sentence on Speed at " << said->getBounds().toString().toStdString() << ", drawn as '"
+                                         << drawnText(*said).toStdString() << "'");
+        CHECK(said->isVisible());
+        CHECK(said->getText() == juce::String(v.exportShort));
+        CHECK(withoutSpaces(drawnText(*said)) == withoutSpaces(said->getText()));
+        editor->selectTab(Tab::Print);
+        const auto onPrint = editor->getLocalArea(saidOnPrint->getParentComponent(), saidOnPrint->getBounds());
+        INFO("the sentence on Print at " << onPrint.toString().toStdString() << ", drawn as '"
+                                         << drawnText(*saidOnPrint).toStdString() << "', the footer from "
+                                         << editor->footer().getY());
+        CHECK(saidOnPrint->isVisible());
+        CHECK(editor->printPanel().isVisible());
+        CHECK(saidOnPrint->getText() == juce::String(v.exportShort));
+        CHECK(withoutSpaces(drawnText(*saidOnPrint)) == withoutSpaces(saidOnPrint->getText()));
+        CHECK(onPrint.getBottom() <= editor->footer().getY());
     }
 
-    // THRU at the new tempo with both notes: the Inspector's line keeps two rows if it needs them.
+    // THRU at the new tempo with both notes: the Inspector's line is the status, on as many rows as it needs.
     view::Inputs inspector;
     inspector.status.sampleRate = kRate;
     inspector.status.latencySamples = 66;
@@ -535,17 +581,28 @@ TEST_CASE("editor: MS1's most crowded instruction lines and both sticky notes fi
     inspector.status.notes = kNoteSpeedNotRendered | kNoteLateRenderDetection;
     const view::View v = view::makeView(inspector);
     REQUIRE(v.lines.size() == 1);
-    editor->linesView().setContent(v.lines, v.notes);
-    checkAllInside(*editor, 3, 2);
-    const bool longer = juce::GlyphArrangement::getStringWidth(common::ui::font(13.5f), juce::String(v.lines.front().text))
-                        > static_cast<float>(editor->linesView().getWidth() - 16);
-    CHECK(editor->linesView().placedAreas().front().getHeight() == (longer ? 2 : 1) * LinesView::kRowHeight);
+    REQUIRE(v.warnings.empty());
+    REQUIRE(v.statusDetail == v.lines.front().text);
+    for (const Tab tab : tabs)
+    {
+        INFO("the Inspector on tab " << static_cast<int>(tab));
+        editor->selectTab(tab);
+        editor->showInputs(inspector);
+        juce::Label& status = editor->stateLabel();
+        CHECK(status.getText() == juce::String(v.statusDetail));
+        checkFooter(*editor, 0, 2);
+        const bool longer = juce::GlyphArrangement::getStringWidth(status.getFont(), status.getText())
+                            > static_cast<float>(Editor::kWidth - 2 * Editor::kMargin);
+        CHECK(longer);
+        CHECK(status.getHeight() >= (longer ? 2 : 1) * StatusFooter::kTextRow);
+        CHECK(withoutSpaces(drawnText(status)) == withoutSpaces(status.getText()));
+    }
 }
 
 TEST_CASE("editor: a long instruction line gives up its second row before a note is pushed out", "[deck][editor]")
 {
     const juce::ScopedJuceInitialiser_GUI juce;
-    // A line longer than the window is wide (MS3's window is wider than MS1's, so the Inspector's own line now fits).
+    // The lines view on its own, in a place with a height it cannot choose: a line longer than the view is wide.
     const view::Line inspector{"FL is at 140.000, original 125.000. Resample clips are already varispeeded; this plugin passes "
                                "audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the "
                                "master (an approximation): +196.20 c. This sentence makes the line longer than the window is wide.",
@@ -581,9 +638,9 @@ TEST_CASE("editor: a long instruction line gives up its second row before a note
 
 TEST_CASE("editor: with no host tempo the tempo-step hint shows whole, beside the note", "[deck][editor]")
 {
-    // 6.2's hint after a tempo step in TAPE, and 8.8's "the host sends no tempo", at once: the manual tempo is typed
-    // while TAPE has a speed. The hint must keep the width it has with a host tempo (two lines at full size), so its
-    // key words "applies both" are read, and the note must show whole where nothing else is.
+    // 6.2's hint after a tempo step in TAPE, and 8.8's "the host sends no tempo", at once, on the Speed tab: the manual
+    // tempo is typed while TAPE has a speed. The hint must keep the place it has with a host tempo, at full size, so
+    // its key words "applies both" are read, and the note must show whole, over the hint, where nothing else is.
     const juce::ScopedJuceInitialiser_GUI juce;
     Deck deck;
     TestPlayHead head;
@@ -637,10 +694,9 @@ TEST_CASE("editor: with no host tempo the tempo-step hint shows whole, beside th
         INFO("beside " << child->getName().toStdString() << " at " << child->getBounds().toString().toStdString());
         CHECK_FALSE(child->getBounds().intersects(note.getBounds()));
     }
-    snapshot(*editor, "12-no-host-tempo-step-hint", 1.0f, false);
 }
 
-TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[deck][editor][snapshot]")
+TEST_CASE("editor: the window follows the processor through the MS1 checklist's states", "[deck][editor][snapshot]")
 {
     const juce::ScopedJuceInitialiser_GUI juce;
     Deck deck;
@@ -653,11 +709,9 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     const auto in = [&] { return inputsOf(*editor); };
 
     // Checklist 2: at 140, RESULT 150 and the key A min (THRU, the calculator).
-    snapshot(*editor, "01-thru-default");
     editor->applyEdit(view::typeResult(in(), "150"));
     editor->applyEdit(view::typeKey(in(), "A min"));
     editor->applyEdit(view::typeProject(in(), "beat"));
-    snapshot(*editor, "02-thru-result150-key");
     CHECK(editor->currentView().totals.percent == "+7.143");
     CHECK(editor->currentView().totals.cents == "+119.44");
     CHECK(editor->currentView().totals.semitones == "+1.194");
@@ -669,7 +723,8 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     // The Hz preset 440 -> 432 gives -31.77 c; the range buttons set the fader's span.
     editor->applyEdit(view::chooseHzPreset(in(), 0));
     editor->applyEdit(view::chooseRange(in(), 3));
-    snapshot(*editor, "03-thru-hz432-range16");
+    snapshots(*editor, Tab::Settings, "60-live-thru-hz432-range16");
+    snapshots(*editor, Tab::Speed, "60-live-thru-hz432-range16");
     CHECK(editor->currentView().totals.cents == "-31.77");
     CHECK(editor->currentView().faderHighText == "+16");
 
@@ -680,17 +735,19 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     editor->applyEdit(view::typeResult(in(), "160"));
     editor->pressMode(DeckMode::Tape);
     REQUIRE(waitFor([&] { return deck.status().block.ringReady == 1 && deck.engine() == EngineState::Starved; }, 15000));
-    snapshot(*editor, "04-tape-starved");
+    editor->refresh();
     CHECK(editor->currentView().state == "1.00x (STARVED) - nothing banked");
     CHECK(editor->currentView().shadeTo > editor->currentView().shadeFrom);
+    CHECK(editor->footer().badgeLabel().getText() == "1.00x (STARVED)");
 
     // Checklist 3: a slow-down: BEHIND grows with true varispeed. RESULT 100 at 150 so the lag grows 1/3 s per second.
     editor->applyEdit(view::typeResult(in(), "100"));
     REQUIRE(waitFor([&] { return deck.engine() == EngineState::Behind && deck.status().block.lag >= 1.0 * kRate; }, 15000));
-    snapshot(*editor, "05-tape-behind");
-    snapshot(*editor, "05-tape-behind-2x", 2.0f);
+    editor->refresh();
     CHECK(editor->currentView().state.starts_with("BEHIND "));
     CHECK(editor->currentView().badge == "TRUE VARISPEED");
+    CHECK(editor->footer().badgeLabel().getText() == "TRUE VARISPEED");
+    CHECK(editor->stateLabel().getText().startsWith("BEHIND "));
 
     // 6.2: a host tempo step while TAPE has a speed. With SOURCE on "= host", RESULT follows FL's tempo and the window
     // says so; with a typed SOURCE (an unsynced track) RESULT stays, and in both cases the hint says that changing FL's
@@ -699,9 +756,10 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
         const juce::String both = "Changing FL's tempo and the Deck's speed at the same time applies both";
         head.bpm = 152.0;
         REQUIRE(waitFor([&] { return deck.status().block.hostBpm == 152.0; }, 2000));
-        snapshot(*editor, "05-tape-tempo-step-hint");
+        snapshots(*editor, Tab::Speed, "61-live-tape-tempo-step-hint");
         const juce::String held = units::formatCents(deck.processor->settings().speedCents);
         CHECK(editor->hintText() == "RESULT follows FL's tempo; speed held at " + held + " c. " + both);
+        CHECK(withoutSpaces(drawnText(editor->hintLabel())) == withoutSpaces(editor->hintText()));
 
         editor->applyEdit(view::typeSource(in(), "128"));
         head.bpm = 150.0;
@@ -712,37 +770,25 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
         CHECK(editor->hintText().isEmpty());
     }
 
-    // 8.8: the most crowded lines area of MS1 in this state, with the speed automated as well and both sticky notes
-    // left by an export FL did not announce. Every line and both dismiss buttons stay inside the window.
-    {
-        view::Inputs busy = in();
-        busy.status.speedAutomated = 1;
-        busy.status.notes = kNoteSpeedNotRendered | kNoteLateRenderDetection;
-        const view::View v = view::makeView(busy);
-        REQUIRE(v.lines.size() == 4);
-        REQUIRE(v.notes.size() == 2);
-        editor->linesView().setContent(v.lines, v.notes);
-        checkAllInside(*editor, 6, 2);
-        snapshot(*editor, "05-tape-behind-crowded-lines", 1.0f, false);
-    }
-
     // Speed back to 0: HOLDING with Return.
     editor->applyEdit(view::faderReset(in()));
     REQUIRE(waitFor([&] { return deck.engine() == EngineState::Holding; }, 15000));
-    snapshot(*editor, "06-tape-holding");
+    editor->refresh();
     CHECK(editor->currentView().state.starts_with("HOLDING "));
     CHECK(editor->currentView().returnEnabled);
 
     // Return: LOCKED.
     deck.processor->requestReturn();
     REQUIRE(waitFor([&] { return deck.engine() == EngineState::Locked; }, 15000));
-    snapshot(*editor, "07-tape-locked");
+    editor->refresh();
+    CHECK(editor->currentView().state.starts_with("LOCKED"));
 
     // Checklist 5: Stop: STOPPED: 1.00x.
     head.playing = false;
     REQUIRE(waitFor([&] { return deck.engine() == EngineState::Stopped; }, 15000));
-    snapshot(*editor, "08-tape-stopped");
+    editor->refresh();
     CHECK(editor->currentView().badge == "STOPPED: 1.00x");
+    CHECK(editor->footer().badgeLabel().getText() == "STOPPED: 1.00x");
     head.playing = true;
 
     // On a track: the drift line, with a slow-down.
@@ -752,7 +798,7 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     REQUIRE(waitFor([&] { return deck.engine() == EngineState::Behind
                                  && std::abs(deck.status().block.requestedRate - 140.0 / 150.0) < 1e-6; },
                     15000));
-    snapshot(*editor, "09-tape-on-a-track");
+    snapshots(*editor, Tab::Live, "62-live-tape-on-a-track");
     {
         // A 60 s ring filling at 1/15 s per second: 15:00 at the start, less as the lag grows; more only mid-glide.
         const std::string& state = editor->currentView().state;
@@ -765,13 +811,13 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     editor->applyEdit(view::faderReset(in()));
     head.bpm = 140.0;
     REQUIRE(waitFor([&] { return deck.status().block.hostBpm == 140.0; }, 2000));
+    editor->selectTab(Tab::Settings);  // where the switch is
     editor->pressTempoRef(true);
     REQUIRE(editor->questionBox().isAsking());
-    snapshot(*editor, "10-flip-question");
+    snapshots(*editor, Tab::Settings, "63-live-flip-question");
     editor->questionBox().answer(0);  // "Yes": FL is already at the new tempo
     editor->applyEdit(view::typeOriginal(in(), "125"));
     editor->applyEdit(view::chooseSnap(in(), DeckSettings::Snap::Semitone));
-    snapshot(*editor, "11-thru-new-tempo");
     CHECK(editor->currentView().totals.cents == "+196.20");
     editor->applyEdit(view::chooseSnap(in(), DeckSettings::Snap::Off));
     editor->pressTempoRef(false);
@@ -779,8 +825,9 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     // No host tempo (8.8): HOST [120.000] MANUAL.
     head.hasTempo = false;
     REQUIRE(waitFor([&] { return deck.status().block.hostTempoValid == 0; }, 2000));
-    snapshot(*editor, "12-no-host-tempo");
+    editor->refresh();
     CHECK(editor->currentView().leftTag == "MANUAL");
+    CHECK(editor->tempoNoteLabel().getText() == "the host sends no tempo");
     head.hasTempo = true;
     REQUIRE(waitFor([&] { return deck.status().block.hostTempoValid == 1; }, 2000));
 
@@ -813,7 +860,7 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
         REQUIRE(deck.processor->printService().startTestRequest(request));
         REQUIRE(waitFor([&] { return result.existsAsFile(); }, 60000));
         editor->printPanel().setFolderForDisplay(projectFolder);
-        snapshot(*editor, "13-print-tile");
+        snapshots(*editor, Tab::Print, "64-live-print-tile");
         const auto results = deck.processor->printService().results();
         REQUIRE(results.size() == 2);
         CHECK(results[0].status == PrintService::PrintResult::Status::Done);
@@ -825,7 +872,6 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
     editor->printPanel().askFormat(false);
     REQUIRE(editor->questionBox().isAsking());
     CHECK(editor->questionBox().question() == PrintService::kFormatQuestion);
-    snapshot(*editor, "14-format-question");
     editor->questionBox().answer(-1);
     CHECK_FALSE(editor->questionBox().isAsking());
     audio.reset();
@@ -841,7 +887,7 @@ TEST_CASE("editor: snapshots of the MS1 window in the checklist's states", "[dec
         reopened.prepare(head2);
         reopened.processor->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         auto again = reopened.openEditor();
-        snapshot(*again, "15-reopened-resume");
+        again->refresh();
         CHECK(again->currentView().resume == "TAPE +196.20 c: resume");
         CHECK_FALSE(again->currentView().tape);
     }

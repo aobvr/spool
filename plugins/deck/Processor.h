@@ -196,6 +196,8 @@ namespace spool::deck
         // The print arming in effect: the stored arming, off while a TAPE save waits for its resume and after
         // reopening a THRU save (11.2), until the window arms it again.
         [[nodiscard]] bool effectivePrintArmed() const;
+        [[nodiscard]] int editorTab() const noexcept { return windowTab.load(); }  // the window's tab: the instance's, never saved
+        void setEditorTab(int tab) noexcept { windowTab.store(tab); }
 
         // Print (6.8): the service, and a request filled from the Deck's state (6.14). While the project field is empty
         // it is first prefilled from FL's main window title (6.8.5, prefillProjectName()).
@@ -346,6 +348,7 @@ namespace spool::deck
         std::optional<juce::uint32> hostTrackColour;  // ARGB, as the host sent it
         bool trackPropertiesSeen = false;             // updateTrackProperties has been called
         std::atomic<int> prepares{0};                 // prepareToPlay calls so far
+        std::atomic<int> windowTab{0};                // the window's tab (editorTab())
         std::atomic<double> loadedAt{0.0};            // the last construction, state restore or first prepare (wall s)
        #if SPOOL_TEST_FEATURES
         int failRingBuilds = 0;              // failRingBuildsForTest()

@@ -1,12 +1,12 @@
 // The Deck window v2 (PLAN T3.07; DESIGN 8.7, 8.8; docs/design/deck-style.md), label "deck":
 //   - the look: the embedded faces (Inter, Instrument Sans) are used, the changing numbers have tabular figures;
-//   - offscreen snapshots of every state 8.7 and 8.8 name, in the new style, at 100 % and 150 %, written to
-//     <build>/snapshots/v2-*.png for a look without FL (the screenshot in FL is taken at the FL session);
-//   - every part lies inside the window, and the status line shows its text whole in the busiest states;
 //   - the MS3 controls drive the processor: the gesture buttons, hold to hear live, Re-prime, the lookahead, the
 //     loop control, the trim, "reopen in TAPE" and PRINT ON EXPORT;
-//   - the window opens and closes many times, with the audio running, and leaves nothing behind;
-//   - a real loop: the Deck in TAPE at a faster speed on a looping transport reaches LOOP, and the window says so.
+//   - the window opens and closes many times, from every tab, with the audio running, and leaves nothing behind;
+//   - a real loop: the Deck in TAPE at a faster speed on a looping transport reaches LOOP, and the window says so in
+//     its footer and on Live; it is drawn offscreen as it stands then, to <build>/snapshots/tabs-5*.png.
+// The snapshots of every state 8.7 and 8.8 name, each on the tab where it shows and checked as it is drawn, are in
+// tab_layout_test.cpp.
 // The settings file is the test's own (SPOOL_TEST_SETTINGS, development builds), so nothing of the user's is read or
 // written.
 
@@ -16,12 +16,7 @@
 #include "Processor.h"
 #include "deck_test_support.h"
 
-#include "common/Notifications.h"
 #include "common/Style.h"
-
-#include "spool_core/GesturePlan.h"
-#include "spool_core/LoopTracker.h"
-#include "spool_core/Units.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -41,11 +36,6 @@ namespace
 {
     constexpr double kRate = 48000.0;
     constexpr int kBlock = 512;
-
-    double cents(double ratio)
-    {
-        return 1200.0 * std::log2(ratio);
-    }
 
     bool waitFor(const std::function<bool()>& condition, int timeoutMs)
     {
@@ -217,93 +207,29 @@ namespace
         return folder;
     }
 
-    // The window drawn offscreen with JUCE's software renderer, at 100 % and 150 %.
-    void snapshots(Editor& editor, const juce::String& name)
+    // The window with a tab chosen, as it stands, drawn offscreen with JUCE's software renderer at 100 % and 150 %:
+    // <build>/snapshots/tabs-<name>-<tab>-<scale>.png.
+    void snapshots(Editor& editor, Tab tab, const juce::String& name)
     {
-        for (const float scale : {1.0f, 1.5f})
+        static const char* const tabNames[] = {"speed", "live", "print", "settings"};
+        editor.selectTab(tab);
+        for (const int percent : {100, 150})
         {
-            const juce::Image image = editor.createComponentSnapshot(editor.getLocalBounds(), true, scale, juce::SoftwareImageType{});
-            CHECK(image.getWidth() == juce::roundToInt(Editor::kWidth * scale));
-            const juce::File file = snapshotFolder().getChildFile("v2-" + name + (scale == 1.0f ? "-100" : "-150") + ".png");
+            const juce::Image image = editor.createComponentSnapshot(editor.getLocalBounds(), true, static_cast<float>(percent) / 100.0f,
+                                                                     juce::SoftwareImageType{});
+            CHECK(image.getWidth() == Editor::kWidth * percent / 100);
+            CHECK(image.getHeight() == Editor::kHeight * percent / 100);
+            const juce::File file = snapshotFolder().getChildFile("tabs-" + name + "-" + tabNames[static_cast<int>(tab)] + "-"
+                                                                  + juce::String(percent) + ".png");
             file.deleteFile();
-            juce::FileOutputStream out(file);
-            REQUIRE(out.openedOk());
-            juce::PNGImageFormat png;
-            REQUIRE(png.writeImageToStream(image, out));
+            {
+                juce::FileOutputStream out(file);
+                REQUIRE(out.openedOk());
+                juce::PNGImageFormat png;
+                REQUIRE(png.writeImageToStream(image, out));
+            }
+            CHECK(file.getSize() > 10000);
         }
-    }
-
-    // The characters a Label draws, laid out as its paint() does (JUCE 9.0.7, LookAndFeel_V2::drawLabel).
-    juce::String drawnText(juce::Label& label)
-    {
-        auto& lookAndFeel = label.getLookAndFeel();
-        const juce::Font font = lookAndFeel.getLabelFont(label);
-        const auto area = lookAndFeel.getLabelBorderSize(label).subtractedFrom(label.getLocalBounds());
-        juce::GlyphArrangement glyphs;
-        glyphs.addFittedText(font, label.getText(), 0.0f, 0.0f, static_cast<float>(area.getWidth()),
-                             static_cast<float>(area.getHeight()), label.getJustificationType(),
-                             std::max(1, static_cast<int>(static_cast<float>(area.getHeight()) / font.getHeight())),
-                             label.getMinimumHorizontalScale());
-        juce::String drawn;
-        for (int i = 0; i < glyphs.getNumGlyphs(); ++i)
-            drawn << juce::String::charToString(glyphs.getGlyph(i).getCharacter());
-        return drawn;
-    }
-
-    // ---- the states, as the processor would report them ----
-
-    view::Inputs tapeAt(double hostBpm, double resultBpm, EngineState state)
-    {
-        view::Inputs in;
-        auto& b = in.status.block;
-        in.status.sampleRate = kRate;
-        in.status.maxBlock = kBlock;
-        in.status.latencySamples = 66;
-        b.hostTempoValid = 1;
-        b.hostBpm = hostBpm;
-        in.status.effectiveBpm = hostBpm;
-        b.restLag = 66;
-        in.settings.speedCents = cents(resultBpm / hostBpm);
-        in.status.speedCents = in.settings.speedCents;
-        in.settings.mode = DeckMode::Tape;
-        in.status.mode = static_cast<int>(DeckMode::Tape);
-        in.status.tapeEffective = 1;
-        b.tapeEngaged = 1;
-        b.tapeRequested = 1;
-        b.ringReady = 1;
-        b.playing = state != EngineState::Stopped ? 1 : 0;
-        b.engineState = static_cast<int>(state);
-        b.corridor = static_cast<std::int64_t>(60.0 * kRate);
-        b.requestedRate = resultBpm / hostBpm;
-        b.playedRate = b.requestedRate;
-        b.ppqValid = 1;
-        b.beatsPerBar = 4.0;
-        in.status.placement = static_cast<int>(Placement::Master);
-        in.status.trackNameKnown = 1;
-        in.status.notificationSeen = 1;
-        in.settings.key = "A min";
-        in.settings.projectName = "beat";
-        return in;
-    }
-
-    void loopOf(view::Inputs& in, double bars, double hostBpm)
-    {
-        auto& b = in.status.block;
-        b.loopStatus = static_cast<int>(LoopStatus::Confirmed);
-        b.loopSource = static_cast<int>(LoopSource::HostPoints);
-        b.loopBeats = 4.0 * bars;
-        b.loopSamples = 4.0 * bars * 60.0 * kRate / hostBpm;
-        b.loopFitsRing = 1;
-        b.loopTempoSteady = 1;
-    }
-
-    void hearing(view::Inputs& in, double heardBar, double hostBar)
-    {
-        auto& b = in.status.block;
-        b.heardKnown = 1;
-        b.heardHasPpq = 1;
-        b.heardPpq = 4.0 * (heardBar - 1.0);
-        b.ppq = 4.0 * (hostBar - 1.0);
     }
 }
 
@@ -333,196 +259,6 @@ TEST_CASE("editor v2: the style's faces are embedded and the changing numbers ke
     CHECK(style::fontLicences().contains("SIL OPEN FONT LICENSE"));
     CHECK(style::fontLicences().contains("Inter"));
     CHECK(style::fontLicences().contains("Instrument Sans"));
-}
-
-TEST_CASE("editor v2: snapshots of every state 8.7 and 8.8 name at 100 and 150 percent", "[deck][editor][snapshot][window-v2]")
-{
-    const juce::ScopedJuceInitialiser_GUI juce;
-    const OwnSettings settings;
-    Deck deck;
-    LoopingHead head;
-    head.playing = false;
-    deck.prepare(head);
-    auto editor = deck.openEditor();
-    const auto show = [&](const view::Inputs& in, const juce::String& name) {
-        editor->showInputs(in);
-        // Every part lies inside the window, and the status line is drawn whole.
-        for (auto* child : editor->getChildren())
-            if (child->isVisible() && child != &editor->questionBox())
-            {
-                INFO(name.toStdString() << ": a part at " << child->getBounds().toString().toStdString());
-                CHECK(editor->getLocalBounds().contains(child->getBounds()));
-            }
-        INFO(name.toStdString() << ": status line '" << editor->stateLabel().getText().toStdString() << "'");
-        CHECK(drawnText(editor->stateLabel()).removeCharacters(" ") == editor->stateLabel().getText().removeCharacters(" "));
-        snapshots(*editor, name);
-    };
-
-    // 8.7: TAPE on the Master, project at 125, result 140, looping four bars, the print armed.
-    view::Inputs loop = tapeAt(125.0, 140.0, EngineState::Loop);
-    loopOf(loop, 4.0, 125.0);
-    hearing(loop, 37.2, 38.4);
-    loop.status.block.lag = 2.3 * kRate - 66.0;
-    loop.status.block.nextSpliceIn = static_cast<std::int64_t>(19.0 * kRate);
-    loop.status.block.slipReady = 1;
-    loop.status.block.reachMaxRate = 2.0;
-    loop.status.block.reachUnlimited = 1;
-    loop.settings.printArmed = true;
-    loop.status.printArmed = 1;
-    loop.settings.glideMs = 80.0;
-    show(loop, "01-tape-loop");
-    CHECK(editor->currentView().state == "LOOP 4 bars - audio 2.3 s old (max 7.7 s) - next splice in 0:19");
-    CHECK(editor->corridorMeter().headLabel() == "^ audio 2.30 s old   hearing bar 37.2, FL at 38.4");
-
-    // Hold to hear live, held.
-    view::Inputs live = loop;
-    live.status.block.hearLive = 1;
-    show(live, "02-tape-loop-hear-live");
-
-    // THRU: the calculator at the original tempo, and the Inspector at the new tempo (8.7).
-    view::Inputs thru = tapeAt(125.0, 140.0, EngineState::Idle);
-    thru.settings.mode = DeckMode::Thru;
-    thru.status.mode = 0;
-    thru.status.tapeEffective = 0;
-    thru.status.block.tapeEngaged = 0;
-    show(thru, "03-thru-calculator");
-    view::Inputs inspector = thru;
-    inspector.settings.tempoRef = DeckSettings::TempoRef::New;
-    inspector.settings.originalBpm = 125.0;
-    inspector.settings.speedCents = 0.0;
-    inspector.status.block.hostBpm = 140.0;
-    inspector.status.effectiveBpm = 140.0;
-    show(inspector, "04-thru-inspector");
-
-    // 8.8: cannot keep up, with the routes and their figures; the fader shaded.
-    view::Inputs starved = tapeAt(125.0, 140.0, EngineState::Starved);
-    starved.status.block.playedRate = 1.0;
-    starved.settings.lookaheadSec = 2.0;
-    show(starved, "05-tape-starved");
-    CHECK(editor->currentView().shadeTo > editor->currentView().shadeFrom);
-
-    // BANK counting down; BEHIND with the bar being heard; HOLDING with Return.
-    view::Inputs bank = tapeAt(125.0, 140.0, EngineState::Bank);
-    bank.status.block.bank = 0.62 * kRate;
-    bank.status.block.reachMaxRate = 2.0;
-    show(bank, "06-tape-bank");
-    view::Inputs behind = tapeAt(150.0, 140.0, EngineState::Behind);
-    behind.status.block.lag = 4.0 * kRate;
-    hearing(behind, 37.2, 39.7);
-    behind.status.block.ringFullIn = static_cast<std::int64_t>(14.0 * 60.0 * kRate);
-    behind.settings.key = "A min";
-    show(behind, "07-tape-behind");
-    CHECK(editor->currentView().state == "BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00");
-    view::Inputs holding = tapeAt(150.0, 150.0, EngineState::Holding);
-    holding.status.block.lag = 4.0 * kRate;
-    show(holding, "08-tape-holding");
-
-    // PRE-ROLL (the loop's, and the lookahead's), PRIMING with its cause, LOOP NOT REPEATING.
-    view::Inputs preRoll = tapeAt(140.0, 150.0, EngineState::PreRoll);
-    loopOf(preRoll, 4.0, 140.0);
-    preRoll.status.block.preRoll = 24275;
-    preRoll.status.block.preRollLeft = 24275 - 4000;
-    preRoll.status.block.preRollLoop = 1;
-    preRoll.status.block.playedRate = 1.0;
-    show(preRoll, "09-tape-pre-roll");
-    view::Inputs lookahead = tapeAt(140.0, 150.0, EngineState::PreRoll);
-    lookahead.settings.lookaheadSec = 2.0;
-    lookahead.status.block.preRoll = static_cast<std::int64_t>(2.0 * kRate);
-    lookahead.status.block.preRollLeft = static_cast<std::int64_t>(1.4 * kRate);
-    lookahead.status.block.lookaheadPending = 1;
-    show(lookahead, "10-tape-lookahead-pending");
-    view::Inputs priming = tapeAt(140.0, 150.0, EngineState::Priming);
-    loopOf(priming, 4.0, 140.0);
-    priming.status.block.loopStatus = static_cast<int>(LoopStatus::Provisional);
-    priming.status.block.primingLeft = static_cast<std::int64_t>(3.2 * kRate);
-    priming.status.block.loopCause = static_cast<int>(LoopCause::HostLoopChanged);
-    priming.status.block.playedRate = 1.0;
-    show(priming, "11-tape-priming-pattern-changed");
-    view::Inputs notRepeating = tapeAt(140.0, 150.0, EngineState::Starved);
-    loopOf(notRepeating, 4.0, 140.0);
-    notRepeating.status.block.notRepeating = 1;
-    notRepeating.status.block.playedRate = 1.0;
-    show(notRepeating, "12-tape-loop-not-repeating");
-
-    // The gestures: STOP held, a DIP, RETURN on its way.
-    view::Inputs stopped = tapeAt(140.0, 140.0, EngineState::Gesture);
-    stopped.status.block.gesture = static_cast<int>(GestureKind::Stopped);
-    stopped.status.block.playedRate = 0.0;
-    stopped.settings.stop = true;
-    show(stopped, "13-gesture-stopped");
-    view::Inputs dip = tapeAt(140.0, 140.0, EngineState::Gesture);
-    dip.status.block.gesture = static_cast<int>(GestureKind::Dip);
-    dip.status.block.gestureLeft = static_cast<std::int64_t>(1.2 * kRate);
-    dip.status.block.playedRate = 0.5;
-    show(dip, "14-gesture-dip");
-    view::Inputs returning = tapeAt(140.0, 140.0, EngineState::Returning);
-    returning.status.block.returnPending = 1;
-    returning.status.block.returnBeatsLeft = 1.6;
-    returning.status.block.lag = 0.8 * kRate;
-    returning.status.block.playedRate = 1.0;
-    show(returning, "15-returning");
-
-    // STOPPED and LOCKED; a MASTER export.
-    show(tapeAt(140.0, 150.0, EngineState::Stopped), "16-tape-stopped");
-    show(tapeAt(140.0, 140.0, EngineState::Locked), "17-tape-locked");
-    view::Inputs exporting = tapeAt(140.0, 150.0, EngineState::Idle);
-    exporting.status.block.rendering = 1;
-    exporting.status.block.tapeEngaged = 0;
-    exporting.settings.printArmed = true;
-    exporting.status.printArmed = 1;
-    exporting.exportPrint.status = PrintService::ExportResult::Status::Capturing;
-    show(exporting, "18-export-master-capturing");
-
-    // 8.8, impossible to miss: PRINT INCOMPLETE on the tile, the standing line, and the four sticky notes.
-    view::Inputs incomplete = tapeAt(140.0, 150.0, EngineState::Locked);
-    incomplete.settings.speedCents = cents(150.0 / 140.0);
-    incomplete.status.notificationSeen = 0;
-    incomplete.status.standingWarning = 1;
-    incomplete.status.speedAutomated = 1;
-    incomplete.status.notes = kNoteSpeedNotRendered | kNoteLateRenderDetection | kNoteEffectBacklogCut | kNoteEffectStarved;
-    incomplete.status.effectCutSeconds = 0.6;
-    incomplete.status.effectStarvedBar = 9.0;
-    incomplete.settings.printArmed = true;
-    incomplete.status.printArmed = 1;
-    {
-        auto& e = incomplete.exportPrint;
-        e.status = PrintService::ExportResult::Status::Incomplete;
-        e.file = juce::File("C:\\Prints\\beat\\beat 2026-12-12 1412 [140-150bpm +119c].wav");
-        e.message = "PRINT INCOMPLETE: 1.71 s missing at bar 9 (a jump in the PPQ)";
-        e.frames = static_cast<std::int64_t>(160.0 * kRate);
-        e.sampleRate = 48000;
-        e.peak = 0.93;
-        e.notes.add("Speed moved during the export at bar 17; this print is at +119.44 c");
-    }
-    show(incomplete, "19-print-incomplete-notes");
-    CHECK(editor->printPanel().exportTileText().contains("PRINT INCOMPLETE: 1.71 s missing at bar 9"));
-    CHECK(editor->linesView().placedAreas().size() == editor->currentView().lines.size() + 4);
-    for (const auto& area : editor->linesView().placedAreas())
-        CHECK(editor->linesView().getLocalBounds().contains(area));
-
-    // No host tempo (8.8): HOST [120.000] MANUAL, and the note after the switch.
-    view::Inputs noTempo = thru;
-    noTempo.status.block.hostTempoValid = 0;
-    noTempo.status.bpmManual = 1;
-    show(noTempo, "20-no-host-tempo");
-
-    // Reopened from a TAPE save without "reopen in TAPE": THRU with the resume button; and "reopen in TAPE" on.
-    view::Inputs reopened = thru;
-    reopened.status.resumePending = 1;
-    reopened.status.resumeCents = cents(140.0 / 125.0);
-    reopened.status.resumeArmed = 1;
-    show(reopened, "21-reopened-resume");
-    view::Inputs restore = loop;
-    restore.settings.restoreTape = true;
-    restore.settings.monitorTrimDb = -3.0;
-    show(restore, "22-reopen-in-tape-trim");
-
-    // A question over the window.
-    editor->showInputs(thru);
-    editor->printPanel().askFormat(false);
-    REQUIRE(editor->questionBox().isAsking());
-    snapshots(*editor, "23-format-question");
-    editor->questionBox().answer(-1);
 }
 
 TEST_CASE("editor v2: the MS3 controls drive the processor", "[deck][editor][window-v2]")
@@ -643,19 +379,29 @@ TEST_CASE("editor v2: opened and closed many times with the audio running it lea
         editor->pressMode(DeckMode::Tape);
     }
     REQUIRE(waitFor([&] { return deck.processor->status().block.ringReady == 1 && deck.processor->status().block.tapeEngaged == 1; }, 15000));
+    int closedOn[4] = {0, 0, 0, 0};
+    int closedHolding[4] = {0, 0, 0, 0};
     for (int round = 0; round < 25; ++round)
     {
+        // A window opens on the tab the last one was closed on; each round closes on the next tab.
+        const Tab tab = static_cast<Tab>(round % 4);
         {
             auto editor = deck.openEditor();
             CHECK(Editor::liveEditors() == 1);
             CHECK(common::ui::embeddedFaces());
+            if (round > 0)
+                CHECK(editor->currentTab() == static_cast<Tab>((round - 1) % 4));
+            editor->selectTab(tab);
+            CHECK(editor->currentTab() == tab);
             editor->refresh();
             if (round % 5 == 0)
             {
                 editor->holdHearLive(true);
                 editor->bendButton().press(-1);  // still held when the window closes
                 CHECK(deck.processor->settings().bend == -1.0);
+                ++closedHolding[round % 4];
             }
+            ++closedOn[round % 4];
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         CHECK(Editor::liveEditors() == 0);
@@ -666,6 +412,13 @@ TEST_CASE("editor v2: opened and closed many times with the audio running it lea
     }
     REQUIRE(waitFor([&] { return deck.processor->status().block.hearLive == 0; }, 5000));
     CHECK(deck.processor->getActiveEditor() == nullptr);
+    // Every tab was the one showing when a window closed, with a button held at least once.
+    for (int i = 0; i < 4; ++i)
+    {
+        INFO("tab " << i);
+        CHECK(closedOn[i] >= 6);
+        CHECK(closedHolding[i] >= 1);
+    }
     audio.reset();
 }
 
@@ -695,7 +448,8 @@ TEST_CASE("editor v2: a real loop at a faster speed reaches LOOP and the window 
     editor->refresh();
     CHECK(editor->currentView().state.starts_with("1.00x (PRIMING"));
     CHECK(editor->currentView().badge == "1.00x (PRIMING)");
-    snapshots(*editor, "30-live-priming");
+    CHECK(editor->footer().badgeLabel().getText() == "1.00x (PRIMING)");
+    snapshots(*editor, Tab::Live, "50-live-priming");
 
     // Then LOOP: true varispeed with the audio's age and the bar being heard.
     REQUIRE(waitFor([&] { return deck.processor->status().block.engineState == static_cast<int>(EngineState::Loop)
@@ -715,6 +469,13 @@ TEST_CASE("editor v2: a real loop at a faster speed reaches LOOP and the window 
     CHECK(v.loopText == "one loop = 1.71 s");
     CHECK(v.hearing.starts_with("hearing bar "));
     CHECK(v.shadeFrom >= v.shadeTo);
-    snapshots(*editor, "31-live-loop");
+    // The footer says it on every tab: the badge, and the state beside it, whole.
+    CHECK(editor->footer().badgeLabel().getText() == "TRUE VARISPEED");
+    CHECK(editor->stateLabel().getText() == juce::String(v.state));
+    CHECK(editor->footer().detailShowsWhole());
+    snapshots(*editor, Tab::Live, "51-live-loop");
+    CHECK(editor->corridorMeter().isVisible());
+    snapshots(*editor, Tab::Speed, "51-live-loop");
+    CHECK_FALSE(editor->corridorMeter().isVisible());
     audio.reset();
 }
