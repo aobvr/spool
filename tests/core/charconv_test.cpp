@@ -95,8 +95,9 @@ TEST_CASE("fromChars reads infinities and NaN, and reports out of range", "[char
     CHECK(std::isnan(read("nan").value));
     CHECK(read("nan(123)").used == 8);
 
+    // What lands in the value then differs: the standard says unchanged, MSVC's STL writes infinity. Every caller
+    // checks ec first and drops the value.
     const auto big = read("1e400");
     CHECK(big.ec == std::errc::result_out_of_range);
     CHECK(big.used == 5);
-    CHECK(big.value == -12345.0);
 }

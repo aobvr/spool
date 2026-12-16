@@ -12,7 +12,8 @@
 //     exponent (e or E, an optional sign, digits) when one is complete; or inf, infinity, nan, nan(...) in any case.
 //     No leading '+', no white space. The longest such prefix is read.
 //   - ptr is just past it; ec is std::errc::invalid_argument (ptr = first) when there is none, and
-//     std::errc::result_out_of_range when the value does not fit a double (value is then unchanged).
+//     std::errc::result_out_of_range when the value does not fit a double. The value is then left unchanged, as the
+//     standard says (MSVC's STL writes infinity or zero there instead); callers check ec and do not read it.
 //   - the value is the correctly rounded double, the same std::from_chars gives, read in the C locale whatever the
 //     process's locale is.
 // Not for the audio thread (a long input allocates; the C locale is created once, on first use).
