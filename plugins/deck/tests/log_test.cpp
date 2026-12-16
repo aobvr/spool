@@ -221,7 +221,11 @@ TEST_CASE("log: a line from another thread is stamped with the local time", "[de
             line = written;
     REQUIRE(line.isNotEmpty());
     INFO(line.toStdString());
-    REQUIRE(line.substring(0, 24).matchesWildcard("????-??-?? ??:??:??.??? ", false));
+    const juce::String shape = "0000-00-00 00:00:00.000 "; // 0 for a digit
+    bool shaped = line.length() > shape.length();
+    for (int i = 0; shaped && i < shape.length(); ++i)
+        shaped = shape[i] == '0' ? juce::CharacterFunctions::isDigit(line[i]) : line[i] == shape[i];
+    REQUIRE(shaped);
     const auto field = [&line](int from, int to) { return line.substring(from, to).getIntValue(); };
     const juce::Time stamped(field(0, 4), field(5, 7) - 1, field(8, 10), field(11, 13), field(14, 16), field(17, 19),
                              field(20, 23), true);
