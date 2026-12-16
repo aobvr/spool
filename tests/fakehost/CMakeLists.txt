@@ -149,13 +149,25 @@ endforeach()
 # instead of %LOCALAPPDATA%\Spool\logs. Runs by hand set it to <out>\logs themselves (main.cpp).
 set(SPOOL_FAKEHOST_LOG_DIR "${CMAKE_CURRENT_BINARY_DIR}/logs")
 
+# The Deck's scenarios ([fakehost-deck]) drive it through its test channel, which only development builds have
+# (SPOOL_TEST_FEATURES). A release build registers the harness's own tests alone, so tools/test.sh release and
+# test.cmd release run what applies to it.
+if(SPOOL_TEST_FEATURES)
+  set(spool_fakehost_spec)
+  set(spool_fakehost_fl_spec "~[fakehost-self]")
+else()
+  set(spool_fakehost_spec TEST_SPEC "~[fakehost-deck]")
+  set(spool_fakehost_fl_spec "~[fakehost-self]~[fakehost-deck]")
+endif()
+
 catch_discover_tests(spool_fakehost_tests
+  ${spool_fakehost_spec}
   TEST_PREFIX "fakehost."
   ADD_TAGS_AS_LABELS
   PROPERTIES TIMEOUT 600 ENVIRONMENT "SPOOL_LOG_DIR=${SPOOL_FAKEHOST_LOG_DIR}")
 
 catch_discover_tests(${SPOOL_FAKEHOST_FL_PROGRAM}
-  TEST_SPEC "~[fakehost-self]"
+  TEST_SPEC "${spool_fakehost_fl_spec}"
   TEST_PREFIX "flfakehost."
   ADD_TAGS_AS_LABELS
   PROPERTIES TIMEOUT 600 ENVIRONMENT "SPOOL_LOG_DIR=${SPOOL_FAKEHOST_LOG_DIR}")
