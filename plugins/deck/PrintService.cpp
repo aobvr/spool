@@ -2040,8 +2040,9 @@ namespace spool::deck
 #else
     juce::String PrintService::flMainWindowTitle()
     {
-        // Not read on macOS yet: FL's window there is not TFruityLoopsMainForm, and its title's form has not been
-        // checked. No title means no project name, so the name is not prefilled (projectNameFromTitle gives nothing).
+        // Not read on macOS yet: there is no EnumWindows there, and FL's main window and its title on macOS have not
+        // been looked at. No title means no project name, so the name is not prefilled (projectNameFromTitle gives
+        // nothing).
         static std::atomic<bool> said{false};
         if (!said.exchange(true))
             common::Log::write("print: the project name is not read from FL's window on macOS yet; prints are named "

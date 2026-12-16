@@ -89,8 +89,8 @@ namespace spool::common
                 utcOffsetSeconds.store(local.tm_gmtoff, std::memory_order_relaxed);
         }
 
-        // What GetLocalTime gives on Windows, from the realtime clock (read through the commpage: no lock, no system
-        // call) and the cached offset, by arithmetic alone (H. Hinnant's days-to-civil).
+        // What GetLocalTime gives on Windows, from the realtime clock (clock_gettime: no lock, no allocation) and the
+        // cached offset, by arithmetic alone (H. Hinnant's days-to-civil).
         struct LocalTime
         {
             std::uint64_t wYear = 0, wMonth = 0, wDay = 0, wHour = 0, wMinute = 0, wSecond = 0, wMilliseconds = 0;
