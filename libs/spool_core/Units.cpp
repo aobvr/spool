@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace spool::units
 {
@@ -148,6 +149,25 @@ namespace spool::units
         }
         }
         return {-10.0, 10.0, 0.05};
+    }
+
+    double nextWholePercentCents(double cents, int direction) noexcept
+    {
+        if (! std::isfinite(cents) || direction == 0)
+            return std::numeric_limits<double>::quiet_NaN();
+        // On the grid: the nearest whole percent is within kExactCents of the total, measured in cents.
+        const double percent = percentFromRatio(ratioFromCents(cents));
+        const double nearest = std::round(percent);
+        const bool onGrid =
+            nearest > -100.0 && std::abs(centsFromRatio(ratioFromPercent(nearest)) - cents) < keys::kExactCents;
+        double next = 0.0;
+        if (direction > 0)
+            next = onGrid ? nearest + 1.0 : std::ceil(percent);
+        else
+            next = onGrid ? nearest - 1.0 : std::floor(percent);
+        if (! (next > -100.0))
+            return std::numeric_limits<double>::quiet_NaN();
+        return centsFromRatio(ratioFromPercent(next));
     }
 
     // ---- 8.4 ----

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace spool::keys
 {
@@ -192,6 +193,17 @@ namespace spool::keys
     double keySnapRatio(double ratio, double tuningCents) noexcept
     {
         return landingRatio(nearestSemitone(totalCentsFor(ratio, tuningCents)), tuningCents);
+    }
+
+    double nextLandingCents(double totalCents, double tuningCents, int direction) noexcept
+    {
+        const double x = totalCents + tuningCents;
+        if (! std::isfinite(x) || direction == 0)
+            return std::numeric_limits<double>::quiet_NaN();
+        // In semitones of d0 + total, where the landings are the whole numbers; within kExactCents of one is on it.
+        const double n = direction > 0 ? std::floor((x + kExactCents) / 100.0) + 1.0
+                                       : std::ceil((x - kExactCents) / 100.0) - 1.0;
+        return 100.0 * n - tuningCents;
     }
 
     double totalRatio(const SpeedSetting& s) noexcept

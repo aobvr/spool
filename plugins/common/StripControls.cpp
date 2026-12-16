@@ -84,21 +84,24 @@ namespace spool::common::ui
         drawPill(g, area, pillStateOf(button, highlighted), down && button.isEnabled());
     }
 
-    void StripLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
+    juce::Colour StripLookAndFeel::pillTextColour(PillState state)
     {
-        const PillState state = pillStateOf(button, highlighted);
-        juce::Colour colour = tokens::steel;
         switch (state)
         {
         case PillState::Selected:
-        case PillState::Armed: colour = tokens::night; break;
-        case PillState::Hovered: colour = tokens::light; break;
-        case PillState::Disabled: colour = tokens::slate; break;
+        case PillState::Armed: return tokens::night;
+        case PillState::Hovered: return tokens::light;
+        case PillState::Disabled: return tokens::slate;
         case PillState::Unselected: break;
         }
+        return tokens::steel;
+    }
+
+    void StripLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
+    {
         const juce::Font f = getTextButtonFont(button, button.getHeight());
         g.setFont(f);
-        g.setColour(colour);
+        g.setColour(pillTextColour(pillStateOf(button, highlighted)));
         const auto area = button.getLocalBounds().reduced(std::max(4, button.getHeight() / 3), 0);
         g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1, 0.8f);
     }
@@ -646,7 +649,7 @@ namespace spool::common::ui
         }
         target = std::clamp(target, low, high);
         if (onMove)
-            onMove(target);
+            onMove(target, fineMode);
     }
 
     void StripFader::mouseDown(const juce::MouseEvent& e)
@@ -685,18 +688,38 @@ namespace spool::common::ui
             onReset();
     }
 
-    void StripFader::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+    float StripFader::wheelTurn(const juce::MouseWheelDetails& wheel, bool shift, bool shiftTurnsSideways)
     {
-        const float delta = std::abs(wheel.deltaY) > std::abs(wheel.deltaX) ? wheel.deltaY : -wheel.deltaX;
-        if (delta == 0.0f || dragging)
+        // Up or right is up (as JUCE's own sliders read it); a wheel the system turned sideways for Shift, as it was.
+        const bool turnedForShift = shiftTurnsSideways && shift && !wheel.isSmooth && wheel.deltaY == 0.0f;
+        float delta = std::abs(wheel.deltaY) > std::abs(wheel.deltaX) ? wheel.deltaY
+                      : turnedForShift                                 ? wheel.deltaX
+                                                                       : -wheel.deltaX;
+        if (wheel.isReversed)
+            delta = -delta;
+        return delta;
+    }
+
+    void StripFader::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+    {
+        const bool shift = e.mods.isShiftDown();
+        const float delta = wheelTurn(wheel, shift);
+        if (delta == 0.0f || dragging || wheel.isInertial)
             return;
-        const double target = std::clamp(std::round(current / step) * step + (delta > 0.0f ? step : -step), low, high);
-        if (onDragStart)
-            onDragStart();
-        if (onMove)
-            onMove(target);
-        if (onDragEnd)
-            onDragEnd();
+        // One step for each notch's worth of the wheel, the count starting again when it turns. Whatever is left over
+        // counts towards the next notch, but one message makes one step at most, however many notches it carries: a
+        // fast spin does not run through the grid.
+        const float notch = wheel.isSmooth ? kSmoothNotch : kWheelNotch;
+        if ((wheelSum > 0.0f) != (delta > 0.0f))
+            wheelSum = 0.0f;
+        wheelSum += delta;
+        if (std::abs(wheelSum) < notch * 0.999f)
+            return;
+        wheelSum -= std::copysign(notch, wheelSum);
+        if (std::abs(wheelSum) >= notch * 0.999f)
+            wheelSum = 0.0f;
+        if (onStep)
+            onStep(delta > 0.0f ? 1 : -1, shift);
     }
 
     void StripFader::modifierKeysChanged(const juce::ModifierKeys& modifiers)

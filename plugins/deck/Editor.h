@@ -23,7 +23,7 @@ namespace spool::deck
     // The window's tabs, in the order of the top bar.
     enum class Tab
     {
-        Speed,     // the two tempos, the readings, the key, the speed ruler, PRINT ON EXPORT
+        Speed,     // the two tempos, the readings, the key, STEP, the speed ruler, PRINT ON EXPORT
         Live,      // the corridor, the lookahead, the loop, the tape's buttons, the gestures (TAPE)
         Print,     // the print panel
         Settings,  // what is set once and left
@@ -37,17 +37,18 @@ namespace spool::deck
     //   - Speed: SOURCE (= host, or typed) -> RESULT, or ORIGINAL -> HOST at the new tempo, the result large, with
     //     their labels over them and MANUAL when the host sends no tempo or "manual" is forced; beside them the note
     //     "the host sends no tempo" and the hint after an edit or a tempo step; the total as four readings; the key
-    //     with the sounding key, and the nearest landing on the line under it; the SPEED fader as a ruler with a
-    //     silver square for its thumb, shaded where the engine cannot honour it now, and under it TAPE's bank or, with
-    //     FL at the new tempo, how to keep the project's tempo; PRINT ON EXPORT (the Print tab's switch) with what an
-    //     export writes;
+    //     with the sounding key; STEP under them: the snap's grid (1 %, semitone, key) and the step buttons - and +,
+    //     each with where it goes or why it cannot in its tooltip, and the nearest landing at the right of that line;
+    //     the SPEED fader as a ruler with a silver square for its thumb, shaded where the engine cannot honour it now,
+    //     a notch of the wheel over it one step, and under it TAPE's bank or, with FL at the new tempo, how to keep the
+    //     project's tempo; PRINT ON EXPORT (the Print tab's switch) with what an export writes;
     //   - Live (TAPE): the corridor, the ring as a ruler from the newest input to its length with the banked part, one
     //     loop's span and the read head; the lookahead with what it buys; the loop control (auto, off, typed bars);
     //     Re-prime, hold to hear live and Return; the gesture buttons STOP (a switch), DIP, BEND (held, - or +) and
     //     RETURN, each a host parameter. In THRU the controls stay where they are, disabled;
     //   - Print: the print panel (PrintPanel.h), which fills the tab;
     //   - Settings: the "FL is at" switch, which asks its question when flipped to "the new tempo" and keeps the total
-    //     when flipped back; the source tempo's buttons; the placement; snap and glide; the key names; the monitor
+    //     when flipped back; the source tempo's buttons; the placement; the glide; the key names; the monitor
     //     trim; the Hz pair with its presets; the key's tuning; the ring's size; "reopen in TAPE" (6.14 restoreTape);
     //     the lookahead's report switch; TAPE's live output peak; the fader's ranges with the latency after them; the
     //     print's export role and its format (the print panel's controls, placed here) with the version after them;
@@ -161,6 +162,7 @@ namespace spool::deck
         void layoutTopBar();
         void layoutSpeed();
         void layoutBpmRow();
+        void layoutStep();
         void layoutAdvice();
         void layoutArmRow();
         void layoutLive();
@@ -198,7 +200,11 @@ namespace spool::deck
         juce::Label hint;
         common::ui::TotalRow total{"", common::ui::TotalRow::Parts::Readings};
         common::KeyView key{common::KeyView::Layout::Compact};
-        juce::Label keyAdvice;  // the nearest landing, on the line under the key
+        juce::Label keyAdvice;  // the nearest landing, at the right of STEP's line
+        common::ui::Caption stepCaption{"Step", 12.0f, true};  // as KEY, the heading over it
+        common::ui::ChoiceButtons step{{"1 %", "semitone", "key"}, 12.5f};  // the snap's grid: OFF, SEMITONE, KEY
+        StepButton stepDown{"-"};
+        StepButton stepUp{"+"};
         common::ui::FaderRow fader{"SPEED", common::ui::FaderRow::Parts::Fader};
         juce::TextButton armSpeed;
         juce::Label armSentence;
@@ -235,8 +241,9 @@ namespace spool::deck
         common::ui::Caption placementCaption{"Placement", 10.5f, true};
         common::ui::ChoiceButtons placementButtons{{"auto", "Master", "track"}, 12.5f};
         juce::Label placement;
-        common::ui::Caption snapCaption{"Snap", 10.5f, true};
-        common::ui::SnapRow snap{common::ui::SnapRow::Parts::Controls};
+        common::ui::Caption glideCaption{"Glide", 10.5f, true};
+        common::ui::ValueField glide;
+        common::ui::Caption glideUnit{"ms"};
         common::ui::Caption notationCaption{"Key names", 10.5f, true};
         common::ui::ChoiceButtons notation{{"A min", "8A"}, 12.5f};
         common::ui::Caption trimCaption{"Trim", 10.5f, true};

@@ -104,12 +104,21 @@ namespace spool::deck
         constexpr int kBpmCaptionHeight = 16;
         constexpr int kHintRow = 17;
         constexpr int kHintRows = 3;
-        constexpr int kReadingsTop = kTabTop + kLabelsRow + kBpmRow + 8;
+        constexpr int kReadingsTop = kTabTop + kLabelsRow + kBpmRow;
         constexpr int kReadingsHeight = 28;           // the readings, and the key beside them
         constexpr int kKeyWidth = 280;
-        constexpr int kAdviceRow = 16;                // the key's advice, under the key
+        // STEP (8.5 "Steps"), under the readings: its heading, the grid's pills, - and +, and the key's advice at the
+        // right. It stands over the ruler, so the ruler and PRINT ON EXPORT keep the places they had before it.
+        constexpr int kStepTop = kReadingsTop + kReadingsHeight;
+        constexpr int kStepRow = 26;
+        constexpr int kStepPill = 24;
+        constexpr int kStepHeadingGap = 10;           // from STEP to the grid's pills
+        constexpr int kStepButtonsGap = 12;           // from the pills to -
+        constexpr int kStepButtonWidth = 30;
         constexpr int kAdviceLeft = kRight - kKeyWidth + 30;  // under the key's field, while the advice is short
-        constexpr int kFaderTop = kReadingsTop + kReadingsHeight + kAdviceRow + 4;
+        constexpr int kAdviceGap = 16;                // at least this far after +
+        constexpr int kAdviceLift = 2;                // its middle over the row's, clear of the value over the thumb
+        constexpr int kFaderTop = kStepTop + kStepRow + 2;
         constexpr int kArmRow = 32;
         constexpr float kArmFont = 12.5f;
 
@@ -210,8 +219,8 @@ namespace spool::deck
             dragging = true;
             processor.beginSpeedGesture();
         };
-        fader.fader.onMove = [this](double percent) {
-            const view::Edit e = view::faderTo(inputs(), percent);
+        fader.fader.onMove = [this](double percent, bool fine) {
+            const view::Edit e = view::faderTo(inputs(), percent, fine);
             if (e.speedCents)
             {
                 processor.dragSpeedCents(*e.speedCents);
@@ -225,6 +234,32 @@ namespace spool::deck
             refresh();
         };
         fader.fader.onReset = [this] { applyEdit(view::faderReset(inputs())); };
+        // A notch of the wheel: one step, or with Shift one fine step, each one edit (8.5 "Steps").
+        fader.fader.onStep = [this](int direction, bool fine) {
+            if (!dragging)
+                applyEdit(view::wheelStep(inputs(), direction, fine));
+        };
+
+        // ---- Speed: STEP, the snap's grid and the two step buttons (8.5 "Steps") ----
+        step.setTooltipAt(0, "Step by 1 %. The ruler moves freely");
+        step.setTooltipAt(1, "Step by a semitone. The ruler keeps to whole semitones");
+        step.setTooltipAt(2, "Step from key to key, in tune for the source's tuning (KEY TUNING on Settings). The ruler keeps "
+                             "to them");
+        step.onChoose = [this](int index) {
+            const auto setting = index == 1 ? DeckSettings::Snap::Semitone : index == 2 ? DeckSettings::Snap::Key : DeckSettings::Snap::Off;
+            applyEdit(view::chooseSnap(inputs(), setting));
+        };
+        for (StepButton* button : {&stepDown, &stepUp})
+        {
+            const int direction = button == &stepUp ? 1 : -1;
+            styleButton(*button, 13.0f);
+            button->onClick = [this, direction] { applyEdit(view::stepSpeed(inputs(), direction)); };
+            // After a click the button has the keyboard: Up and Down step, with Shift one fine step; not mid-drag.
+            button->onKey = [this](int keyDirection, bool fine) {
+                if (!dragging)
+                    applyEdit(view::wheelStep(inputs(), keyDirection, fine));
+            };
+        }
         ranges.ranges.onChoose = [this](int index) { applyEdit(view::chooseRange(inputs(), static_cast<std::size_t>(index))); };
         ranges.onCustomTyped = [this](const juce::String& text) { applyEdit(view::typeCustomRange(inputs(), text.toStdString())); };
 
@@ -309,11 +344,10 @@ namespace spool::deck
             applyEdit(view::choosePlacement(inputs(), setting));
         };
         styleLabel(placement, ui::styleFont(ui::Face::Medium, 12.0f), tokens::light);
-        snap.snap.onChoose = [this](int index) {
-            const auto setting = index == 1 ? DeckSettings::Snap::Semitone : index == 2 ? DeckSettings::Snap::Key : DeckSettings::Snap::Off;
-            applyEdit(view::chooseSnap(inputs(), setting));
-        };
-        snap.onGlideTyped = [this](const juce::String& text) { applyEdit(view::typeGlide(inputs(), text.toStdString())); };
+        glide.setValueWidth(52);
+        glide.setFontHeight(13.5f);
+        glide.setTooltip("Glide: how fast a speed change is followed, 5 .. 2000 ms");
+        glide.onCommit = [this](const juce::String& text) { applyEdit(view::typeGlide(inputs(), text.toStdString())); };
         notation.setTooltipAt(0, "Keys as note names first: \"Bb min (3A)\"");
         notation.setTooltipAt(1, "Keys as Camelot codes first, as in rekordbox: \"3A (Bb min)\"");
         notation.onChoose = [this](int index) { setNotation(index == 1 ? keys::Notation::CamelotFirst : keys::Notation::NoteNames); };
@@ -346,8 +380,8 @@ namespace spool::deck
         version.setText(juce::String("version ") + JucePlugin_VersionString, juce::dontSendNotification);
 
         // A row's heading starts at the margin.
-        for (ui::Caption* caption : {&lookaheadCaption, &loopCaption, &tapeCaption, &gesturesCaption, &flIsAt, &sourceCaption,
-                                     &placementCaption, &snapCaption, &notationCaption, &trimCaption, &tuningHzCaption,
+        for (ui::Caption* caption : {&stepCaption, &lookaheadCaption, &loopCaption, &tapeCaption, &gesturesCaption, &flIsAt,
+                                     &sourceCaption, &placementCaption, &glideCaption, &notationCaption, &trimCaption, &tuningHzCaption,
                                      &tuningKeyCaption, &ringCaption, &reopenCaption, &reportCaption, &peakCaption,
                                      &rangeCaption, &printCaption})
             caption->setBorderSize(juce::BorderSize<int>(0, 0, 0, 2));
@@ -384,6 +418,10 @@ namespace spool::deck
         name(total, "readings");
         name(key, "key");
         name(keyAdvice, "key.advice");
+        name(stepCaption, "step.caption");
+        name(step, "step");
+        name(stepDown, "step.down");
+        name(stepUp, "step.up");
         name(fader, "fader");
         name(armSpeed, "arm.speed");
         name(armSentence, "arm.sentence");
@@ -408,8 +446,7 @@ namespace spool::deck
         name(twice, "source.twice");
         name(placementButtons, "placement.buttons");
         name(placement, "placement.text");
-        name(snapCaption, "snap.caption");
-        name(snap, "snap");
+        name(glide, "glide");
         name(notation, "notation");
         name(trim, "trim");
         name(tuningHz, "tuning.hz");
@@ -469,7 +506,7 @@ namespace spool::deck
         {
         case Tab::Speed:
             return {&leftLabel, &leftTag, &rightLabel, &rightTag, &left, &arrow, &right, &bpmCaption, &tempoNote, &hint,
-                    &total, &key, &keyAdvice, &fader, &armSpeed, &armSentence};
+                    &total, &key, &stepCaption, &step, &stepDown, &stepUp, &keyAdvice, &fader, &armSpeed, &armSentence};
         case Tab::Live:
             return {&corridor, &lookaheadCaption, &lookahead, &lookaheadUnit, &lookaheadNote, &loopCaption, &loop, &loopBars,
                     &loopBarsUnit, &tapeCaption, &reprime, &hearLive, &returnButton, &gesturesCaption, &stopGesture,
@@ -478,8 +515,8 @@ namespace spool::deck
             return {&print};
         case Tab::Settings:
             return {&flIsAt, &tempoRef, &sourceCaption, &equalsHost, &manual, &half, &twice, &placementCaption,
-                    &placementButtons, &placement, &snapCaption, &snap, &notationCaption, &notation, &trimCaption, &trim,
-                    &trimUnit,
+                    &placementButtons, &placement, &glideCaption, &glide, &glideUnit, &notationCaption, &notation, &trimCaption,
+                    &trim, &trimUnit,
                     &tuningHzCaption, &tuningHz, &tuningKeyCaption, &tuningKey, &ringCaption, &ring, &ringUnit,
                     &reopenCaption, &restoreTape, &reportCaption, &reportLookahead, &peakCaption, &outputPeak,
                     &rangeCaption, &ranges, &printCaption, &print.roleControl(), &printsFor, &print.formatControl(),
@@ -616,15 +653,35 @@ namespace spool::deck
                                            fromStd(v.totals.cents), fromStd(v.totals.ratio), fromStd(v.hzFrom), fromStd(v.hzTo)};
         total.setContent(totals);
         tuningHz.setContent(totals);
-        // The key's advice (9.1) has lines of its own, each long enough for it: the nearest landing under the key, and
-        // how to keep the project's tempo under the ruler (below). At the new tempo with a snap, the snap's advice says
-        // what the landing says, phrased for the snap (8.5).
+        // The key's advice (9.1) has lines of its own, each long enough for it: the nearest landing under the key, at
+        // the right of STEP's line, and how to keep the project's tempo under the ruler (below). At the new tempo with
+        // a snap, the snap's advice says what the landing says, phrased for the snap (8.5).
         const common::KeyView::Content keyContent{fromStd(v.typedKey), fromStd(v.tuning), fromStd(v.reading), fromStd(v.a4), {},
                                                   Tone::Normal};
         key.setContent(keyContent);
         tuningKey.setContent(keyContent);
         setText(keyAdvice, fromStd(v.snapAdvice.empty() ? v.landing : v.snapAdvice));
         layoutAdvice();
+
+        // ---- STEP (Speed): the grid, which is the snap, and each button with where it goes or why it cannot ----
+        step.setSelected(static_cast<int>(v.snap));
+        const auto stepButton = [](juce::Button& button, bool enabled, const std::string& tip) {
+            button.setEnabled(enabled);
+            if (const juce::String text = fromStd(tip); button.getTooltip() != text)
+                button.setTooltip(text);
+        };
+        // A button that greys out while it has the keyboard (Up held to TAPE's 2x) hands it to the other one, if that
+        // one can step: greying out alone would give the keyboard away, and the host would take Up and Down.
+        if (v.stepDownEnabled)
+            stepDown.setEnabled(true);
+        if (v.stepUpEnabled)
+            stepUp.setEnabled(true);
+        if (!v.stepUpEnabled && v.stepDownEnabled && stepUp.hasKeyboardFocus(false))
+            stepDown.grabKeyboardFocus();
+        if (!v.stepDownEnabled && v.stepUpEnabled && stepDown.hasKeyboardFocus(false))
+            stepUp.grabKeyboardFocus();
+        stepButton(stepDown, v.stepDownEnabled, v.stepDownTip);
+        stepButton(stepUp, v.stepUpEnabled, v.stepUpTip);
 
         // ---- the ruler (Speed) and its ranges (Settings) ----
         fader.fader.setRange(v.faderLow, v.faderHigh, v.faderStep);
@@ -697,8 +754,7 @@ namespace spool::deck
         twice.setVisible(tab == Tab::Settings && v.newTempo);
         placementButtons.setSelected(static_cast<int>(v.placementSetting));
         setText(placement, fromStd(v.placement));
-        snap.snap.setSelected(static_cast<int>(v.snap));
-        snap.glide.setText(fromStd(v.glide));
+        glide.setText(fromStd(v.glide));
         notation.setSelected(window.notation == keys::Notation::CamelotFirst ? 1 : 0);
         trim.setSelected(static_cast<int>(v.trimIndex));
         ring.setText(fromStd(v.ring));
@@ -926,22 +982,37 @@ namespace spool::deck
         layoutBpmRow();
         // The readings are numbers that read as text: the first starts on the left margin, as the left tempo does.
         total.setBounds(kLeft - kNumberHang, kReadingsTop, total.idealWidth(), kReadingsHeight);
-        // The key on the readings' line. Its own part has no room for the advice here: the window says it on the
-        // line under it.
+        // The key on the readings' line. Its own part has no room for the advice here: the window says it at the right
+        // of STEP's line, under it.
         key.setBounds(kRight - kKeyWidth, kReadingsTop, kKeyWidth, kReadingsHeight);
+        layoutStep();
         layoutAdvice();
         fader.setBounds(kLeft, kFaderTop, kFullWidth, fader.idealHeight());
         layoutArmRow();
     }
 
+    void Editor::layoutStep()
+    {
+        // STEP on the left margin, as wide as its word; the grid's pills after it, then - and +, all on the row's
+        // middle line. The key's advice ends the row (layoutAdvice).
+        stepCaption.setBounds(kLeft, kStepTop,
+                              textWidth(stepCaption.getFont(), stepCaption.getText()) + stepCaption.getBorderSize().getLeftAndRight() + 1,
+                              kStepRow);
+        const int pillTop = kStepTop + (kStepRow - kStepPill) / 2;
+        step.setBounds(stepCaption.getRight() + kStepHeadingGap, pillTop, step.idealWidth(), kStepPill);
+        stepDown.setBounds(step.getRight() + kStepButtonsGap, pillTop, kStepButtonWidth, kStepPill);
+        stepUp.setBounds(stepDown.getRight() + 6, pillTop, kStepButtonWidth, kStepPill);
+    }
+
     void Editor::layoutAdvice()
     {
-        // The line under the key, ending at the right margin. A short advice starts under the key's field; a long one
-        // (the landings with FL at the new tempo) starts as far left as it needs to show whole, the margin at most,
-        // and is whole in its tooltip if even that is too little.
+        // At the right of STEP's line, under the key, ending at the right margin. A short advice starts under the key's
+        // field; a long one (the landings with FL at the new tempo) starts as far left as it needs to show whole, as
+        // far as kAdviceGap after the step buttons, and is whole in its tooltip if even that is too little. It stands a
+        // little over the line's middle: near the ruler's right end the value over the thumb comes right under it.
         const int needed = textWidth(keyAdvice.getFont(), keyAdvice.getText()) + keyAdvice.getBorderSize().getLeftAndRight() + 1;
-        const int from = std::max(kLeft, std::min(kAdviceLeft, kRight - needed));
-        keyAdvice.setBounds(from, kReadingsTop + kReadingsHeight, kRight - from, kAdviceRow);
+        const int from = std::max(stepUp.getRight() + kAdviceGap, std::min(kAdviceLeft, kRight - needed));
+        keyAdvice.setBounds(from, kStepTop, kRight - from, kStepRow - 2 * kAdviceLift);
         const bool cut = needed > kRight - from;
         keyAdvice.setTooltip(cut ? keyAdvice.getText() : juce::String());
         keyAdvice.setInterceptsMouseClicks(cut, false);
@@ -1010,9 +1081,10 @@ namespace spool::deck
         pill(placementButtons, leftControls, 2, placementButtons.idealWidth());
         const int placementLeft = placementButtons.getRight() + 8;
         placement.setBounds(placementLeft, rowTop(2), leftEnd - placementLeft, kSettingsRow);
-        // Snap and glide: the strip's controls, headed like the tab's other rows.
-        heading(snapCaption, kLeft, 3);
-        snap.setBounds(leftControls, rowTop(3), snap.idealWidth(), kSettingsRow);
+        // The glide: a field and its unit, as the ring's. (The snap is on Speed, as STEP.)
+        heading(glideCaption, kLeft, 3);
+        glide.setBounds(leftControls, rowTop(3) + 3, 52, kSettingsRow - 6);
+        glideUnit.setBounds(glide.getRight() + 2, rowTop(3), 22, kSettingsRow);
         heading(notationCaption, kLeft, 4);
         pill(notation, leftControls, 4, notation.idealWidth() + 8);
         heading(trimCaption, kLeft, 5);
@@ -1102,7 +1174,7 @@ namespace spool::deck
                 return;
             const bool oneRow = part.getNumChildComponents() == 0 || dynamic_cast<ui::ValueField*>(&part) != nullptr
                                 || dynamic_cast<ui::ChoiceButtons*>(&part) != nullptr || dynamic_cast<ui::TotalRow*>(&part) != nullptr
-                                || dynamic_cast<ui::SnapRow*>(&part) != nullptr || dynamic_cast<common::KeyView*>(&part) != nullptr
+                                || dynamic_cast<common::KeyView*>(&part) != nullptr
                                 || dynamic_cast<juce::Viewport*>(&part) != nullptr;
             if (!oneRow)
             {

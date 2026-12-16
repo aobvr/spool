@@ -21,8 +21,13 @@
 //     edge would cut through is covered whole;
 //   - the Speed tab's hint and tempo note show whole, and so does the key's advice; its arm button and the Print
 //     tab's are one switch;
+//   - STEP on the Speed tab (8.5 "Steps"): its row between the readings and the ruler, which keeps its place with
+//     PRINT ON EXPORT; each step, by a button or a notch of the wheel, one host gesture, and none at a limit; Up and
+//     Down after a click on a step button, every other key left to the host, and the keyboard kept on the buttons
+//     when one greys out at a limit; each button's tooltip says where it goes or why it cannot;
 //   - leaving a tab lets go of what was held and commits what was being typed, and a question stays on top;
-//   - the Live tab keeps its shape in THRU, disabled; the controls that moved to Settings still drive the processor;
+//   - the Live tab keeps its shape in THRU, disabled; the controls that moved to Speed and Settings still drive the
+//     processor;
 //   - the Settings tab's rows keep to one grid: every heading in the heading column or in the heading style, the
 //     latency and the version in the range's row, no text squeezed;
 //   - the Print tab: its rows fit the tab and its smallest height without overlap; the file's key and tempos lines
@@ -140,7 +145,7 @@ TEST_CASE("rows: the default parts lay out as before", "[deck][editor][tabs]")
     CHECK(boundsUnder(key, 1232, 48) == keyBefore);
     CHECK(allVisible(key));
 
-    // The snap row, from the code before it learned to leave its headings to the window that shows it.
+    // The snap row, the Host's whole row (the Deck's tabs have their own STEP row and glide field).
     common::ui::SnapRow snap;
     const std::vector<std::string> snapBefore = {
         "0:0,0,40,30",    "1:40,2,158,26", "1.0:0,0,36,26", "1.1:42,0,70,26", "1.2:118,0,40,26",
@@ -342,37 +347,6 @@ TEST_CASE("rows: Readings Tuning Fader Ranges Compact show only their parts", "[
         CHECK(FaderRow{"SPEED"}.idealWidth() == 0);
     }
 
-    // Snap's controls for a window that heads the row itself: the pills from the row's left edge and 26 px high,
-    // "GLIDE" as a heading, the field 24 px high and "ms". No "snap".
-    {
-        using common::ui::SnapRow;
-        SnapRow controls{SnapRow::Parts::Controls};
-        controls.setSize(controls.idealWidth(), 30);
-        checkParts(controls, 4);
-        CHECK(controls.snap.getBounds() == juce::Rectangle<int>(0, 2, controls.snap.idealWidth(), 26));
-        CHECK(controls.glide.getY() == 3);
-        CHECK(controls.glide.getHeight() == 24);
-        auto shown = shownIn(controls);
-        std::sort(shown.begin(), shown.end(), [](const juce::Component* a, const juce::Component* b) { return a->getX() < b->getX(); });
-        REQUIRE(shown.size() == 4);
-        CHECK(shown[0] == &controls.snap);
-        CHECK(shown[2] == &controls.glide);
-        auto* heading = dynamic_cast<common::ui::Caption*>(shown[1]);
-        auto* unit = dynamic_cast<common::ui::Caption*>(shown[3]);
-        REQUIRE(heading != nullptr);
-        REQUIRE(unit != nullptr);
-        CHECK(heading->getText() == "GLIDE");
-        CHECK(heading->getFont() == common::ui::Caption("Range", 10.5f, true).getFont());
-        CHECK(heading->findColour(juce::Label::textColourId) == common::ui::tokens::slate);
-        CHECK(juce::GlyphArrangement::getStringWidth(heading->getFont(), heading->getText())
-              <= static_cast<float>(heading->getBorderSize().subtractedFrom(heading->getLocalBounds()).getWidth()));
-        CHECK(unit->getText() == "ms");
-        CHECK(unit->getRight() == controls.idealWidth());
-        CHECK(controls.idealWidth() < SnapRow{}.idealWidth());
-        // 288 px: what the Settings tab's left column has after its headings.
-        CHECK(controls.idealWidth() <= 372 - 84 + 24 - 4);
-    }
-
     // KEY, the typed key, the arrow, the reading, and the advice under them.
     KeyView compact{KeyView::Layout::Compact};
     compact.setSize(280, 44);
@@ -465,10 +439,9 @@ TEST_CASE("rows: every part keeps its content and its callbacks", "[deck][editor
         CHECK(row.fader.value() == 7.15);
     }
 
-    for (const auto parts : {common::ui::SnapRow::Parts::All, common::ui::SnapRow::Parts::Controls})
+    // The snap row (the Host's; the Deck has its own STEP row, "speed tab: the STEP row ...").
     {
-        INFO("SnapRow parts " << static_cast<int>(parts));
-        common::ui::SnapRow row{parts};
+        common::ui::SnapRow row;
         row.setSize(row.idealWidth(), 30);
         std::vector<std::string> done;
         row.onGlideTyped = [&done](const juce::String& text) { done.push_back("glide " + text.toStdString()); };
@@ -1144,8 +1117,9 @@ namespace
         switch (tab)
         {
         case Tab::Speed:
-            return {"bpm.left", "bpm.right", "bpm.leftLabel", "bpm.rightLabel", "bpm.hint", "bpm.tempoNote",
-                    "readings", "key",       "fader",         "arm.speed",      "arm.sentence"};
+            return {"bpm.left", "bpm.right",    "bpm.leftLabel", "bpm.rightLabel", "bpm.hint",  "bpm.tempoNote",
+                    "readings", "key",          "step.caption",  "step",           "step.down", "step.up",
+                    "fader",    "arm.speed",    "arm.sentence"};
         case Tab::Live:
             return {"corridor", "lookahead",    "lookahead.note", "loop",         "loop.bars",      "reprime",  "hearLive",
                     "return",   "gesture.stop", "gesture.dip",    "gesture.bend", "gesture.return", "live.note"};
@@ -1153,7 +1127,7 @@ namespace
             return {"print"};
         case Tab::Settings:
             return {"tempoRef",  "source.equalsHost", "source.manual", "source.half", "source.twice", "placement.buttons",
-                    "placement.text", "snap",         "notation",      "trim",        "tuning.hz",    "tuning.key",
+                    "placement.text", "glide",        "notation",      "trim",        "tuning.hz",    "tuning.key",
                     "ring",      "restoreTape",       "lookahead.report", "outputPeak", "ranges",     "print.role",
                     "print.format", "latency"};
         }
@@ -2451,8 +2425,9 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
 {
     // 9.1's advice beside the key. With FL at the original tempo it is one short line ("exact +1 st at RESULT
     // 148.325"). With FL at the new tempo it is two longer sentences: where the nearest exact landings are, and how
-    // to keep the project's tempo. Each has a line long enough for it: the landing under the key, starting further
-    // left when it is long; the other under the ruler, where TAPE says its bank (and TAPE is never at the new tempo).
+    // to keep the project's tempo. Each has a line long enough for it: the landing under the key, at the right of
+    // STEP's line, starting further left when it is long but never over the step buttons; the other under the ruler,
+    // where TAPE says its bank (and TAPE is never at the new tempo).
     const juce::ScopedJuceInitialiser_GUI juce;
     REQUIRE(style::fontsEmbedded());
     const OwnSettings settings;
@@ -2466,6 +2441,7 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
     juce::Component& key = partOn(*editor, Tab::Speed, "key");
     auto& ruler = dynamic_cast<FaderRow&>(partOn(*editor, Tab::Speed, "fader"));
     juce::Label& advice = labelOn(*editor, Tab::Speed, "key.advice");
+    juce::Component& stepUp = partOn(*editor, Tab::Speed, "step.up");
     juce::Label& side = ruler.side;
     // A text at its own width: not squeezed, not cut.
     const auto atItsWidth = [](const juce::Label& label) {
@@ -2479,12 +2455,15 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
     const auto checkPlaces = [&] {
         INFO("the advice at " << advice.getBounds().toString().toStdString() << ", the key at " << key.getBounds().toString().toStdString()
                               << ", the ruler at " << ruler.getBounds().toString().toStdString());
-        // The advice: the line under the key, ending at the right margin, never over the ruler or outside the tab.
+        // The advice: STEP's line, under the key, a little over the line's middle (clear of the value over the
+        // ruler's thumb), ending at the right margin, 16 px or more after the step buttons, never over the ruler or
+        // outside the tab.
         CHECK(onShow(*editor, advice));
         CHECK(advice.getY() == key.getBottom());
-        CHECK(advice.getHeight() == 16);
+        CHECK(advice.getHeight() == 22);
+        CHECK(advice.getY() == labelOn(*editor, Tab::Speed, "step.caption").getY());
         CHECK(advice.getRight() == 720 - kMargin);
-        CHECK(advice.getX() >= kMargin);
+        CHECK(advice.getX() >= stepUp.getRight() + 16);
         CHECK(advice.getBottom() <= ruler.getY());
         // The key keeps its place and its line.
         CHECK(key.getWidth() == 280);
@@ -2502,9 +2481,11 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
         REQUIRE(v.keepTempo.empty());
         REQUIRE(v.snapAdvice.empty());
         CHECK(advice.getText() == juce::String(v.landing));
+        CHECK(advice.getText() == "exact +2 st at RESULT 140.308");
         atItsWidth(advice);
         checkPlaces();
         CHECK(advice.getX() == key.getX() + 30);
+        CHECK(advice.getX() == 442);
     }
     const juce::Rectangle<int> daily = advice.getBounds();
 
@@ -2517,6 +2498,7 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
         REQUIRE_FALSE(v.keepTempo.empty());
         REQUIRE(v.bankText.empty());
         CHECK(advice.getText() == juce::String(v.landing));
+        CHECK(advice.getText() == "B min exactly with the project at 140.308; Bb min at 132.433");
         atItsWidth(advice);
         checkPlaces();
         CHECK(advice.getBounds().getY() == daily.getY());
@@ -2544,6 +2526,7 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
         const view::View v = editor->currentView();
         REQUIRE_FALSE(v.snapAdvice.empty());
         CHECK(advice.getText() == juce::String(v.snapAdvice));
+        CHECK(advice.getText() == "set FL to 140.308 for exactly +2 st");
         atItsWidth(advice);
         checkPlaces();
     }
@@ -2565,6 +2548,441 @@ TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
     editor->showInputs(thruAt(140.0));
     CHECK(advice.getText() == juce::String(editor->currentView().landing));
     CHECK(side.getText().isEmpty());
+}
+
+//==================================================================================================
+// STEP on the Speed tab (DESIGN 8.5 "Steps", 8.7; docs/design/deck-layout.md "Stepping"): the stepping system where the
+// speed is changed.
+
+namespace
+{
+    // The host's side of the speed parameter: its edit gestures.
+    struct GestureCounter final : juce::AudioProcessorListener
+    {
+        int begins = 0;
+        int ends = 0;
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int) override { ++begins; }
+        void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int) override { ++ends; }
+    };
+
+    // A notch of the mouse wheel over a component, up or down, with Shift or not: one notch as JUCE reports it on this
+    // system (a Mac's line where each event is a notch).
+    void wheelNotch(juce::Component& c, int direction, bool shift = false)
+    {
+        const juce::Point<float> at{40.0f, 30.0f};
+        const juce::Time now = juce::Time::getCurrentTime();
+        const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                 shift ? juce::ModifierKeys(juce::ModifierKeys::shiftModifier) : juce::ModifierKeys(), 1.0f, 0.0f,
+                                 0.0f, 0.0f, 0.0f, &c, &c, now, at, now, 1, false);
+        constexpr float notch = common::ui::StripFader::kWheelNotch > 0.0f ? common::ui::StripFader::kWheelNotch : 10.0f / 256.0f;
+        juce::MouseWheelDetails wheel{};
+        wheel.deltaY = direction > 0 ? notch : -notch;
+        c.mouseWheelMove(e, wheel);
+    }
+
+    // RESULT 150 at SOURCE 140 (THRU, the key A min) with a grid.
+    view::Inputs result150(DeckSettings::Snap snap)
+    {
+        view::Inputs in = thruAt(140.0);
+        in.settings.speedCents = centsOf(150.0 / 140.0);
+        in.status.speedCents = in.settings.speedCents;
+        in.settings.key = "A min";
+        in.settings.snap = snap;
+        return in;
+    }
+}
+
+TEST_CASE("speed tab: the STEP row sits between the readings and the ruler, and the ruler and PRINT ON EXPORT do not move",
+          "[deck][editor][tabs]")
+{
+    // One row headed STEP under the readings: the grid's pills (the stored snap), then - and +; the key's advice at its
+    // right. The readings moved up 8 px and the gap over the ruler lost 2, so the ruler, the line under it and PRINT ON
+    // EXPORT keep their places, and the everyday footers still leave every row whole.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    REQUIRE(editor->currentTab() == Tab::Speed);
+    const auto at = [&](const char* id) { return inWindow(*editor, partOn(*editor, Tab::Speed, id)); };
+
+    struct State
+    {
+        const char* name;
+        view::Inputs in;
+    };
+    view::Inputs keyGrid = tapeLoop();
+    keyGrid.settings.snap = DeckSettings::Snap::Key;
+    for (const State& state : {State{"THRU as a new instance", thruAt(140.0)}, State{"RESULT 150 at 140, semitone",
+                                                                                     result150(DeckSettings::Snap::Semitone)},
+                               State{"TAPE LOOP, key", keyGrid}, State{"THRU at the new tempo", newTempoThru()}})
+    {
+        INFO(state.name);
+        editor->showInputs(state.in);
+
+        // The readings and the key on one line from y 148, STEP's line from 176 to 202, the ruler from 204.
+        CHECK(at("readings").getY() == 148);
+        CHECK(at("key").getY() == 148);
+        CHECK(at("key").getBottom() == 176);
+
+        // STEP: a heading of the tab, on the left margin, at its own width, in the face and size of KEY, the heading on
+        // the line just over it.
+        juce::Label& heading = labelOn(*editor, Tab::Speed, "step.caption");
+        CHECK(heading.getText() == "STEP");
+        const juce::Label* keyHeading = nullptr;
+        for (juce::Component* child : partOn(*editor, Tab::Speed, "key").getChildren())
+            if (auto* label = dynamic_cast<juce::Label*>(child); label != nullptr && label->getText() == "KEY")
+                keyHeading = label;
+        REQUIRE(keyHeading != nullptr);
+        CHECK(heading.getFont() == keyHeading->getFont());
+        CHECK(heading.findColour(juce::Label::textColourId) == common::ui::tokens::slate);
+        CHECK(heading.getBounds().getX() == kMargin);
+        CHECK(heading.getY() == 176);
+        CHECK(heading.getHeight() == 26);
+        CHECK(showsWhole(heading));
+        CHECK(juce::GlyphArrangement::getStringWidth(heading.getFont(), heading.getText())
+              <= static_cast<float>(heading.getBorderSize().subtractedFrom(heading.getLocalBounds()).getWidth()));
+
+        // The grid's three pills, lit as stored; - and +, the same glyphs as BEND's.
+        auto& grid = dynamic_cast<common::ui::ChoiceButtons&>(partOn(*editor, Tab::Speed, "step"));
+        CHECK(pillOf(grid, 0).getButtonText() == "1 %");
+        CHECK(pillOf(grid, 1).getButtonText() == "semitone");
+        CHECK(pillOf(grid, 2).getButtonText() == "key");
+        CHECK(grid.selected() == static_cast<int>(state.in.settings.snap));
+        CHECK(buttonOn(*editor, Tab::Speed, "step.down").getButtonText() == "-");
+        CHECK(buttonOn(*editor, Tab::Speed, "step.up").getButtonText() == "+");
+        for (const char* id : {"step", "step.down", "step.up"})
+        {
+            INFO(id << " at " << at(id).toString().toStdString());
+            CHECK(at(id).getY() == 177);
+            CHECK(at(id).getHeight() == 24);
+        }
+        CHECK(at("step").getX() >= heading.getRight() + 8);
+        CHECK(at("step.down").getX() >= at("step").getRight() + 8);
+        CHECK(at("step.up").getX() >= at("step.down").getRight() + 4);
+        CHECK(at("step.down").getWidth() == at("step.up").getWidth());
+
+        // Their signs are drawn as bars 10 px long and 2 px thick, centred, as heavy as the pills' words: a typed
+        // minus was a short thin dash.
+        for (const char* id : {"step.down", "step.up"})
+        {
+            juce::Component& button = partOn(*editor, Tab::Speed, id);
+            const juce::Image image = button.createComponentSnapshot(button.getLocalBounds(), true, 1.0f, juce::SoftwareImageType{});
+            const auto inner = button.getLocalBounds().reduced(5);
+            float darkest = 1.0f;
+            float brightest = 0.0f;
+            for (int y = inner.getY(); y < inner.getBottom(); ++y)
+                for (int x = inner.getX(); x < inner.getRight(); ++x)
+                {
+                    const float b = image.getPixelAt(x, y).getPerceivedBrightness();
+                    darkest = std::min(darkest, b);
+                    brightest = std::max(brightest, b);
+                }
+            const float mid = (darkest + brightest) * 0.5f;
+            const auto inked = [&](int x, int y) { return image.getPixelAt(x, y).getPerceivedBrightness() > mid; };
+            const int centreX = button.getWidth() / 2;
+            const int centreY = button.getHeight() / 2;
+            int across = 0;
+            for (int x = inner.getX(); x < inner.getRight(); ++x)
+                across += inked(x, centreY) ? 1 : 0;
+            int thick = 0;  // the bar across, beside the middle (where the plus's upright bar is not)
+            for (int y = inner.getY(); y < inner.getBottom(); ++y)
+                thick += inked(centreX - 3, y) ? 1 : 0;
+            int upright = 0;
+            for (int y = inner.getY(); y < inner.getBottom(); ++y)
+                upright += inked(centreX, y) ? 1 : 0;
+            INFO(id << ": " << across << " px across, " << thick << " thick, " << upright << " down the middle");
+            CHECK(brightest - darkest > 0.15f);
+            CHECK(across == 10);
+            CHECK(thick == 2);
+            CHECK(upright == (juce::String(id) == "step.up" ? 10 : 2));
+        }
+
+        // The key's advice ends the line on the right margin, clear of the buttons. Its middle stands 2 px over the
+        // pills', for more room over the value above the ruler's thumb, which comes right under it near the ruler's
+        // right end.
+        CHECK(at("key.advice").getY() == 176);
+        CHECK(at("key.advice").getCentreY() == at("step").getCentreY() - 2);
+        CHECK(at("key.advice").getBottom() <= at("fader").getY() - 6);
+        CHECK(at("key.advice").getRight() == 720 - kMargin);
+        CHECK(at("key.advice").getX() >= at("step.up").getRight() + 16);
+
+        // The ruler and PRINT ON EXPORT where they were.
+        CHECK(at("fader").getY() == 204);
+        CHECK(at("arm.speed").getY() == 284);
+        CHECK(at("arm.speed").getBottom() == 312);
+    }
+}
+
+TEST_CASE("speed tab: a step is one host gesture", "[deck][editor][tabs]")
+{
+    // 8.1: a step is a direct user action, one edit gesture the host sees, as a typed value is; a notch of the wheel
+    // over the ruler is one as well. At a limit nothing reaches the host.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const OwnSettings settings;
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    GestureCounter host;
+    deck.processor->addListener(&host);
+    const auto stored = [&] { return deck.processor->settings(); };
+
+    editor->applyEdit(view::typeResult(editor->inputs(), "150"));
+    editor->applyEdit(view::chooseSnap(editor->inputs(), DeckSettings::Snap::Semitone));
+    REQUIRE(std::abs(stored().speedCents - centsOf(150.0 / 140.0)) < 1e-9);
+    const int begins = host.begins;
+    const int ends = host.ends;
+
+    // A click on +: +2 st, one gesture.
+    buttonOn(*editor, Tab::Speed, "step.up").onClick();
+    CHECK(std::abs(stored().speedCents - 200.0) < 1e-9);
+    CHECK(host.begins == begins + 1);
+    CHECK(host.ends == ends + 1);
+    CHECK(textOf(&partOn(*editor, Tab::Speed, "bpm.right")) == "157.145");
+
+    // A notch of the wheel over the ruler: +3 st, one more.
+    auto& ruler = dynamic_cast<FaderRow&>(partOn(*editor, Tab::Speed, "fader"));
+    wheelNotch(ruler.fader, +1);
+    CHECK(std::abs(stored().speedCents - 300.0) < 1e-9);
+    CHECK(host.begins == begins + 2);
+    CHECK(host.ends == ends + 2);
+    // With Shift: one fine step off the grid (+3 st is 18.921 %: 18.90 % on the 0.05 % grid, then 18.95 %).
+    wheelNotch(ruler.fader, +1, true);
+    CHECK(std::abs(stored().speedCents - centsOf(1.1895)) < 1e-9);
+    CHECK(host.begins == begins + 3);
+    CHECK(host.ends == ends + 3);
+
+    // TAPE at 2x: + is greyed; neither a notch up nor a click on it sends anything.
+    editor->pressMode(DeckMode::Tape);
+    editor->applyEdit(view::typeTotal(editor->inputs(), common::strip::Field::Cents, "+1200"));
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    REQUIRE(view::tapeSelected(editor->inputs()));
+    const double atTop = stored().speedCents;
+    REQUIRE(std::abs(atTop - 1200.0) < 1e-9);
+    juce::Button& up = buttonOn(*editor, Tab::Speed, "step.up");
+    CHECK_FALSE(up.isEnabled());
+    CHECK(buttonOn(*editor, Tab::Speed, "step.down").isEnabled());
+    const int beginsAtTop = host.begins;
+    const int endsAtTop = host.ends;
+    wheelNotch(ruler.fader, +1);
+    up.onClick();
+    CHECK(stored().speedCents == atTop);
+    CHECK(host.begins == beginsAtTop);
+    CHECK(host.ends == endsAtTop);
+    CHECK(editor->hintText().isEmpty());
+    // Down still steps.
+    buttonOn(*editor, Tab::Speed, "step.down").onClick();
+    CHECK(std::abs(stored().speedCents - 1100.0) < 1e-9);
+    CHECK(host.begins == beginsAtTop + 1);
+    deck.processor->removeListener(&host);
+}
+
+TEST_CASE("speed tab: Up and Down step after a click on a step button", "[deck][editor][tabs]")
+{
+    // A click gives the button the keyboard, as it does every pill: Up and Down step, with Shift one fine step. Every
+    // other key goes on to the host (Space stays FL's), and the ruler never takes the keyboard.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const OwnSettings settings;
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    const auto stored = [&] { return deck.processor->settings().speedCents; };
+    editor->applyEdit(view::typeResult(editor->inputs(), "150"));
+    editor->applyEdit(view::chooseSnap(editor->inputs(), DeckSettings::Snap::Semitone));
+
+    auto& up = dynamic_cast<StepButton&>(partOn(*editor, Tab::Speed, "step.up"));
+    auto& down = dynamic_cast<StepButton&>(partOn(*editor, Tab::Speed, "step.down"));
+    CHECK(up.getWantsKeyboardFocus());
+    CHECK(down.getWantsKeyboardFocus());
+    up.onClick();
+    REQUIRE(std::abs(stored() - 200.0) < 1e-9);
+
+    CHECK(up.keyPressed(juce::KeyPress(juce::KeyPress::upKey)));
+    CHECK(std::abs(stored() - 300.0) < 1e-9);
+    CHECK(up.keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(std::abs(stored() - 200.0) < 1e-9);
+    // Shift: one fine step off the grid. +2 st is 12.246 %: 12.25 % on the 0.05 % grid, then 12.30 %.
+    CHECK(up.keyPressed(juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::shiftModifier, 0)));
+    CHECK(std::abs(stored() - centsOf(1.123)) < 1e-9);
+    // Down on the other button: back onto the grid, at +2 st.
+    CHECK(down.keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    CHECK(std::abs(stored() - 200.0) < 1e-9);
+
+    // Every other key, and Up with Ctrl, Alt or Cmd, is the host's.
+    for (const juce::KeyPress& key : {juce::KeyPress(juce::KeyPress::spaceKey), juce::KeyPress(juce::KeyPress::leftKey),
+                                      juce::KeyPress(juce::KeyPress::rightKey), juce::KeyPress('a'),
+                                      juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::ctrlModifier, 0),
+                                      juce::KeyPress(juce::KeyPress::upKey, juce::ModifierKeys::altModifier, 0)})
+    {
+        INFO(key.getTextDescription().toStdString());
+        CHECK_FALSE(up.keyPressed(key));
+        CHECK_FALSE(down.keyPressed(key));
+    }
+    CHECK(std::abs(stored() - 200.0) < 1e-9);
+
+    // The ruler does not take the keyboard; while it is dragged, the keys do nothing.
+    auto& ruler = dynamic_cast<FaderRow&>(partOn(*editor, Tab::Speed, "fader"));
+    CHECK_FALSE(ruler.fader.getWantsKeyboardFocus());
+    const juce::Point<int> onTrack{juce::roundToInt(ruler.fader.xForPercent(-5.0)), juce::roundToInt(ruler.fader.lineY())};
+    ruler.fader.mouseDown(pressAt(ruler.fader, onTrack));
+    const double dragged = stored();
+    CHECK(std::abs(dragged + 100.0) < 1e-9);  // -5 %, snapped to -1 st
+    CHECK(up.keyPressed(juce::KeyPress(juce::KeyPress::upKey)));
+    CHECK(stored() == dragged);
+    ruler.fader.mouseUp(pressAt(ruler.fader, onTrack));
+    CHECK(up.keyPressed(juce::KeyPress(juce::KeyPress::upKey)));
+    CHECK(std::abs(stored() - 0.0) < 1e-9);
+}
+
+#if JUCE_WINDOWS
+TEST_CASE("speed tab: the keyboard stays on the step buttons when one of them greys out", "[deck][editor][tabs]")
+{
+    // Holding Up until TAPE reaches 2x greys + out. A component that greys out gives the keyboard away, and the host
+    // would then take Up and Down; the keyboard moves to - instead, so the keys go on stepping. It leaves the window
+    // only when neither button can step.
+    //
+    // Windows only: the keyboard needs a real window, and there one far out of sight takes it without coming to the
+    // front. The hand-over itself is JUCE's focus code, the same on every system.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    const OwnSettings settings;
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    // A button holds the keyboard only in a window on the desktop: this one is far out of sight and is never brought to
+    // the front.
+    editor->setTopLeftPosition(-30000, -30000);
+    editor->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+    editor->setVisible(true);
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    const auto stored = [&] { return deck.processor->settings().speedCents; };
+    editor->pressMode(DeckMode::Tape);
+    editor->applyEdit(view::chooseSnap(editor->inputs(), DeckSettings::Snap::Semitone));
+    editor->applyEdit(view::typeTotal(editor->inputs(), common::strip::Field::Cents, "+1000"));
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    REQUIRE(view::tapeSelected(editor->inputs()));
+
+    auto& up = dynamic_cast<StepButton&>(partOn(*editor, Tab::Speed, "step.up"));
+    auto& down = dynamic_cast<StepButton&>(partOn(*editor, Tab::Speed, "step.down"));
+    const auto press = [&](StepButton& button, int keyCode) {
+        CHECK(button.keyPressed(juce::KeyPress(keyCode)));
+        processOneBlock(*deck.processor);
+        editor->refresh();
+    };
+    up.grabKeyboardFocus();
+    if (!up.hasKeyboardFocus(false))
+    {
+        editor->removeFromDesktop();
+        SKIP("the system gave the hidden window no keyboard focus");
+    }
+
+    press(up, juce::KeyPress::upKey);
+    CHECK(std::abs(stored() - 1100.0) < 1e-9);
+    CHECK(up.hasKeyboardFocus(false));
+    press(up, juce::KeyPress::upKey);
+    CHECK(std::abs(stored() - 1200.0) < 1e-9);
+    CHECK_FALSE(up.isEnabled());
+    CHECK(down.hasKeyboardFocus(false));
+
+    // From -, Down and Up go on stepping, and the keyboard stays there.
+    press(down, juce::KeyPress::downKey);
+    CHECK(std::abs(stored() - 1100.0) < 1e-9);
+    CHECK(up.isEnabled());
+    CHECK(down.hasKeyboardFocus(false));
+    press(down, juce::KeyPress::upKey);
+    CHECK(std::abs(stored() - 1200.0) < 1e-9);
+    CHECK(down.hasKeyboardFocus(false));
+
+    // At the bottom the same, the other way round.
+    editor->pressMode(DeckMode::Thru);
+    editor->applyEdit(view::typeTotal(editor->inputs(), common::strip::Field::Cents, "-2300"));
+    processOneBlock(*deck.processor);
+    editor->refresh();
+    REQUIRE(down.hasKeyboardFocus(false));
+    press(down, juce::KeyPress::downKey);
+    CHECK(std::abs(stored() + 2400.0) < 1e-9);
+    CHECK_FALSE(down.isEnabled());
+    CHECK(up.hasKeyboardFocus(false));
+
+    // Neither button can step (FL at the new tempo): the keyboard leaves them, and the window, as JUCE has it.
+    editor->showInputs(newTempoThru());
+    REQUIRE_FALSE(up.isEnabled());
+    REQUIRE_FALSE(down.isEnabled());
+    CHECK_FALSE(up.hasKeyboardFocus(false));
+    CHECK_FALSE(down.hasKeyboardFocus(false));
+    editor->removeFromDesktop();
+}
+#endif
+
+TEST_CASE("speed tab: the step buttons say where they go or why they cannot", "[deck][editor][tabs]")
+{
+    // Each button's tooltip is the view-model's: where a step goes, with RESULT there, or why it cannot step; a button
+    // that cannot step is greyed. The grid's pills say what each grid does to the ruler.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    juce::Button& up = buttonOn(*editor, Tab::Speed, "step.up");
+    juce::Button& down = buttonOn(*editor, Tab::Speed, "step.down");
+    const auto checkMirrors = [&] {
+        const view::View& v = editor->currentView();
+        CHECK(up.getTooltip() == juce::String(v.stepUpTip));
+        CHECK(down.getTooltip() == juce::String(v.stepDownTip));
+        CHECK(up.isEnabled() == v.stepUpEnabled);
+        CHECK(down.isEnabled() == v.stepDownEnabled);
+    };
+
+    editor->showInputs(result150(DeckSettings::Snap::Semitone));
+    checkMirrors();
+    CHECK(up.getTooltip() == "Up to +2 st: RESULT 157.145");
+    CHECK(down.getTooltip() == "Down to +1 st: RESULT 148.325");
+    CHECK(up.isEnabled());
+    CHECK(down.isEnabled());
+
+    view::Inputs top = tapeAt(140.0, 280.0, EngineState::Locked);
+    top.settings.snap = DeckSettings::Snap::Semitone;
+    editor->showInputs(top);
+    checkMirrors();
+    CHECK_FALSE(up.isEnabled());
+    CHECK(up.getTooltip() == "TAPE plays up to 2x");
+    CHECK(down.getTooltip() == "Down to +11 st: RESULT 264.285");
+
+    view::Inputs flipped = newTempoThru();
+    flipped.settings.snap = DeckSettings::Snap::Semitone;
+    editor->showInputs(flipped);
+    checkMirrors();
+    CHECK_FALSE(up.isEnabled());
+    CHECK_FALSE(down.isEnabled());
+    CHECK(up.getTooltip() == "FL is at the new tempo: change FL's tempo, as the line at the right says");
+    CHECK(down.getTooltip() == up.getTooltip());
+    CHECK(labelOn(*editor, Tab::Speed, "key.advice").getText() == "set FL to 140.308 for exactly +2 st");
+
+    auto& grid = dynamic_cast<common::ui::ChoiceButtons&>(partOn(*editor, Tab::Speed, "step"));
+    CHECK(pillOf(grid, 0).getTooltip() == "Step by 1 %. The ruler moves freely");
+    CHECK(pillOf(grid, 1).getTooltip() == "Step by a semitone. The ruler keeps to whole semitones");
+    CHECK(pillOf(grid, 2).getTooltip()
+          == "Step from key to key, in tune for the source's tuning (KEY TUNING on Settings). The ruler keeps to them");
 }
 
 TEST_CASE("tabs: the arm button on Speed and on Print are one switch", "[deck][editor][tabs]")
@@ -2905,6 +3323,31 @@ TEST_CASE("tabs: the controls that moved to Speed and Settings still drive the p
     CHECK(stored().speedCents == 0.0);
     CHECK(textOf(readings.getChildComponent(2)) == "0.000");
 
+    // STEP: the grid's pills store the snap and light; - and + step on it.
+    auto& grid = dynamic_cast<common::ui::ChoiceButtons&>(partOn(*editor, Tab::Speed, "step"));
+    CHECK(pillOf(grid, 0).getButtonText() == "1 %");
+    CHECK(pillOf(grid, 1).getButtonText() == "semitone");
+    CHECK(pillOf(grid, 2).getButtonText() == "key");
+    CHECK(grid.selected() == 0);
+    pillOf(grid, 1).onClick();
+    CHECK(stored().snap == DeckSettings::Snap::Semitone);
+    CHECK(grid.selected() == 1);
+    buttonOn(*editor, Tab::Speed, "step.up").onClick();
+    CHECK(std::abs(stored().speedCents - 100.0) < 1e-9);
+    CHECK(textOf(readings.getChildComponent(4)) == "+1.000");
+    buttonOn(*editor, Tab::Speed, "step.down").onClick();
+    buttonOn(*editor, Tab::Speed, "step.down").onClick();
+    CHECK(std::abs(stored().speedCents + 100.0) < 1e-9);
+    pillOf(grid, 2).onClick();
+    CHECK(stored().snap == DeckSettings::Snap::Key);
+    CHECK(grid.selected() == 2);
+    pillOf(grid, 0).onClick();
+    CHECK(stored().snap == DeckSettings::Snap::Off);
+    CHECK(grid.selected() == 0);
+    buttonOn(*editor, Tab::Speed, "step.up").onClick();
+    CHECK(std::abs(stored().speedCents - centsOf(0.95)) < 1e-9);  // -1 st (-5.613 %) up to the next whole percent
+    ruler.fader.onReset();
+
     // ---- Settings ----
     editor->selectTab(Tab::Settings);
     const auto on = [&](const char* id) -> juce::Component& { return partOn(*editor, Tab::Settings, id); };
@@ -2939,15 +3382,10 @@ TEST_CASE("tabs: the controls that moved to Speed and Settings still drive the p
     }
     editor->refresh();
 
-    // Snap and glide.
-    auto& snap = dynamic_cast<common::ui::SnapRow&>(on("snap"));
-    pillOf(snap.snap, 1).onClick();
-    CHECK(stored().snap == DeckSettings::Snap::Semitone);
-    CHECK(snap.snap.selected() == 1);
-    pillOf(snap.snap, 0).onClick();
-    typeInto(snap.glide, "120");
+    // The glide (the snap is on Speed, as STEP).
+    typeInto(on("glide"), "120");
     CHECK(stored().glideMs == 120.0);
-    CHECK(snap.getWidth() >= snap.idealWidth());
+    CHECK(textOf(&on("glide")) == "120");
 
     // Key names, the trim, the ring, "reopen in TAPE", the lookahead's report.
     pillOf(on("notation"), 1).onClick();
@@ -4436,7 +4874,6 @@ TEST_CASE("settings tab: the rows keep to one grid and no text is squeezed", "[d
 {
     namespace tokens = common::ui::tokens;
     using common::ui::Caption;
-    using common::ui::SnapRow;
     const juce::ScopedJuceInitialiser_GUI juce;
     REQUIRE(style::fontsEmbedded());
     const OwnSettings settings;
@@ -4452,7 +4889,6 @@ TEST_CASE("settings tab: the rows keep to one grid and no text is squeezed", "[d
     const auto rowTop = [](int row) { return kTopBar + 8 + row * 30; };
     const int controls = kMargin + 84;
     const int leftColumnEnd = kMargin + 372;
-    const int rightColumn = leftColumnEnd + 24;
 
     // A heading of the tab: upper case, in the heading face and slate, as "RANGE" is.
     const Caption* range = nullptr;
@@ -4466,38 +4902,35 @@ TEST_CASE("settings tab: the rows keep to one grid and no text is squeezed", "[d
     };
     REQUIRE(isHeading(*range));
 
-    // Snap is a row like the others: its heading in the heading column, its pills where every row's controls start
-    // and as high as theirs; "GLIDE" after them is a heading too, then its field and "ms".
-    juce::Label& snapHeading = labelOn(*editor, Tab::Settings, "snap.caption");
-    CHECK(snapHeading.getText() == "SNAP");
-    CHECK(isHeading(snapHeading));
-    CHECK(snapHeading.getBounds() == juce::Rectangle<int>(kMargin, rowTop(3), 84, 30));
-    auto& snap = dynamic_cast<SnapRow&>(on("snap"));
-    CHECK(snap.getBounds().getY() == rowTop(3));
-    CHECK(snap.getHeight() == 30);
-    CHECK(snap.getWidth() >= snap.idealWidth());
-    CHECK(snap.getRight() <= rightColumn - 4);
-    CHECK(inWindow(*editor, snap.snap).getX() == controls);
-    CHECK(inWindow(*editor, snap.snap).getY() == on("placement.buttons").getY() + 30);
-    CHECK(snap.snap.getHeight() == on("placement.buttons").getHeight());
-    CHECK(inWindow(*editor, snap.snap).getX() == on("notation").getX());
-    std::set<juce::String> said;
+    // Row 3 of the left column is the glide (the snap is on Speed, as STEP): its heading in the heading column, its
+    // field where every row's controls start and as high as the ring's, then "ms". No pills.
     const juce::Label* glideHeading = nullptr;
-    for (auto* child : snap.getChildren())
-        if (auto* label = dynamic_cast<juce::Label*>(child); label != nullptr && shows(*label))
-        {
-            said.insert(label->getText());
-            if (label->getText() == "GLIDE")
-                glideHeading = label;
-        }
-    CHECK(said == std::set<juce::String>{"GLIDE", "ms"});
+    for (auto* part : editor->controlsOn(Tab::Settings))
+        if (auto* caption = dynamic_cast<Caption*>(part); caption != nullptr && caption->getText() == "GLIDE")
+            glideHeading = caption;
     REQUIRE(glideHeading != nullptr);
     CHECK(isHeading(*glideHeading));
-    CHECK(atItsWidth(*glideHeading));
-    CHECK(glideHeading->getX() >= snap.snap.getRight() + 8);
-    CHECK(snap.glide.getX() >= glideHeading->getRight());
-    CHECK(inWindow(*editor, snap.glide).getY() == on("ring").getY() + 30);
-    CHECK(snap.glide.getHeight() == on("ring").getHeight());
+    CHECK(glideHeading->getBounds() == juce::Rectangle<int>(kMargin, rowTop(3), 84, 30));
+    juce::Component& glide = on("glide");
+    CHECK(dynamic_cast<ValueField*>(&glide) != nullptr);
+    CHECK(glide.getX() == controls);
+    CHECK(glide.getX() == on("notation").getX());
+    CHECK(glide.getY() == on("ring").getY() + 30);
+    CHECK(glide.getHeight() == on("ring").getHeight());
+    CHECK(glide.getWidth() == on("ring").getWidth());
+    std::set<juce::String> said;
+    for (auto* part : drawnOn(*editor, Tab::Settings))
+    {
+        const auto at = inWindow(*editor, *part);
+        if (at.getY() < rowTop(3) || at.getBottom() > rowTop(4) || at.getRight() > leftColumnEnd)
+            continue;
+        INFO(placeOf(*editor, *part));
+        CHECK(dynamic_cast<juce::Button*>(part) == nullptr);
+        if (auto* label = dynamic_cast<juce::Label*>(part); label != nullptr && label->getParentComponent() == editor.get())
+            said.insert(label->getText());
+    }
+    CHECK(said == std::set<juce::String>{"GLIDE", "ms"});
+    CHECK(textOf(&glide) == "80");
 
     // "PRINTS FOR", before the format's button, is a heading as well.
     const Caption* printsFor = nullptr;
@@ -4524,7 +4957,7 @@ TEST_CASE("settings tab: the rows keep to one grid and no text is squeezed", "[d
                 CHECK(units.count(caption->getText()) == 1);
             CHECK(showsWhole(*caption));
         }
-    CHECK(headings == 16);  // fourteen rows' headings, GLIDE and PRINTS FOR
+    CHECK(headings == 15);  // fourteen rows' headings, GLIDE among them, and PRINTS FOR
 
     // The latency is a reading, in steel, at the right of the range's row; the version, in slate, ends the print's
     // row. Each at its own width, clear of the row's controls. Nothing is under the print's row.
@@ -4703,6 +5136,11 @@ TEST_CASE("tabs: every tab keeps to one left edge and one right edge", "[deck][e
             CHECK(text(boxOf(partOn(*editor, Tab::Speed, "bpm.left"))) == left);
             auto& readings = dynamic_cast<TotalRow&>(partOn(*editor, Tab::Speed, "readings"));
             CHECK(text(boxOf(*readings.getChildComponent(2))) == left);
+            // STEP is a heading on the left margin; the key's advice after the step buttons ends on the right one.
+            juce::Label& stepHeading = labelOn(*editor, Tab::Speed, "step.caption");
+            CHECK(isHeading(stepHeading));
+            CHECK(stepHeading.getText() == "STEP");
+            CHECK(text(stepHeading) == left);
             auto& ruler = dynamic_cast<FaderRow&>(partOn(*editor, Tab::Speed, "fader"));
             CHECK(leftOf(ruler.fader) == left);
             CHECK(rightOf(ruler.fader) == right);
@@ -4826,7 +5264,7 @@ TEST_CASE("tabs: every tab keeps to one left edge and one right edge", "[deck][e
                 INFO(id);
                 CHECK(leftOf(on(id)) == controls);
             }
-            CHECK(leftOf(dynamic_cast<common::ui::SnapRow&>(on("snap")).snap) == controls);
+            CHECK(leftOf(on("glide")) == controls);
             for (const char* id : {"tuning.hz", "tuning.key", "ring", "restoreTape", "lookahead.report"})
             {
                 INFO(id);
@@ -5528,6 +5966,39 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     show(restore, "43-reopen-in-tape-trim", {Tab::Settings});
     CHECK(buttonOn(*editor, Tab::Settings, "restoreTape").getToggleState());
 
+    // ---- STEP (8.5 "Steps"): the grid and the step buttons, on the Speed tab where the speed is changed ----
+
+    // THRU, RESULT 150 at 140, the semitone grid: - and + go to +1 st and +2 st.
+    show(result150(DeckSettings::Snap::Semitone), "46-step-semitone", {Tab::Speed});
+    CHECK(buttonOn(*editor, Tab::Speed, "step.up").getTooltip() == "Up to +2 st: RESULT 157.145");
+    // The key grid with the source's tuning (A4 = 442), on a landing: B min exactly.
+    view::Inputs tuned = result150(DeckSettings::Snap::Key);
+    tuned.settings.tuningCents = 7.85;
+    tuned.settings.speedCents = 192.15;
+    tuned.status.speedCents = 192.15;
+    show(tuned, "47-step-key-tuned", {Tab::Speed});
+    CHECK(editor->currentView().reading == "B min (10A) exactly");
+    CHECK(buttonOn(*editor, Tab::Speed, "step.up").getTooltip() == "Up to C min (5A) exactly: RESULT 165.736");
+    // TAPE at 2x: + greyed.
+    view::Inputs twice = tapeAt(140.0, 280.0, EngineState::Locked);
+    twice.settings.snap = DeckSettings::Snap::Semitone;
+    show(twice, "48-step-tape-at-2x", {Tab::Speed});
+    CHECK_FALSE(buttonOn(*editor, Tab::Speed, "step.up").isEnabled());
+    CHECK(buttonOn(*editor, Tab::Speed, "step.down").isEnabled());
+    // FL at the new tempo: both greyed, and the line beside them names FL's tempo.
+    view::Inputs flippedSnap = newTempoThru();
+    flippedSnap.settings.snap = DeckSettings::Snap::Semitone;
+    show(flippedSnap, "49-step-new-tempo", {Tab::Speed});
+    CHECK_FALSE(buttonOn(*editor, Tab::Speed, "step.up").isEnabled());
+    CHECK_FALSE(buttonOn(*editor, Tab::Speed, "step.down").isEnabled());
+    CHECK(labelOn(*editor, Tab::Speed, "key.advice").getText() == "set FL to 140.308 for exactly +2 st");
+    // The key grid with no source key: it steps all the same, and names the landings in semitones.
+    view::Inputs noKey = result150(DeckSettings::Snap::Key);
+    noKey.settings.key = "";
+    show(noKey, "52-step-key-no-source-key", {Tab::Speed});
+    CHECK(buttonOn(*editor, Tab::Speed, "step.up").isEnabled());
+    CHECK(buttonOn(*editor, Tab::Speed, "step.up").getTooltip() == "Up to +2 st exactly: RESULT 157.145");
+
     // A question over the window: the print format, asked from Settings.
     editor->selectTab(Tab::Settings);
     editor->showInputs(thru);
@@ -5539,6 +6010,6 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     editor->questionBox().answer(-1);
     CHECK_FALSE(editor->questionBox().isAsking());
 
-    // Three states on all four tabs, twenty-two on the one or two tabs where they show, each at two sizes.
-    CHECK(pictures == 2 * (3 * 4 + 30));
+    // Three states on all four tabs, twenty-seven on the one or two tabs where they show, each at two sizes.
+    CHECK(pictures == 2 * (3 * 4 + 35));
 }
