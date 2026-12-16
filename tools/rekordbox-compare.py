@@ -43,7 +43,11 @@ CATEGORIES = ["exact", "fifth", "relative", "parallel", "other"]
 WEIGHTS = {"exact": 1.0, "fifth": 0.5, "relative": 0.3, "parallel": 0.2, "other": 0.0}
 
 REPO = Path(__file__).resolve().parent.parent
-DEFAULT_KEYTOOL = REPO / "build" / "dev" / "tools" / "spool_keytool.exe"
+# The dev build's keytool: build\dev\tools\spool_keytool.exe on Windows, build/mac-dev/bin/spool_keytool on macOS.
+if os.name == "nt":
+    DEFAULT_KEYTOOL = REPO / "build" / "dev" / "tools" / "spool_keytool.exe"
+else:
+    DEFAULT_KEYTOOL = REPO / "build" / "mac-dev" / "bin" / "spool_keytool"
 
 
 # ---- keys ----

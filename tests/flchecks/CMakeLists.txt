@@ -19,7 +19,7 @@ endif()
 
 add_executable(spool_deckprint deckprint.cpp)
 target_link_libraries(spool_deckprint PRIVATE spool_fakehost_lib ole32)
-set_target_properties(spool_deckprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+set_target_properties(spool_deckprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SPOOL_TOOLS_OUTPUT_DIR}")
 if(MSVC)
   target_compile_options(spool_deckprint PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)
 endif()

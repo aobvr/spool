@@ -4,6 +4,8 @@
 #
 #   build\dev\tools\spool_keytool.exe analyse --json keys.json a.wav b.flac
 #
+# On macOS it is build/mac-dev/bin/spool_keytool (SPOOL_TOOLS_OUTPUT_DIR in the top-level CMakeLists.txt).
+#
 # Its test, "keytool.rekordbox_compare" (label "deck"), runs rekordbox_compare_test.py: fixtures made in the build
 # tree (synthetic WAVs and a rekordbox-style XML), never the user's rekordbox data. It is skipped (exit code 77) in
 # a build tree that has not built the tool, and not added without Python.
@@ -18,7 +20,7 @@ target_include_directories(spool_keytool PRIVATE
   "${CMAKE_SOURCE_DIR}/plugins/deck"
   $<TARGET_PROPERTY:SpoolDeck,INCLUDE_DIRECTORIES>)
 target_compile_definitions(spool_keytool PRIVATE $<TARGET_PROPERTY:SpoolDeck,COMPILE_DEFINITIONS>)
-set_target_properties(spool_keytool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+set_target_properties(spool_keytool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SPOOL_TOOLS_OUTPUT_DIR}")
 if(MSVC)
   target_compile_options(spool_keytool PRIVATE /W4 /permissive- /Zc:__cplusplus)
   target_link_options(spool_keytool PRIVATE /SUBSYSTEM:CONSOLE)

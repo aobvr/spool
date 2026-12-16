@@ -3,6 +3,8 @@
 #
 #   build\dev\tools\spool_wavtool.exe compare --ref a.wav --test b.wav --lowpass 18000 --align subsample --json out.json
 #
+# On macOS it is build/mac-dev/bin/spool_wavtool (SPOOL_TOOLS_OUTPUT_DIR in the top-level CMakeLists.txt).
+#
 # Its end-to-end test (wavtool_test.cmake) runs under ctest as "wavtool.end_to_end" with the label
 # "core": it generates files with the tool, compares them, and checks the JSON report. In a build
 # tree that has not built the tool it is skipped (exit code 77), not failed.
@@ -13,7 +15,7 @@
 add_executable(spool_wavtool main.cpp)
 # spool_core for "print": the Deck's own print code (print::Resampler, print::PrintFile), PLAN T3.09.
 target_link_libraries(spool_wavtool PRIVATE spool_testaudio spool_core)
-set_target_properties(spool_wavtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+set_target_properties(spool_wavtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SPOOL_TOOLS_OUTPUT_DIR}")
 if(MSVC)
   target_compile_options(spool_wavtool PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)
 endif()
