@@ -1,5 +1,7 @@
-// The Deck's window (PLAN T1.10; the tab layout of docs/design/deck-layout.md), label "deck": the editor opens and
-// closes with its processor and leaves nothing behind; its buttons drive the processor as the view-model says (mode,
+// The Deck's window (PLAN T1.10; the tab layout of docs/design/deck-layout.md), label "deck": the speed fader (a drag,
+// Shift's fine steps, the wheel's steps, one for a notch that comes in pieces and Shift's sideways wheel on a Mac read
+// as it was, a double-click); the editor opens and closes with its processor and leaves nothing behind; its buttons
+// drive the processor as the view-model says (mode,
 // the "FL is at" question, typing, a fader drag as one gesture); MS1's most crowded lines and both sticky notes show
 // whole on every tab (8.8); the hint after a host tempo step in TAPE (6.2); and the window follows a running processor
 // through the MS1 checklist's states. The states the processor reaches there that tab_layout_test.cpp's set-up
@@ -29,6 +31,8 @@
 #include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
+#include <vector>
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
@@ -349,16 +353,21 @@ TEST_CASE("strip fader: linear in percent with Shift fine steps the wheel and a 
     fader.setRange(-10.0, 10.0, 0.05);
     fader.setValue(0.0);
     std::vector<double> moves;
+    std::vector<bool> fineMoves;
+    std::vector<std::pair<int, bool>> steps;
     int starts = 0;
     int ends = 0;
     int resets = 0;
     fader.onDragStart = [&] { ++starts; };
-    fader.onMove = [&](double p) {
+    fader.onMove = [&](double p, bool fine) {
         moves.push_back(p);
+        fineMoves.push_back(fine);
         fader.setValue(common::strip::onGrid(p, 0.05));  // as the window does after the view-model
     };
     fader.onDragEnd = [&] { ++ends; };
+    fader.onStep = [&](int direction, bool fine) { steps.emplace_back(direction, fine); };
     fader.onReset = [&] { ++resets; };
+    CHECK_FALSE(fader.getWantsKeyboardFocus());  // a drag never takes FL's keys
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto shiftLeft = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::shiftModifier);
 
@@ -371,8 +380,10 @@ TEST_CASE("strip fader: linear in percent with Shift fine steps the wheel and a 
     fader.mouseDown(mouseAt(fader, fader.xForPercent(5.0), left));
     REQUIRE(moves.size() == 1);
     CHECK(std::abs(moves.back() - 5.0) < 0.02);
+    CHECK_FALSE(fineMoves.back());
     fader.mouseDrag(mouseAt(fader, fader.xForPercent(-2.5), left));
     CHECK(std::abs(moves.back() + 2.5) < 0.02);
+    CHECK_FALSE(fineMoves.back());
     fader.mouseUp(mouseAt(fader, fader.xForPercent(-2.5), left));
     CHECK(starts == 1);
     CHECK(ends == 1);
@@ -387,19 +398,155 @@ TEST_CASE("strip fader: linear in percent with Shift fine steps the wheel and a 
     fader.mouseDrag(mouseAt(fader, x0 + 3.0f * common::ui::StripFader::kPixelsPerFineStep, shiftLeft));
     REQUIRE_FALSE(moves.empty());
     CHECK(std::abs(moves.back() - 1.15) < 1e-9);
+    CHECK(fineMoves.back());  // the owner does not snap it (8.5: Shift leaves the grid)
     fader.mouseDrag(mouseAt(fader, x0 - 2.0f * common::ui::StripFader::kPixelsPerFineStep, shiftLeft));
     CHECK(std::abs(moves.back() - 0.9) < 1e-9);
+    CHECK(fineMoves.back());
+    // Shift let go mid-drag: the drag carries on from where the fader is, no longer fine.
+    fader.mouseDrag(mouseAt(fader, fader.xForPercent(3.0), left));
+    CHECK_FALSE(fineMoves.back());
     fader.mouseUp(mouseAt(fader, x0, shiftLeft));
+    CHECK(starts == ends);
 
-    // The wheel: one fine step per notch, each its own gesture.
+    // The wheel: a notch is one step of the owner's grid, up or down, and with Shift one fine step. The fader moves
+    // nothing itself and opens no gesture: each step is the owner's one edit.
+    using common::ui::StripFader;
+#if JUCE_WINDOWS
+    // A notch as JUCE reports it on Windows: WHEEL_DELTA (120), halved, over 256.
+    CHECK(StripFader::kWheelNotch == 60.0f / 256.0f);
+#endif
+    // One whole notch of this system's wheel (a Mac's line, 10 / 256, where each event is a notch).
+    const float notch = StripFader::kWheelNotch > 0.0f ? StripFader::kWheelNotch : 10.0f / 256.0f;
     fader.setValue(2.0);
+    moves.clear();
+    const int startsBefore = starts;
     juce::MouseWheelDetails wheel{};
-    wheel.deltaY = 0.1f;
+    wheel.deltaY = notch;
     fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
-    CHECK(std::abs(moves.back() - 2.05) < 1e-9);
-    wheel.deltaY = -0.1f;
+    wheel.deltaY = -notch;
     fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
-    CHECK(std::abs(moves.back() - 2.0) < 1e-9);
+    const auto shift = juce::ModifierKeys(juce::ModifierKeys::shiftModifier);
+    wheel.deltaY = notch;
+    fader.mouseWheelMove(mouseAt(fader, x0, shift), wheel);
+    wheel.deltaY = -notch;
+    fader.mouseWheelMove(mouseAt(fader, x0, shift), wheel);
+    // A wheel tilted sideways: right is up, as JUCE's sliders read it (a negative deltaX is a push to the right).
+    wheel.deltaY = 0.0f;
+    wheel.deltaX = -notch;
+    fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+    wheel.deltaX = 0.0f;
+    // A wheel the system reverses (natural scrolling) is read back the right way round, as JUCE's sliders read it.
+    wheel.isReversed = true;
+    wheel.deltaY = -notch;
+    fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+    wheel.isReversed = false;
+    CHECK(steps == std::vector<std::pair<int, bool>>{{1, false}, {-1, false}, {1, true}, {-1, true}, {1, false}, {1, false}});
+    CHECK(moves.empty());
+    CHECK(starts == startsBefore);
+
+    // Shift with a notched wheel on a Mac: the system turns the wheel sideways, a deltaX of the sign the deltaY would
+    // have had (wheel up: deltaX +1 line, deltaY 0; checked on macOS 15.7). The fader reads it as the wheel it was, so
+    // Shift and up is still one fine step up. A trackpad is not turned, nor is any wheel elsewhere: there a push to the
+    // left stays down.
+    {
+        juce::MouseWheelDetails turned{};
+        turned.deltaX = notch;
+        CHECK(StripFader::wheelTurn(turned, true, true) == notch);
+        CHECK(StripFader::wheelTurn(turned, false, true) == -notch);
+        CHECK(StripFader::wheelTurn(turned, true, false) == -notch);
+        turned.isReversed = true;  // natural scrolling turns it back as it turns the wheel
+        CHECK(StripFader::wheelTurn(turned, true, true) == -notch);
+        turned.isReversed = false;
+        turned.isSmooth = true;
+        CHECK(StripFader::wheelTurn(turned, true, true) == -notch);
+        turned.isSmooth = false;
+        turned.deltaY = notch;
+        turned.deltaX = 0.0f;
+        CHECK(StripFader::wheelTurn(turned, true, true) == notch);
+        CHECK(StripFader::wheelTurn(turned, true, false) == notch);
+
+        steps.clear();
+        turned.deltaY = 0.0f;
+        turned.deltaX = notch;
+        fader.mouseWheelMove(mouseAt(fader, x0, shift), turned);
+        CHECK(steps == std::vector<std::pair<int, bool>>{{StripFader::kShiftTurnsWheelSideways ? 1 : -1, true}});
+#if JUCE_MAC
+        CHECK(StripFader::kShiftTurnsWheelSideways);
+#else
+        CHECK_FALSE(StripFader::kShiftTurnsWheelSideways);
+#endif
+    }
+
+    // A notch that comes in pieces (a high-resolution wheel spinning free, or a Windows precision touchpad, which send
+    // a notch as many small messages, none of them smooth) makes one step when a whole notch has come, not one for
+    // each piece: one swipe does not run through several semitones. A fast spin that comes as one message of several
+    // notches is one step. Turning back starts the count again.
+    if constexpr (StripFader::kWheelNotch > 0.0f)
+    {
+        steps.clear();
+        wheel.deltaY = StripFader::kWheelNotch / 8.0f;
+        for (int i = 0; i < 7; ++i)
+            fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps.empty());
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps == std::vector<std::pair<int, bool>>{{1, false}});
+        wheel.deltaY = 3.0f * StripFader::kWheelNotch;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps.size() == 2);
+        // Half a notch up, then down: nothing until a whole notch down has come.
+        steps.clear();
+        wheel.deltaY = StripFader::kWheelNotch * 0.5f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        wheel.deltaY = -StripFader::kWheelNotch * 0.5f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps.empty());
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps == std::vector<std::pair<int, bool>>{{-1, false}});
+        // A piece of a notch sideways (right is up) counts towards the same notch.
+        steps.clear();
+        wheel.deltaY = StripFader::kWheelNotch * 0.75f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        wheel.deltaY = 0.0f;
+        wheel.deltaX = -StripFader::kWheelNotch * 0.25f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        wheel.deltaX = 0.0f;
+        CHECK(steps == std::vector<std::pair<int, bool>>{{1, false}});
+    }
+    else
+    {
+        // Each event of a notched wheel is one notch here, however small its delta (a Mac's slow line).
+        steps.clear();
+        wheel.deltaY = notch * 0.25f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+        CHECK(steps == std::vector<std::pair<int, bool>>{{1, false}});
+    }
+    wheel.deltaY = 0.0f;
+
+    // A trackpad's smooth scroll is many small deltas: a step for each notch's worth of them, so a swipe does not run
+    // through the grid; its momentum after the fingers leave moves nothing.
+    steps.clear();
+    wheel.isSmooth = true;
+    for (int i = 0; i < 20; ++i)
+    {
+        wheel.deltaY = 0.01f;
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+    }
+    CHECK(steps.size() == 1);
+    CHECK((steps.empty() || steps.front() == std::pair<int, bool>{1, false}));
+    wheel.isInertial = true;
+    for (int i = 0; i < 50; ++i)
+        fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+    CHECK(steps.size() == 1);
+    wheel.isSmooth = false;
+    wheel.isInertial = false;
+
+    // While a drag is under way the wheel is ignored.
+    steps.clear();
+    fader.mouseDown(mouseAt(fader, fader.xForPercent(2.0), left));
+    wheel.deltaY = notch;
+    fader.mouseWheelMove(mouseAt(fader, x0, juce::ModifierKeys()), wheel);
+    fader.mouseUp(mouseAt(fader, fader.xForPercent(2.0), left));
+    CHECK(steps.empty());
     CHECK(starts == ends);
 
     // A double-click asks for 0.

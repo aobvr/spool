@@ -114,6 +114,12 @@ namespace spool::keys
     // landingRatio(n, d0) with n the nearest semitone of d0 + 1200 * log2(r).
     [[nodiscard]] double keySnapRatio(double ratio, double tuningCents = 0.0) noexcept;
 
+    // A step on KEY's grid (8.5 "Steps"): the next exact landing, 100 n - d0 cents, strictly above the total (direction
+    // > 0) or below it (direction < 0). A total on a landing (within kExactCents) moves a whole step; a total off the
+    // grid lands on it with the first step, however near. With d0 = 0 the landings are the whole semitones (SEMITONE's
+    // grid). NaN for a total that is not finite and for a direction of 0.
+    [[nodiscard]] double nextLandingCents(double totalCents, double tuningCents, int direction) noexcept;
+
     // The setting a landing is phrased for, and how it makes its total ratio (8.1, 6.2).
     enum class Setting : unsigned char
     {

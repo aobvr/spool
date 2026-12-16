@@ -69,8 +69,9 @@ namespace spool::common::ui
         juce::Rectangle<int> getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
                                               juce::Rectangle<int> parentArea) override;
 
-        // The state a button's pill is drawn in.
+        // The state a button's pill is drawn in, and the colour of its words (or sign) in that state.
         [[nodiscard]] static PillState pillStateOf(const juce::Button& button, bool highlighted);
+        [[nodiscard]] static juce::Colour pillTextColour(PillState state);
     };
 
     // ---- small parts ----
@@ -174,11 +175,15 @@ namespace spool::common::ui
     // Linear in percent between the range's ends, as a pitch fader reads. A press on the track jumps there; a press on
     // the thumb drags from where it is. Holding Shift moves in the range's fine step (0.02 %, 0.05 % or 0.5 %), one
     // step every kPixelsPerFineStep pixels, as on Pioneer decks; pressing or releasing Shift mid-drag carries on from
-    // where the fader is. The wheel moves one fine step per notch. A double-click asks for a reset to 0.
+    // where the fader is. A notch of the wheel asks for one step up or down, of the owner's grid or, with Shift, one
+    // fine step (8.5 "Steps"). A wheel that sends its notch in pieces asks for one when a whole notch has come, and a
+    // message of several notches for one: on Windows each kWheelNotch of it, which a high-resolution wheel or a
+    // precision touchpad sends in small messages; a trackpad's smooth scroll each kSmoothNotch, and its momentum none.
+    // A double-click asks for a reset to 0. The fader never takes the keyboard, so the host keeps its keys.
     //
     // The part of the range that cannot be honoured now is shaded (6.6.3), and a part the parameter cannot reach
-    // (below -75 % in a wide custom range) is greyed. The fader only reports positions; the owner grids and snaps them
-    // and sets the value back.
+    // (below -75 % in a wide custom range) is greyed. The fader only reports positions and steps; the owner grids and
+    // snaps them (a fine position is said to be fine, for the owner not to snap it) and sets the value back.
     //
     // The ruler's line ends 18 px from the component's sides, which leaves the end labels room to be centred under
     // its ends. A ruler that is a row of its own, in a window whose rows share one left and one right edge, takes a
@@ -189,6 +194,23 @@ namespace spool::common::ui
     {
     public:
         static constexpr int kPixelsPerFineStep = 4;
+        // A trackpad's smooth scroll that makes one notch of the wheel: about 60 points of scrolling on a Mac.
+        static constexpr float kSmoothNotch = 0.12f;
+#if JUCE_WINDOWS
+        // A notch of the wheel as JUCE reports it on Windows: WHEEL_DELTA (120), halved, over 256. A high-resolution
+        // wheel spinning free or a precision touchpad sends it in smaller messages, none of them smooth.
+        static constexpr float kWheelNotch = 60.0f / 256.0f;
+#else
+        // Elsewhere each event of a notched wheel is one notch, whatever its size: a Mac's line (10 / 256, more when
+        // the system speeds the wheel up), or Linux's button press.
+        static constexpr float kWheelNotch = 0.0f;
+#endif
+#if JUCE_MAC
+        // A Mac turns a notched wheel sideways while Shift is held (wheelTurn).
+        static constexpr bool kShiftTurnsWheelSideways = true;
+#else
+        static constexpr bool kShiftTurnsWheelSideways = false;
+#endif
         static constexpr float kDefaultSideInset = 18.0f;
         static constexpr float kThumbHalf = 6.0f;  // half the thumb's square
 
@@ -204,9 +226,12 @@ namespace spool::common::ui
         void setSideInset(float pixels);
 
         std::function<void()> onDragStart;
-        std::function<void(double)> onMove;  // a position in percent, before the grid
+        std::function<void(double, bool)> onMove;  // a position in percent, before the grid; true while Shift moves it
+                                                   // in fine steps
         std::function<void()> onDragEnd;
-        std::function<void()> onReset;       // double-click
+        std::function<void(int, bool)> onStep;     // a notch of the wheel: +1 up or -1 down; true with Shift (one fine
+                                                   // step). Not while a drag is under way
+        std::function<void()> onReset;             // double-click
 
         void paint(juce::Graphics& g) override;
         void mouseDown(const juce::MouseEvent& e) override;
@@ -221,6 +246,13 @@ namespace spool::common::ui
         [[nodiscard]] float xForPercent(double percent) const;
         [[nodiscard]] double percentForX(float x) const;
         [[nodiscard]] float lineY() const;  // the ruler's line
+
+        // How far the wheel turned, up positive: deltaY, or a wheel tilted sideways, right being up (as JUCE's sliders
+        // read it), turned back where the system reverses the wheel. Where Shift turns a notched wheel sideways (a Mac:
+        // a deltaX of the sign its deltaY would have had, checked on macOS 15.7), it is read as the wheel it was, so
+        // Shift and up is up. Public for the tests.
+        [[nodiscard]] static float wheelTurn(const juce::MouseWheelDetails& wheel, bool shift,
+                                             bool shiftTurnsSideways = kShiftTurnsWheelSideways);
 
     private:
         void anchor(float x, bool fine);
@@ -240,6 +272,7 @@ namespace spool::common::ui
 
         bool dragging = false;
         bool fineMode = false;
+        float wheelSum = 0.0f;  // the wheel's turn since its last step, in one direction
         float anchorX = 0.0f;
         double anchorValue = 0.0;
         double grabOffset = 0.0;

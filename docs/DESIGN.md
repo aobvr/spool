@@ -1596,14 +1596,32 @@ Useful constants: 1 % near unity is 17.2 cents; +1 semitone is +5.9463 %; -1 sem
 - **Typed values** reach the full -2400 .. +2400 cents, clamped by the plugin's range (the Host's floor; the Deck's 2x in TAPE).
 - **Double-click resets to 0.** A full stop is the Deck's Stop gesture, not a fader position.
 - **In TAPE**, the part of the fader that cannot be honoured now is shaded (6.6.3).
+- **Shift leaves the grid** (2026-12-16). With Shift, a drag, a notch of the wheel, and Up or Down move in the range's fine step and are not snapped: under a grid, a snapped fine move would not move at all.
 
-**Snap quantises what the user enters, when they enter it** [rev-pu PU27]. It is not a mode the plugin enforces later, because the plugin never moves its own parameter. If a later host tempo change in TEMPO lock moves the total off the grid, the line says so: "snapped at 140.000, now +1.97 st".
+**Snap quantises what the user enters with the ruler, when they enter it** [rev-pu PU27], and it is the grid that steps move on (below). Typed values stay exact. It is not a mode the plugin enforces later, because the plugin never moves its own parameter. If a later host tempo change in TEMPO lock moves the total off the grid, the line says so: "snapped at 140.000, now +1.97 st".
 
 | Snap | Does | Notes |
 |---|---|---|
-| OFF | nothing | default |
+| OFF | nothing | default. A step moves 1 %, and the Deck's pill reads `1 %` |
 | SEMITONE | Sets the offset so the **total** is a whole number of semitones at the moment of input | In the Host this costs nothing for note-timed material (a hosted sampler's own-speed audio will drift, 6.5.13). In the Deck with FL at the original tempo (TAPE on the master, Print) it is also free. With FL at the new tempo the ratio is fixed by two tempos, so the Deck shows "set FL to 148.325 for exactly +1 st" instead of applying it |
 | KEY | The nearest ratio that lands exactly on a key, given the source's tuning offset: `r = 2^((100 n - d0) / 1200)` | Shows the BPM it implies |
+
+**Steps** (the Deck's STEP row, 8.7; added 2026-12-16, `deck-layout.md` "Stepping"). The buttons `-` and `+` move the total one step on the snap's grid. A step is a direct user action (8.1): one edit gesture the host sees, as a typed value is.
+
+| Snap | One step goes to | From RESULT 150.000 at SOURCE 140 (+119.44 c): down, up |
+|---|---|---|
+| OFF | The next whole percent of the total | +7 % (+117.13 c, RESULT 149.800); +8 % (+133.24 c, 151.200) |
+| SEMITONE | The next whole semitone of the total | +100 c (148.325); +200 c (157.145) |
+| KEY | The next exact landing on a key, `100 n - d0` | With d0 = +7.85 c (A4 = 442): +92.15 c (147.654, Bb min exactly); +192.15 c (156.434, B min exactly). With d0 = 0, as SEMITONE |
+
+- **The next point, never the same one.** A total on the grid (within 1e-6 c, as 9.1 counts exact) moves a whole step. A total off it lands on the grid with the first step in that direction, however near: with d0 = -20 c, up from +119.44 c is +120.00 c.
+- **The new speed** is the step's total less the tempo part (8.1). With FL at the original tempo the Deck's total is its speed.
+- **KEY needs only d0** (0 when it is not known). The source key only names the landing ("B min (10A) exactly"); without one the landing reads "+2 st exactly", so the `key` pill works before a key is typed.
+- **Limits.** Steps go past the ruler's span as typed values do: the thumb pins at the end, and the value over it says the speed. They never go past the speed's own limits: -2400 .. +2400 c, and +1200 c (2.00x) while TAPE is in effect. A step whose landing is past a limit is not taken, and its button is disabled. Each limit is on the OFF and SEMITONE grids (+100 % is +1200 c, +300 % is +2400 c, -75 % is -2400 c), so those steps reach it exactly; KEY stops at its last landing inside. A speed already past TAPE's 2x (typed in THRU) steps down one point at a time. Steps into TAPE's shaded part are taken, as ruler positions are (8.8).
+- **FL at the new tempo: no steps.** The ratio is fixed by two tempos (SEMITONE, above), so the buttons are disabled, and the advice beside them names the FL tempo that lands.
+- **THRU and TAPE** step alike. In THRU a step is a calculator move: the readings, RESULT and the print's speed follow, and nothing heard changes. In TAPE it is heard, followed over the Glide (7.3).
+- **The wheel and the keys.** A notch of the wheel over the ruler is one step, and so is Up or Down while a step button has the keyboard (after a click on it). A button that greys out at a limit while it has the keyboard hands it to the other one, so the keys go on stepping back; the keyboard leaves the window only when neither can step. The ruler does not take the keyboard, so FL keeps Space and its other keys. With Shift each is one fine step, off the grid (above), from the speed's place on the range's fine grid; like a step it may go past the ruler's span and stops at the speed's limits. With FL at the new tempo the wheel moves the fine step, as before. A wheel that sends its notch in pieces makes one step for each notch's worth: a trackpad's smooth scroll, and on Windows a high-resolution wheel spinning free or a precision touchpad, which send many small messages. A trackpad's momentum after the fingers lift makes none, and a fast spin that arrives as one message of several notches makes one, so a swipe does not run through the grid. On a Mac, Shift turns a notched wheel sideways (macOS sends the turn as a sideways scroll of the same sign); the ruler reads it as the wheel it was, so Shift and up is one fine step up there too.
+- **Nothing new is saved.** The grid is the stored `snap` (6.14), and the 1 % is a constant.
 
 ### 8.6 The Spool Host window
 
@@ -1672,13 +1690,15 @@ Speed, the tab the window opens on:
 |  SOURCE  HOST       RESULT                                                                           |
 |  125.000     ->     140.000 BPM                          (the tempo note, over the hint: three rows) |
 |  +12.000 %   +1.962 st   +196.20 c   1.120000 x    KEY [A min (8A)] -> B min (10A) -3.8 c            |
-|                                                         exact +2 st at RESULT 140.308                |
+|  STEP  (1 %) [semitone] (key)   (-) (+)                 exact +2 st at RESULT 140.308                |
 |                                                                                         +12.000 %    |
 |  |......................|......................|......................|.....................[]       |
 |  -10                    -5                     0                      +5                    +10      |
 |  loop slip: up to 2x for as long as the loop runs                                                    |
 |  [PRINT ON EXPORT 140.000  armed]   Your export also writes the 140.000 BPM print.                   |
 ```
+
+With the semitone grid, as drawn, `-` and `+` go to +1 st and +2 st (RESULT 132.433 and 140.308); the advice at the right names the nearer. The STEP row stands over the ruler, so the ruler and PRINT ON EXPORT keep their places and a taller footer never covers them in everyday states.
 
 Live, everything that only matters while the tape plays:
 
@@ -1717,7 +1737,7 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 |  FL IS AT     [the original tempo] (the new tempo)        TUNING HZ     [440.00] -> 492.80 Hz (pairs) |
 |  SOURCE BPM   [= host] (manual)                           KEY TUNING    [ 0.00 c ]   A4 = 439.0       |
 |  PLACEMENT    [auto] (Master) (track)   Master (auto)     RING          [ 60 ] s                      |
-|  SNAP         [off] (semitone) (key)    GLIDE [ 80 ] ms   ON REOPEN     (reopen in TAPE)              |
+|  GLIDE        [ 80 ] ms                                   ON REOPEN     (reopen in TAPE)              |
 |  KEY NAMES    [A min] (8A)                                LOOKAHEAD     (report to host)              |
 |  TRIM         [0] (-1) (-3) (-6) dB                       OUTPUT PEAK   -0.4 dBFS                     |
 |  RANGE        (6) (8) [10] (16) (WIDE) (custom) [ 10 ] %                      latency 66 smp 1.38 ms  |
@@ -1736,8 +1756,9 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 | Speed | BPM row | FL at the original tempo: SOURCE (= host, or typed) and the typeable RESULT, the result large. FL at the new tempo: `ORIGINAL [125.000] -> HOST 140.000`. The tag after the left label says HOST, or MANUAL in the warning colour (8.8) |
 | Speed | Tempo note and hint | At the right of the BPM row: "the host sends no tempo" (8.8), over the hint that follows an edit or a tempo step (6.2) |
 | Speed | Readings | The total as %, st, c and x, each typeable; typing solves for the speed |
-| Speed | KEY | The typed key and the sounding key (9.1); under it the nearest speed that lands exactly on a key |
-| Speed | SPEED ruler | The automatable speed, 8.5, with its value over the thumb; the unreachable part is shaded in TAPE. Under it one line: TAPE's bank or loop reach, or, with FL at the new tempo, how to keep the project's tempo |
+| Speed | KEY | The typed key and the sounding key (9.1); under it, at the right of the STEP row, the nearest speed that lands exactly on a key |
+| Speed | STEP | 8.5's steps: the grid (`1 %`, `semitone`, `key`: the stored snap, which also holds the ruler to its grid), then `-` and `+`, each one step and one edit. A button is disabled at a limit and with FL at the new tempo; its tooltip says where it goes ("Up to +2 st: RESULT 140.308") or why it cannot ("TAPE plays up to 2x") |
+| Speed | SPEED ruler | The automatable speed, 8.5, with its value over the thumb; the unreachable part is shaded in TAPE. A notch of the wheel over it is one step (with Shift, one fine step). Under it one line: TAPE's bank or loop reach, or, with FL at the new tempo, how to keep the project's tempo |
 | Speed, Print | PRINT ON EXPORT | Arms the export print with its target (6.8.3); one switch, shown on both tabs. The sentence beside it says what an export will write |
 | Live | Corridor meter | The ring from the newest input back to its capacity, the banked part, the read head, the lag or age in seconds, the bar being heard against FL's bar, the loop span when one is known |
 | Live | LOOKAHEAD | 6.6.2. After the field: what it buys at the current ratio ("2.00 s buys 0:16"), and `PENDING - stop the transport to apply` |
@@ -1751,7 +1772,7 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 | Settings | FL IS AT | Says which side the host tempo is on (6.2); asks when flipped to "the new tempo" |
 | Settings | SOURCE BPM | = host, or manual (the value itself is typed on Speed); `/2` and `x2` with FL at the new tempo |
 | Settings | PLACEMENT | Master or bus/track (6.6.6), with what is in effect |
-| Settings | SNAP, GLIDE, RANGE | 8.5, 7.3; the range sets the ruler's span |
+| Settings | GLIDE, RANGE | 7.3, 8.5; the range sets the ruler's span. The snap is on Speed, as STEP |
 | Settings | KEY NAMES | A min or 8A first (9.1) |
 | Settings | TRIM, OUTPUT PEAK | TAPE's monitor trim and live output peak (6.6.6) |
 | Settings | TUNING HZ, KEY TUNING | The Hz pair with its presets; the key's tuning offset, with A4 as a reading |

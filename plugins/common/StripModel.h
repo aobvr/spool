@@ -21,8 +21,8 @@
 //     BPMs keep what was typed ("full precision kept").
 //   - The window's fader is linear in percent inside the chosen range (8.5); its values sit on the range's fine-step
 //     grid (0.02 %, 0.05 % or 0.5 %, as on Pioneer decks).
-//   - Snap quantises what the user enters with the fader, when they enter it (8.5, rev-pu PU27). Typed values are
-//     exact: typing "+119.44 c" stores +119.44 c whatever the snap.
+//   - Snap quantises what the user enters with the fader, when they enter it (8.5, rev-pu PU27), and it is the grid a
+//     step moves on (8.5 "Steps"). Typed values are exact: typing "+119.44 c" stores +119.44 c whatever the snap.
 //
 // Everything here allocates only for text: UI thread only.
 namespace spool::common::strip
@@ -154,6 +154,18 @@ namespace spool::common::strip
     // The stored cents a snap makes of entered ones, for this strip's tempo ratio. With a tempo ratio of 1 the
     // result is exact (100 n, or 100 n - d0).
     [[nodiscard]] double snappedCents(Snap snap, const Strip& strip, double enteredCents) noexcept;
+
+    // ---- 8.5: steps ----
+
+    // One step on a snap's grid (8.5 "Steps"): the stored cents whose total is the next grid point strictly above
+    // (direction > 0) or below (direction < 0) this strip's total. The grid is the snap's: the whole percents of the
+    // total for Off (the Deck's `1 %`), its whole semitones, or its exact key landings, 100 n - d0. A total on the grid
+    // (within keys::kExactCents) moves a whole step; one off it lands on it. A step up whose landing is above maxCents,
+    // or down whose landing is below minCents, is not taken (nothing): a speed already past a limit can step back
+    // towards it, one point at a time. A landing within keys::kExactCents of a limit is the limit exactly. With a tempo
+    // ratio of 1 the result is exact. Nothing for stored cents that are not finite, and for a direction of 0.
+    [[nodiscard]] std::optional<double> steppedCents(Snap snap, const Strip& strip, int direction, double minCents,
+                                                     double maxCents) noexcept;
 
     // ---- lists of speeds ("140 and 110", 6.8.2) ----
 

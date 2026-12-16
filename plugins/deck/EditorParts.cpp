@@ -161,6 +161,39 @@ namespace spool::deck
             onHold(isHeld);
     }
 
+    // ---- StepButton ----
+
+    StepButton::StepButton(const juce::String& text)
+        : juce::TextButton(text)
+    {
+        setClickingTogglesState(false);
+    }
+
+    bool StepButton::keyPressed(const juce::KeyPress& key)
+    {
+        const int code = key.getKeyCode();
+        const juce::ModifierKeys mods = key.getModifiers();
+        if ((code != juce::KeyPress::upKey && code != juce::KeyPress::downKey) || mods.isCtrlDown() || mods.isAltDown()
+            || mods.isCommandDown())
+            return juce::TextButton::keyPressed(key);
+        if (onKey)
+            onKey(code == juce::KeyPress::upKey ? 1 : -1, mods.isShiftDown());
+        return true;
+    }
+
+    void StepButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
+    {
+        getLookAndFeel().drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), highlighted, down);
+        g.setColour(ui::StripLookAndFeel::pillTextColour(ui::StripLookAndFeel::pillStateOf(*this, highlighted)));
+        const auto centre = getLocalBounds().toFloat().getCentre();
+        const float corner = kSignWeight * 0.5f;
+        juce::Path sign;  // one shape, so the plus's crossing is not drawn twice
+        sign.addRoundedRectangle(juce::Rectangle<float>(kSignLength, kSignWeight).withCentre(centre), corner);
+        if (getButtonText() == "+")
+            sign.addRoundedRectangle(juce::Rectangle<float>(kSignWeight, kSignLength).withCentre(centre), corner);
+        g.fillPath(sign);
+    }
+
     // ---- BendButton ----
 
     BendButton::BendButton()

@@ -135,6 +135,82 @@ namespace spool::deck::view
             return n == 0 ? std::string("0 st") : std::format("{:+d} st", n);
         }
 
+        // ---- the STEP row (8.5 "Steps") ----
+
+        constexpr const char* kStepTapeLimit = "TAPE plays up to 2x";
+        constexpr const char* kStepSpeedLimit = "Speed spans -2400 .. +2400 c";
+        constexpr const char* kStepNewTempo = "FL is at the new tempo: change FL's tempo, as the line at the right says";
+
+        // The highest speed a step goes to: 2x while TAPE is in effect (a resume still waiting is THRU), the
+        // parameter's top otherwise. The lowest is always the parameter's bottom, kMinCents.
+        double stepMaxCents(const Inputs& in) noexcept
+        {
+            return tapeSelected(in) ? units::centsFromRatio(CorridorEngine::kMaxRatio) : kMaxCents;
+        }
+
+        // A speed moved towards its limits: nothing when it would pass one the way it goes; the limit itself within
+        // keys::kExactCents of one.
+        std::optional<double> withinLimits(const Inputs& in, double cents, int direction) noexcept
+        {
+            const double top = stepMaxCents(in);
+            if (!std::isfinite(cents) || (direction > 0 && cents > top + keys::kExactCents)
+                || (direction < 0 && cents < kMinCents - keys::kExactCents))
+                return std::nullopt;
+            if (std::abs(cents - top) < keys::kExactCents)
+                return top;
+            if (std::abs(cents - kMinCents) < keys::kExactCents)
+                return kMinCents;
+            return cents;
+        }
+
+        // The speed one step on the snap's grid takes the Deck to; nothing past a limit, and with FL at the new tempo.
+        std::optional<double> stepCents(const Inputs& in, int direction)
+        {
+            if (direction == 0 || atNewTempo(in))
+                return std::nullopt;
+            return cs::steppedCents(snapOf(in.settings.snap), strip(in), direction > 0 ? 1 : -1, kMinCents, stepMaxCents(in));
+        }
+
+        // Where a step goes, as its button says it: "+8 %", "+2 st", "B min (10A) exactly", or "+2 st exactly" with no
+        // source key. `total` is the step's total in cents, on the grid.
+        std::string stepTarget(const Inputs& in, double total)
+        {
+            switch (in.settings.snap)
+            {
+            case DeckSettings::Snap::Off:
+            {
+                const long long percent = std::llround(units::percentFromRatio(units::ratioFromCents(total)));
+                return percent == 0 ? std::string("0 %") : std::format("{:+d} %", percent);
+            }
+            case DeckSettings::Snap::Semitone:
+                return signedSemitones(keys::nearestSemitone(total));
+            case DeckSettings::Snap::Key:
+                break;
+            }
+            const int n = keys::nearestSemitone(total + in.settings.tuningCents);
+            const auto key = sourceKey(in);
+            return (key.has_value() ? keys::keyText(keys::transpose(*key, n), in.window.notation) : signedSemitones(n)) + " exactly";
+        }
+
+        // A step button: whether it steps now, and its tooltip, where it goes with RESULT there or why it cannot.
+        struct StepButtonView
+        {
+            bool enabled = false;
+            std::string tip;
+        };
+
+        StepButtonView stepButtonOf(const Inputs& in, int direction)
+        {
+            if (atNewTempo(in))
+                return {false, kStepNewTempo};
+            const auto cents = stepCents(in, direction);
+            if (!cents)
+                return {false, direction > 0 && tapeSelected(in) ? kStepTapeLimit : kStepSpeedLimit};
+            const double total = units::centsFromRatio(cs::tempoRatio(strip(in))) + *cents;
+            return {true, std::string(direction > 0 ? "Up to " : "Down to ") + stepTarget(in, total) + ": RESULT "
+                              + units::formatBpm(sourceBpm(in) * units::ratioFromCents(total))};
+        }
+
         // ---- MS3's numbers (T3.07) ----
 
         double beatsPerBarOf(const Inputs& in) noexcept
@@ -990,6 +1066,14 @@ namespace spool::deck::view
         v.snap = s.snap;
         v.glide = plain(s.glideMs, 1);
 
+        // The STEP row (8.5 "Steps"): each button with where it goes, or why it cannot step.
+        const StepButtonView stepDown = stepButtonOf(in, -1);
+        const StepButtonView stepUp = stepButtonOf(in, 1);
+        v.stepDownEnabled = stepDown.enabled;
+        v.stepDownTip = stepDown.tip;
+        v.stepUpEnabled = stepUp.enabled;
+        v.stepUpTip = stepUp.tip;
+
         // In TAPE the part of the fader that cannot be honoured now is shaded (6.6.3, PU16), from the engine's reach: above
         // 1.00x while nothing is banked and loop slip is not ready, above the reach otherwise; never below 1.00x.
         const double bankSeconds = b.bank / fs;
@@ -1368,13 +1452,13 @@ namespace spool::deck::view
 
     // ---- the fader ----
 
-    Edit faderTo(const Inputs& in, double percent)
+    Edit faderTo(const Inputs& in, double percent, bool fine)
     {
         if (!std::isfinite(percent))
             return problem("not a fader position");
         const double position = cs::faderPosition(percent, spanOf(in));
         double cents = cs::centsForPercent(position, kMinCents, kMaxCents);
-        if (!atNewTempo(in))
+        if (!fine && !atNewTempo(in))
             cents = cs::snappedCents(snapOf(in.settings.snap), strip(in), cents);
         return speedTo(cents);
     }
@@ -1382,6 +1466,30 @@ namespace spool::deck::view
     Edit faderReset(const Inputs&)
     {
         return speedTo(0.0);
+    }
+
+    Edit stepSpeed(const Inputs& in, int direction)
+    {
+        const auto cents = stepCents(in, direction);
+        return cents ? speedTo(*cents) : Edit{};
+    }
+
+    Edit wheelStep(const Inputs& in, int direction, bool fine)
+    {
+        if (direction == 0)
+            return {};
+        if (!fine && !atNewTempo(in))
+            return stepSpeed(in, direction);
+        // One fine step from the speed's place on the range's grid, as a Shift-drag moves, and not snapped. A speed
+        // past the ruler's span carries on from where it is, as a step would.
+        const units::FaderSpan span = spanOf(in);
+        const double step = direction > 0 ? span.fineStepPercent : -span.fineStepPercent;
+        const double from = cs::onGrid(cs::percentForCents(in.settings.speedCents), span.fineStepPercent);
+        const double percent = cs::onGrid(from + step, span.fineStepPercent);
+        if (!(percent > -100.0))
+            return {};
+        const auto cents = withinLimits(in, units::centsFromRatio(units::ratioFromPercent(percent)), direction);
+        return cents ? speedTo(*cents) : Edit{};
     }
 
     Edit chooseRange(const Inputs&, std::size_t rangeIndex)

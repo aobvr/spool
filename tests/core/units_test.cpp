@@ -336,6 +336,52 @@ TEST_CASE("Units: the fader ranges of 8.5", "[units]")
                            std::numeric_limits<double>::quiet_NaN()).highPercent == 1.0);
 }
 
+TEST_CASE("Units: the next whole percent above and below (8.5 steps)", "[units]")
+{
+    // The cents of 1200 * log2(1 + p / 100), from exact arithmetic.
+    constexpr double k108 = 133.23757486649274;   // +8 %
+    constexpr double k107 = 117.13295595170679;   // +7 %
+    constexpr double k109 = 149.19376200264213;   // +9 %
+    constexpr double k106 = 100.87711774616947;   // +6 %
+    constexpr double k101 = 17.226351572484063;   // +1 %
+    constexpr double k099 = -17.399483634138107;  // -1 %
+    constexpr double k199 = 1191.322116922709;    // +99 %
+    constexpr double k026 = -2332.099765960359;   // -74 %
+    constexpr double k201 = 1208.6346016850446;   // +101 %
+
+    // RESULT 150 at 140, +7.142857 %: off the grid, the first step lands on +8 % or +7 %.
+    const double t = units::centsFromRatio(150.0 / 140.0);
+    CHECK(closeTo(units::nextWholePercentCents(t, +1), k108));
+    CHECK(closeTo(units::nextWholePercentCents(t, -1), k107));
+    // On the grid, a whole percent.
+    CHECK(closeTo(units::nextWholePercentCents(k108, +1), k109));
+    CHECK(closeTo(units::nextWholePercentCents(k108, -1), k107));
+    CHECK(closeTo(units::nextWholePercentCents(0.0, +1), k101));
+    CHECK(closeTo(units::nextWholePercentCents(0.0, -1), k099));
+    // A typed "+7 %" reads 7.000000000000006 %: it is on the grid.
+    const double typed = units::centsFromRatio(units::ratioFromPercent(7.0));
+    CHECK(closeTo(units::nextWholePercentCents(typed, +1), k108));
+    CHECK(closeTo(units::nextWholePercentCents(typed, -1), k106));
+    CHECK(closeTo(units::nextWholePercentCents(k107 + 1e-7, -1), k106));
+    CHECK(closeTo(units::nextWholePercentCents(k107 + 1e-3, -1), k107));
+
+    // The limits are whole percents, reached exactly: +100 % (2x), +300 % (+2400 c), -75 % (-2400 c).
+    CHECK(units::nextWholePercentCents(k199, +1) == 1200.0);
+    CHECK(units::nextWholePercentCents(units::centsFromRatio(1.995), +1) == 1200.0);
+    CHECK(units::nextWholePercentCents(units::centsFromRatio(3.99), +1) == 2400.0);
+    CHECK(units::nextWholePercentCents(k026, -1) == -2400.0);
+    CHECK(closeTo(units::nextWholePercentCents(1200.0, +1), k201));
+    CHECK(closeTo(units::nextWholePercentCents(1200.0, -1), k199));
+
+    // Nothing below -99 %, for cents that are not finite, or with no direction.
+    CHECK(std::isnan(units::nextWholePercentCents(units::centsFromRatio(0.01), -1)));
+    CHECK(std::isnan(units::nextWholePercentCents(units::centsFromRatio(0.005), -1)));
+    CHECK(closeTo(units::nextWholePercentCents(units::centsFromRatio(0.005), +1), units::centsFromRatio(0.01)));
+    CHECK(std::isnan(units::nextWholePercentCents(std::numeric_limits<double>::quiet_NaN(), +1)));
+    CHECK(std::isnan(units::nextWholePercentCents(-std::numeric_limits<double>::infinity(), +1)));
+    CHECK(std::isnan(units::nextWholePercentCents(t, 0)));
+}
+
 TEST_CASE("Units: display text follows 8.4", "[units]")
 {
     CHECK(units::formatRatio(1.12) == "1.120000");

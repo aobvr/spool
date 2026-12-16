@@ -83,6 +83,29 @@ namespace spool::deck
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HoldButton)
     };
 
+    // A step button of the Speed tab's STEP row (8.5 "Steps", 8.7): `-` or `+`, one step for each click; holding it down
+    // does not repeat. A click gives it the keyboard, as it does every pill, and then Up and Down step too, with Shift one
+    // fine step. Every other key, and Up or Down with Ctrl, Alt or Cmd, goes on to the host: Space stays FL's.
+    //
+    // Its sign is drawn, not set in type: a typed minus is a short thin dash, weaker than the pills' words beside it.
+    // Each bar is kSignLength by kSignWeight, centred, in the colour a pill's words have in its state.
+    class StepButton final : public juce::TextButton
+    {
+    public:
+        static constexpr float kSignLength = 10.0f;
+        static constexpr float kSignWeight = 2.0f;
+
+        explicit StepButton(const juce::String& text);
+
+        std::function<void(int, bool)> onKey;  // +1 for Up, -1 for Down; true with Shift
+
+        bool keyPressed(const juce::KeyPress& key) override;
+        void paintButton(juce::Graphics& g, bool highlighted, bool down) override;
+
+    private:
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StepButton)
+    };
+
     // BEND (6.7, 8.7: "[ BEND -/+ 4 % ]"): one pill in two halves. Pressing the left half bends down, the right half up,
     // for as long as it is held; letting go brings the bend back to 0.
     class BendButton final : public juce::Component,

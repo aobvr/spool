@@ -445,6 +445,74 @@ TEST_CASE("KeyMath: SEMITONE and KEY snap land exactly (8.5)", "[keys]")
     CHECK(misses == 0);
 }
 
+TEST_CASE("KeyMath: the next landing above and below moves a whole step from a landing (8.5 steps)", "[keys]")
+{
+    const auto near = [](double got, double want) { return std::abs(got - want) < 1e-9; };
+    const double t = units::centsFromRatio(150.0 / 140.0);  // +119.44 c: RESULT 150 at SOURCE 140
+
+    // d0 = 0: the whole semitones of the total (SEMITONE's grid). Off the grid, the first step lands on it; on it, a
+    // step moves a whole semitone.
+    CHECK(keys::nextLandingCents(t, 0.0, +1) == 200.0);
+    CHECK(keys::nextLandingCents(t, 0.0, -1) == 100.0);
+    CHECK(keys::nextLandingCents(200.0, 0.0, +1) == 300.0);
+    CHECK(keys::nextLandingCents(200.0, 0.0, -1) == 100.0);
+    CHECK(keys::nextLandingCents(100.0, 0.0, -1) == 0.0);
+    CHECK(keys::nextLandingCents(0.0, 0.0, -1) == -100.0);
+    CHECK(keys::nextLandingCents(-2300.0, 0.0, -1) == -2400.0);
+    // Within 1e-6 c of a landing is on it (a typed "+1 st" is 100.00000000000001 c); 0.01 c away is not.
+    CHECK(keys::nextLandingCents(199.9999999, 0.0, +1) == 300.0);
+    CHECK(keys::nextLandingCents(200.0000001, 0.0, -1) == 100.0);
+    CHECK(keys::nextLandingCents(units::centsFromRatio(units::ratioFromSemitones(1.0)), 0.0, +1) == 200.0);
+    CHECK(keys::nextLandingCents(199.99, 0.0, +1) == 200.0);
+    CHECK(keys::nextLandingCents(200.01, 0.0, -1) == 200.0);
+
+    // d0 = +7.85 c (A4 = 442): the landings 100 n - 7.85, each exactly in tune.
+    CHECK(near(keys::nextLandingCents(t, 7.85, +1), 192.15));
+    CHECK(near(keys::nextLandingCents(t, 7.85, -1), 92.15));
+    CHECK(near(keys::nextLandingCents(92.15, 7.85, +1), 192.15));
+    CHECK(near(keys::nextLandingCents(92.15, 7.85, -1), -7.85));
+    CHECK(near(keys::nextLandingCents(199.99, 7.85, +1), 292.15));
+    CHECK(near(keys::nextLandingCents(-2300.0, 7.85, -1), -2307.85));
+    CHECK(near(keys::nextLandingCents(-2307.85, 7.85, -1), -2407.85));
+    CHECK(keys::readKey(kAMinor, units::ratioFromCents(keys::nextLandingCents(t, 7.85, +1)), 7.85).exact());
+    CHECK(keys::readKey(kAMinor, units::ratioFromCents(keys::nextLandingCents(t, 7.85, -1)), 7.85).exact());
+
+    // d0 = -20 c: the first step from a total near a landing is short (0.56 c here), and lands on it.
+    CHECK(near(keys::nextLandingCents(t, -20.0, +1), 120.0));
+    CHECK(near(keys::nextLandingCents(t, -20.0, -1), 20.0));
+    CHECK(near(keys::nextLandingCents(0.0, -20.0, +1), 20.0));
+    CHECK(near(keys::nextLandingCents(0.0, -20.0, -1), -80.0));
+
+    // Nothing for a total that is not finite, or no direction.
+    CHECK(std::isnan(keys::nextLandingCents(std::numeric_limits<double>::quiet_NaN(), 0.0, +1)));
+    CHECK(std::isnan(keys::nextLandingCents(std::numeric_limits<double>::infinity(), 0.0, -1)));
+    CHECK(std::isnan(keys::nextLandingCents(t, 0.0, 0)));
+
+    // Any total and tuning: the step lands exactly on a landing, beyond the total in its direction, and passes none.
+    std::mt19937_64 rng(0x57E9u);
+    std::uniform_real_distribution<double> totals(-2400.0, 2400.0);
+    std::uniform_real_distribution<double> tuning(-50.0, 50.0);
+    int misses = 0;
+    for (int k = 0; k < 20000; ++k)
+    {
+        const double total = totals(rng);
+        const double d0 = tuning(rng);
+        for (const int direction : {-1, 1})
+        {
+            const double landing = keys::nextLandingCents(total, d0, direction);
+            const double moved = (landing - total) * direction;
+            const bool ok = keys::readKey(kAMinor, units::ratioFromCents(landing), d0).exact() && moved > 0.0 &&
+                            moved <= 100.0 + 1e-6;
+            if (! ok && ++misses <= 3)
+            {
+                CAPTURE(total, d0, direction, landing);
+                FAIL_CHECK("a step missed");
+            }
+        }
+    }
+    CHECK(misses == 0);
+}
+
 TEST_CASE("KeyMath: the landing advice of 9.1 for each setting", "[keys]")
 {
     using keys::Setting;

@@ -59,6 +59,7 @@ Three layouts were drawn (`deck-layout\layout-A-compact.png`, `layout-B-tabs.png
 - The speed as one large number: `140.000 -> 150.000 BPM`, the result typeable, the source a quiet reading.
 - Under it, the same speed as `%`, `st` and `c`, each typeable.
 - At the right of that row, the key: a typed key and what it becomes ("A min -> Bb min +19 c").
+- STEP, on the line between the readings and the ruler: the step grid and two step buttons (Stepping, below; added 2026-12-16).
 - The SPEED ruler with its silver square. The part that cannot be reached in TAPE is still shaded.
 - PRINT ON EXPORT, with one sentence beside it saying what an export will produce.
 
@@ -94,11 +95,13 @@ The set-once options, as labelled rows in two columns:
 | Source BPM: = host / manual (with the typed value) | Ring length in seconds |
 | Placement: auto / Master / track | On reopen: reopen in TAPE |
 | Range: 6, 8, 10, 16, WIDE, custom % | Lookahead: report to host |
-| Snap: off / semitone / key | Trim: 0, -1, -3, -6 dB, with the output peak |
+| Snap: moved to Speed, as STEP (2026-12-16) | Trim: 0, -1, -3, -6 dB, with the output peak |
 | Glide in ms | Export role: MASTER / EFFECT |
 | Key names: A min / 8A | Prints for: the format |
 
 A last quiet line shows the latency ("66 smp 1.38 ms") and the version.
+
+The snap left this tab on 2026-12-16 for the Speed tab's STEP row (Stepping, below). Glide keeps its row, headed GLIDE.
 
 ### Where today's texts go
 
@@ -106,6 +109,21 @@ A last quiet line shows the latency ("66 smp 1.38 ms") and the version.
 - The **two instruction lines** become one: the status line while stopped (the "FL: ..." sentence) and the sentence beside PRINT ON EXPORT (the "Export: ..." sentence, shortened to what the export will write).
 - The **pre-fader line** stays, as part of the Print tab's last line.
 - The questions that are asked once (the flip to "the new tempo", the print format) stay as they are, over the window.
+
+## Stepping (added 2026-12-16)
+
+The user's words: "can you bring back the stepping system in the thing where you can change the speed, like by key semitone etc etc". The one-page window had the snap pills under the speed fader. This layout moved them to Settings, so the Speed tab, where the speed is changed, had no stepping. They come back to Speed, with two buttons that move the speed one step.
+
+- **Where.** One row between the readings and the ruler, headed STEP: the pills `1 %`, `semitone` and `key` (the stored snap), then `-` and `+`. The key's advice ("exact +1 st at RESULT 148.325") moves onto the same row, at the right margin.
+  - At 100 %, the readings move up 8 px and the gap over the ruler loses 2 px, so the ruler, the line under it and PRINT ON EXPORT do not move. The tallest everyday footer (TAPE stopped with the standing export warning) still leaves every row whole.
+  - Not in the free band under PRINT ON EXPORT: that is the footer's room. A row there would go under the footer after the first step in a stopped TAPE, when the standing export warning joins the guide.
+  - STEP is headed at KEY's size (12 px), as the heading on the line over it. `-` and `+` are drawn as bars 10 by 2 px, as heavy as the pills' words; a typed minus is a short thin dash. The pills are 24 px high, as the Live tab's. The advice stands 2 px over the row's middle, clear of the value over the ruler's thumb when the speed is near the ruler's right end.
+- **Settings** loses the pills; Glide keeps the row. Each control still has one home.
+- **What a step does** is DESIGN 8.5 ("Steps"): the next whole percent, the next whole semitone, or the next exact key landing.
+  - Never past 2x in TAPE, nor past -2400 .. +2400 c; nothing with FL at the new tempo, where the advice beside the buttons names FL's tempo instead.
+  - The wheel over the ruler steps too. With Shift it moves the fine step, off the grid.
+- **Calm.** Nothing new is shown: the readings, RESULT and the ruler move. Each button's tooltip says where it goes ("Up to +2 st: RESULT 157.145") or why it cannot ("TAPE plays up to 2x").
+- **Checks.** The tests DESIGN 8.5 and 8.7 call for, the everyday-footer test passing unchanged, and snapshots of the Speed tab at 100 % and 150 %: semitone, key with a tuning, TAPE at 2x, FL at the new tempo, key with no source key (`tabs-46` to `tabs-49` and `tabs-52`).
 
 ## Constraints
 

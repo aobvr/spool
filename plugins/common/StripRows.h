@@ -12,8 +12,8 @@
 // callbacks. Message thread only.
 //
 // A row can show a subset of its parts (the Deck's tab layout, docs/design/deck-layout.md, puts the readings and the
-// ruler on one tab and the Hz pair and the range buttons on another, and heads the snap row itself). The default is
-// the whole row, laid out as it always was. The parts not shown stay children of the row, hidden and with empty
+// ruler on one tab and the Hz pair and the range buttons on another). The default is the whole row, laid out as it
+// always was. The parts not shown stay children of the row, hidden and with empty
 // bounds, so setContent and every callback work the same in every mode.
 namespace spool::common::ui
 {
@@ -123,34 +123,24 @@ namespace spool::common::ui
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FaderRow)
     };
 
-    // "snap (off)(semitone)(key)    glide [ 80] ms" (8.5, 7.3).
+    // "snap (off)(semitone)(key)    glide [ 80] ms" (8.5, 7.3). The Deck's tab layout has its own STEP row and glide
+    // field; this whole row is the Host's (MS2).
     class SnapRow final : public juce::Component
     {
     public:
-        enum class Parts
-        {
-            All,       // "snap", the pills, "glide", the field and "ms"
-            Controls,  // for a window that heads its rows itself (the Deck's Settings tab): the pills from the row's
-                       // left edge, as high as that tab's pills; then "GLIDE" as a heading, the field as high as that
-                       // tab's fields, and "ms". No "snap"
-        };
-
-        explicit SnapRow(Parts parts = Parts::All);
+        SnapRow();
 
         ChoiceButtons snap{{"off", "semitone", "key"}};
         ValueField glide;
 
         std::function<void(const juce::String&)> onGlideTyped;
 
-        // The width of the parts shown.
         [[nodiscard]] int idealWidth() const;
         void resized() override;
 
     private:
-        const Parts parts;
         Caption snapCaption{"snap"};
         Caption glideCaption{"glide"};
-        Caption glideHeading{"Glide", 10.5f, true};
         Caption glideUnit{"ms"};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SnapRow)

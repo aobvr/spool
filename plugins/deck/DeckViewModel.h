@@ -25,6 +25,8 @@
 //   - typing any field gives the right speed and never changes a declared BPM (anti-goal X6);
 //   - the "FL is at" switch's question and the reverse-flip rule (6.2);
 //   - snap as input quantisation (8.5) and the key readout's hysteresis (9.1);
+//   - the STEP row's steps on the snap's grid, the wheel's steps and the fine step with Shift (8.5 "Steps", added
+//     2026-12-16), each one edit, never past the speed's limits;
 //   - the state line, the badge and the instruction lines for each corridor state and placement (6.6.3, 6.6.6, 8.8).
 //
 // MS3 (T3.07) adds the window v2: the states of loop slip, PRE-ROLL, the gestures and Return with their numbers,
@@ -148,6 +150,13 @@ namespace spool::deck::view
         std::string customPercent;         // "10"
         DeckSettings::Snap snap = DeckSettings::Snap::Off;
         std::string glide;                 // "80"
+
+        // The STEP row (8.5 "Steps", 8.7): the grid is `snap`. Whether each button steps now, and its tooltip: where it
+        // goes ("Up to +2 st: RESULT 157.145") or why it cannot ("TAPE plays up to 2x").
+        bool stepDownEnabled = false;
+        bool stepUpEnabled = false;
+        std::string stepDownTip;
+        std::string stepUpTip;
 
         // The corridor meter (6.6.3), TAPE only.
         bool corridorVisible = false;
@@ -301,9 +310,22 @@ namespace spool::deck::view
     [[nodiscard]] Edit lockDetectedKey(const Inputs& in);
 
     // The fader (8.5): an absolute position in percent, put on the range's grid, then snapped (FL at the original
-    // tempo only; at the new tempo the window shows snapAdvice instead).
-    [[nodiscard]] Edit faderTo(const Inputs& in, double percent);
+    // tempo only; at the new tempo the window shows snapAdvice instead). A fine position (a Shift-drag) is not snapped:
+    // under a grid a snapped fine move would not move at all.
+    [[nodiscard]] Edit faderTo(const Inputs& in, double percent, bool fine = false);
     [[nodiscard]] Edit faderReset(const Inputs& in);  // double-click: 0, not snapped
+    // A step (8.5 "Steps", the STEP row's - and +): direction -1 or +1, one step on the snap's grid from the speed as
+    // stored. OFF moves to the next whole percent of the total, SEMITONE to its next whole semitone, KEY to its next
+    // exact landing on a key (100 n - d0); a total on the grid moves a whole step, one off it lands on it. One edit,
+    // as a typed value is. Empty (nothing to do, nothing to say) when the landing is past the speed's limits (-2400 ..
+    // +2400 c, and 2x while TAPE is in effect; a speed already past one steps back towards it), and with FL at the new
+    // tempo, where the ratio is fixed by two tempos and the advice names FL's tempo instead.
+    [[nodiscard]] Edit stepSpeed(const Inputs& in, int direction);
+    // A notch of the wheel over the ruler, or Up or Down on a step button: one step, as stepSpeed. With `fine` (Shift),
+    // and for the wheel with FL at the new tempo: one fine step of the range (0.02 %, 0.05 % or 0.5 %) from the
+    // speed's place on its grid, not snapped. Neither is held to the ruler's span (typed values are not either); both
+    // stop at the speed's limits, as a step does.
+    [[nodiscard]] Edit wheelStep(const Inputs& in, int direction, bool fine);
     [[nodiscard]] Edit chooseRange(const Inputs& in, std::size_t rangeIndex);
     [[nodiscard]] Edit typeCustomRange(const Inputs& in, std::string_view text);
     [[nodiscard]] Edit chooseSnap(const Inputs& in, DeckSettings::Snap snap);

@@ -27,13 +27,6 @@ namespace spool::common::ui
             unit.setBorderSize(juce::BorderSize<int>(0, before, 0, 1));
         }
 
-        // The width a heading takes at its own width, with its borders.
-        int headingWidth(const Caption& heading)
-        {
-            return static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(heading.getFont(), heading.getText())))
-                   + heading.getBorderSize().getLeftAndRight() + 1;
-        }
-
         // The readings (TotalRow::Parts::Readings): the box of each number at most this wide, which fits the longest
         // number it shows ("+100.000", "-24.000", "-2400.00", "0.250000"); the unit's width; the space between two
         // readings' places.
@@ -69,14 +62,6 @@ namespace spool::common::ui
         constexpr int kCustomGap = 4;
         constexpr int kCustomWidth = 46;
         constexpr int kCustomUnitWidth = 16;
-
-        // Snap's controls alone (SnapRow::Parts::Controls): the room between the pills and "GLIDE", between "GLIDE"
-        // and its field, and between the field and "ms"; the field and the unit.
-        constexpr int kGlideGap = 16;
-        constexpr int kGlideHeadingGap = 6;
-        constexpr int kGlideWidth = 52;
-        constexpr int kGlideUnitGap = 2;
-        constexpr int kGlideUnitWidth = 22;
     }
 
     // ---- TotalRow ----
@@ -342,59 +327,29 @@ namespace spool::common::ui
 
     // ---- SnapRow ----
 
-    SnapRow::SnapRow(Parts partsShown)
-        : parts(partsShown)
+    SnapRow::SnapRow()
     {
-        const bool whole = parts == Parts::All;
-        const auto add = [this](juce::Component& part, bool shown) {
-            addChildComponent(part);
-            part.setVisible(shown);
-        };
-        add(snapCaption, whole);
-        add(snap, true);
+        addAndMakeVisible(snapCaption);
+        addAndMakeVisible(snap);
         snap.setTooltipAt(0, "Snap off");
         snap.setTooltipAt(1, "Snap the fader so the total is a whole number of semitones");
         snap.setTooltipAt(2, "Snap the fader to the nearest exact landing on a key, with the source's tuning");
-        add(glideCaption, whole);
+        addAndMakeVisible(glideCaption);
         glide.setValueWidth(52);
         glide.setTooltip("Glide: how fast a speed change is followed, 5 .. 2000 ms");
         glide.onCommit = [this](const juce::String& t) { if (onGlideTyped) onGlideTyped(t); };
-        add(glide, true);
-        add(glideUnit, true);
-        if (!whole)
-        {
-            // The heading is a part of this form alone: the whole row has the children it always had.
-            addAndMakeVisible(glideHeading);
-            glide.setFontHeight(13.5f);
-        }
+        addAndMakeVisible(glide);
+        addAndMakeVisible(glideUnit);
     }
 
     int SnapRow::idealWidth() const
     {
-        if (parts == Parts::Controls)
-            return snap.idealWidth() + kGlideGap + headingWidth(glideHeading) + kGlideHeadingGap + kGlideWidth + kGlideUnitGap
-                   + kGlideUnitWidth;
         return 40 + snap.idealWidth() + 22 + 44 + 52 + 26;
     }
 
     void SnapRow::resized()
     {
         auto row = getLocalBounds();
-        if (parts == Parts::Controls)
-        {
-            // The pills 2 px in from the row's top and bottom and the field 3 px in, as the Deck's Settings tab has
-            // its pills and its fields.
-            snap.setBounds(row.removeFromLeft(snap.idealWidth()).reduced(0, 2));
-            row.removeFromLeft(kGlideGap);
-            glideHeading.setBounds(row.removeFromLeft(headingWidth(glideHeading)));
-            row.removeFromLeft(kGlideHeadingGap);
-            glide.setBounds(row.removeFromLeft(kGlideWidth).reduced(0, 3));
-            row.removeFromLeft(kGlideUnitGap);
-            glideUnit.setBounds(row.removeFromLeft(kGlideUnitWidth));
-            snapCaption.setBounds({});
-            glideCaption.setBounds({});
-            return;
-        }
         snapCaption.setBounds(row.removeFromLeft(40));
         snap.setBounds(row.removeFromLeft(snap.idealWidth()).reduced(0, 2));
         row.removeFromLeft(22);

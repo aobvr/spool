@@ -408,6 +408,35 @@ namespace spool::common::strip
         return target - tempoCents;
     }
 
+    // ---- 8.5: steps ----
+
+    std::optional<double> steppedCents(Snap snap, const Strip& strip, int direction, double minCents, double maxCents) noexcept
+    {
+        if (direction == 0 || !std::isfinite(strip.cents))
+            return std::nullopt;
+        // In cents of the total, as the snap: a tempo ratio of 1 (log 0) gives the grid's points exactly.
+        const double tempoCents = units::centsFromRatio(tempoRatio(strip));
+        const double total = tempoCents + strip.cents;
+        double target = 0.0;
+        switch (snap)
+        {
+        case Snap::Off: target = units::nextWholePercentCents(total, direction); break;
+        case Snap::Semitone: target = keys::nextLandingCents(total, 0.0, direction); break;
+        case Snap::Key: target = keys::nextLandingCents(total, strip.tuningCents, direction); break;
+        }
+        const double cents = target - tempoCents;
+        if (!std::isfinite(cents))
+            return std::nullopt;
+        // Past a limit the way it goes: not taken. Within kExactCents of a limit: the limit itself.
+        if ((direction > 0 && cents > maxCents + keys::kExactCents) || (direction < 0 && cents < minCents - keys::kExactCents))
+            return std::nullopt;
+        if (std::abs(cents - maxCents) < keys::kExactCents)
+            return maxCents;
+        if (std::abs(cents - minCents) < keys::kExactCents)
+            return minCents;
+        return cents;
+    }
+
     // ---- speed lists ----
 
     std::optional<std::vector<double>> parseSpeedList(std::string_view text, double sourceBpm)

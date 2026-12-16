@@ -125,6 +125,13 @@ namespace spool::units
     [[nodiscard]] FaderSpan faderSpan(FaderRange range, double wideLowPercent = kDeckWideLowPercent,
                                       double customPercent = 10.0) noexcept;
 
+    // A step on the whole percents of the total (8.5 "Steps", the Deck's `1 %`): the cents of the next whole percent of
+    // the ratio strictly above (direction > 0) or below (direction < 0). A total on a whole percent (within 1e-6 c, as
+    // keys::kExactCents) moves a whole percent; a total off them lands on the next. +100 %, +300 % and -75 % come out
+    // as exactly +1200, +2400 and -2400 c. NaN for cents that are not finite, for a direction of 0, and below -99 %
+    // (no ratio is -100 %).
+    [[nodiscard]] double nextWholePercentCents(double cents, int direction) noexcept;
+
     // ---- 8.4: display text ----
 
     // Signed views ("+7.143", "-119.44") carry a sign on every non-zero value and none on zero ("0.00").
