@@ -294,6 +294,27 @@ function(spool_add_vst3sdk)
   # The static C runtime, as in the rest of the build. The SDK adds /MD to its Release targets
   # unless this is on, which would not link with the /MT fake host in the release preset.
   set(SMTG_USE_STATIC_CRT ON)
+  # macOS with the Command Line Tools and no Xcode: the SDK asks xcodebuild for Xcode's version and stops without
+  # one ("XCode 9 or newer is required"). The Command Line Tools' version stands in for it (16.4 is the toolchain of
+  # Xcode 16.4). The SDK uses it only for Xcode-generator attributes and a plug-in signing step, and this build uses
+  # neither (Ninja, no SDK plug-ins). It builds for CMAKE_OSX_ARCHITECTURES, not the SDK's universal default.
+  if(APPLE AND NOT DEFINED ENV{XCODE_VERSION})
+    execute_process(COMMAND xcodebuild -version RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+    if(NOT rc EQUAL 0)
+      execute_process(COMMAND pkgutil --pkg-info=com.apple.pkg.CLTools_Executables
+                      OUTPUT_VARIABLE clt ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(NOT clt MATCHES "version: ([0-9]+\\.[0-9]+)")
+        message(FATAL_ERROR "Neither Xcode nor the Command Line Tools were found; install the Command Line Tools "
+                            "(xcode-select --install)")
+      endif()
+      set(ENV{XCODE_VERSION} "${CMAKE_MATCH_1}")
+      set(XCODE_VERSION "${CMAKE_MATCH_1}")
+      message(STATUS "Spool: no Xcode; the VST3 SDK is told the Command Line Tools' version, ${CMAKE_MATCH_1}")
+    endif()
+  endif()
+  if(APPLE)
+    set(SMTG_BUILD_UNIVERSAL_BINARY OFF)
+  endif()
   FetchContent_GetProperties(vst3sdk SOURCE_DIR src)
   add_subdirectory("${src}" "${CMAKE_BINARY_DIR}/_deps/vst3sdk-build" EXCLUDE_FROM_ALL)
 endfunction()
