@@ -33,7 +33,11 @@ endfunction()
 add_executable(spool_core_tests ${SPOOL_CORE_TEST_FILES})
 spool_core_test_executable(spool_core_tests core)
 
-if(SPOOL_CORE_BENCH_FILES)
+# The benches time threads and the system with Win32 (GetThreadTimes, GetSystemTimes) and are not
+# ported to macOS yet.
+if(SPOOL_CORE_BENCH_FILES AND APPLE)
+  message(STATUS "Spool: spool_core_bench (label bench) uses Win32 timing and is not built on macOS yet")
+elseif(SPOOL_CORE_BENCH_FILES)
   add_executable(spool_core_bench ${SPOOL_CORE_BENCH_FILES})
   spool_core_test_executable(spool_core_bench bench)
 endif()

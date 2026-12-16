@@ -21,6 +21,11 @@
 # Building any of the programs also builds Steinberg's validator.exe from the same SDK build, into
 # <build>/bin.
 
+if(APPLE)
+  message(STATUS "Spool: the fake host (tests/fakehost) is not ported to macOS yet")
+  return()
+endif()
+
 spool_add_vst3sdk()
 include(Catch)
 

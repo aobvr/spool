@@ -20,6 +20,11 @@
 # Without it the pluginval tests fail and say so. The GUI run (tools\pluginval.ps1 -WithGui) is not
 # here: it opens windows on the desktop and is run by hand once per milestone (DESIGN 13.7).
 
+if(APPLE)
+  message(STATUS "Spool: tests/validation is not ported to macOS yet")
+  return()
+endif()
+
 # The 64-bit Windows PowerShell. Build Tools' CMake and CTest are 32-bit programs, for which Windows
 # redirects System32 to the 32-bit SysWOW64; a 32-bit program reaches the real System32 as Sysnative.
 file(TO_CMAKE_PATH "$ENV{SystemRoot}" _spool_windows)

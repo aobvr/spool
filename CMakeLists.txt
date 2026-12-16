@@ -27,8 +27,21 @@ spool_add_juce()
 spool_add_catch2()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")  # include(Catch): catch_discover_tests
 
-message(STATUS "Spool ${PROJECT_VERSION}: identity ${SPOOL_IDENTITY}, test features ${SPOOL_TEST_FEATURES}, "
-               "runtime ${CMAKE_MSVC_RUNTIME_LIBRARY}")
+if(APPLE)
+  # The macOS presets (mac-dev, mac-release) build x86_64 for macOS 13.3 and later. 13.3 is the floor
+  # libc++ sets for float std::to_chars and std::format, which spool_core uses; an older target fails
+  # to compile there, so say why here instead.
+  if(NOT CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 13.3)
+    message(FATAL_ERROR "Spool on macOS needs CMAKE_OSX_DEPLOYMENT_TARGET 13.3 or later (it is "
+                        "'${CMAKE_OSX_DEPLOYMENT_TARGET}'); configure with the mac-dev or mac-release preset "
+                        "(tools/build.sh dev)")
+  endif()
+  message(STATUS "Spool ${PROJECT_VERSION}: identity ${SPOOL_IDENTITY}, test features ${SPOOL_TEST_FEATURES}, "
+                 "macOS ${CMAKE_OSX_DEPLOYMENT_TARGET} and later, ${CMAKE_OSX_ARCHITECTURES}")
+else()
+  message(STATUS "Spool ${PROJECT_VERSION}: identity ${SPOOL_IDENTITY}, test features ${SPOOL_TEST_FEATURES}, "
+                 "runtime ${CMAKE_MSVC_RUNTIME_LIBRARY}")
+endif()
 
 # The components. Each one that exists is added; each owns its CMakeLists.txt, collects its own
 # sources with file(GLOB ... CONFIGURE_DEPENDS) and declares its own ctest tests and labels, so a
@@ -36,7 +49,8 @@ message(STATUS "Spool ${PROJECT_VERSION}: identity ${SPOOL_IDENTITY}, test featu
 #
 # Libraries come first and tests last, so a component can test for the targets of the ones before
 # it with if(TARGET ...). The probe is a development tool and is never built for the release
-# identity.
+# identity. On macOS some components are not built yet; each says so in a status line, from here or
+# from its own CMakeLists.txt.
 set(SPOOL_COMPONENTS
   libs/spool_core
   libs/spool_testaudio
@@ -53,6 +67,10 @@ set(SPOOL_COMPONENTS
 
 foreach(component IN LISTS SPOOL_COMPONENTS)
   if(component STREQUAL "plugins/probe" AND NOT SPOOL_IDENTITY STREQUAL "dev")
+    continue()
+  endif()
+  if(component STREQUAL "plugins/probe" AND APPLE)
+    message(STATUS "Spool: the probe (plugins/probe) measures FL Studio on Windows through Win32 and is not built on macOS")
     continue()
   endif()
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${component}/CMakeLists.txt")

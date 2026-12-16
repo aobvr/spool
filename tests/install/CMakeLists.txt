@@ -11,6 +11,14 @@
 # Nothing is installed into the VST3 folder: every install these tests make has its destination
 # (and its archive folder) under ${CMAKE_CURRENT_BINARY_DIR}. The synthetic trees carry their own
 # CMakeCache.txt, so a real install of this build tree never finds their bundles.
+#
+# These are tests of the Windows PowerShell installer. On macOS tools/install-macos.sh installs, and
+# has no ctest tests yet.
+
+if(APPLE)
+  message(STATUS "Spool: tests/install tests tools\\install.ps1 (Windows PowerShell) and is not added on macOS")
+  return()
+endif()
 
 # The 64-bit Windows PowerShell: only it can read the module lists of 64-bit hosts. The CMake and
 # CTest of Build Tools 2022 are 32-bit programs, for which Windows redirects System32 to the 32-bit
