@@ -9,21 +9,26 @@
 //   - a value field in the display style: the display face, its box only under the mouse or while typed in;
 //   - the tabbed window: 720 x 430, the top bar with its four tabs, the status footer; every control has one home,
 //     shows only on its tab and overlaps nothing; the selected tab lives with the instance and is not saved;
+//   - one left edge and one right edge on every tab: what a tab writes, heads or outlines starts on the left margin
+//     and what reaches the right ends on the right margin; a ruler's thumb stops on the margins and its heading and
+//     end labels stand on them; the Hz pair's arrow stands midway between the field and the result;
 //   - the footer: the badge and the status detail, the detail under the badge when it is long, the warnings and the
 //     sticky notes whole on every tab, over the tab and never under it; PRINT INCOMPLETE among the warnings on every
 //     tab; a real note dismissed by its button; a hint after an edit on a tab that has no hint line;
 //   - in the everyday states that make the footer taller (TAPE stopped or starved, the standing export warning,
 //     reopened, FL at the new tempo, a print left incomplete) nothing a tab shows is under it: the Print tab's list
-//     gives it the room, so the pre-fader line and the folder stay in view;
+//     gives it the room, so the pre-fader line and the folder stay in view; under a taller footer a row its top
+//     edge would cut through is covered whole;
 //   - the Speed tab's hint and tempo note show whole, and so does the key's advice; its arm button and the Print
 //     tab's are one switch;
 //   - leaving a tab lets go of what was held and commits what was being typed, and a question stays on top;
 //   - the Live tab keeps its shape in THRU, disabled; the controls that moved to Settings still drive the processor;
 //   - the Settings tab's rows keep to one grid: every heading in the heading column or in the heading style, the
 //     latency and the version in the range's row, no text squeezed;
-//   - the Print tab: its rows fit the tab and its smallest height without overlap; the export's print and the prints
-//     are tiles in a list that scrolls, the newest first; a name too long for its place is cut in its middle and
-//     whole in its tooltip; the print's role and format are on Settings and still work;
+//   - the Print tab: its rows fit the tab and its smallest height without overlap; the file's key and tempos lines
+//     take room only while they say something; the export's print and the prints are tiles in a list that scrolls,
+//     the newest first, each tile whole in the list's window or not in it; a name too long for its place is cut in
+//     its middle and whole in its tooltip; the print's role and format are on Settings and still work;
 //   - snapshots of every state DESIGN 8.7 and 8.8 name, on the tab where it shows, at 100 % and 150 %, and TAPE
 //     looping at 200 %, each tab checked as it is drawn: <build>/snapshots/tabs-<nn>-<state>-<tab>-<scale>.png.
 // The settings file is the test's own (SPOOL_TEST_SETTINGS, development builds), so nothing of the user's is read or
@@ -545,8 +550,9 @@ TEST_CASE("rows: the fader part keeps the ruler whole with the side line under i
     CHECK(row.side.getY() >= row.fader.getBottom());
     CHECK(row.side.getHeight() >= 14);
     CHECK(row.side.getBottom() <= row.getHeight());
-    // The side line's text starts under the start of the ruler's line, and may run to the row's right edge.
-    CHECK(row.side.getX() + row.side.getBorderSize().getLeft() == juce::roundToInt(row.fader.trackArea().getX()));
+    // The side line's text starts on the row's left edge, where the ruler's first label does ("rows: the fader
+    // part's ruler runs from edge to edge"), and may run to the row's right edge.
+    CHECK(row.side.getX() + row.side.getBorderSize().getLeft() == 0);
     CHECK(row.side.getRight() == row.getWidth());
 
     // In less than that the ruler stays whole and the side line is left out, never drawn over the ruler.
@@ -557,6 +563,154 @@ TEST_CASE("rows: the fader part keeps the ruler whole with the side line under i
     // The other parts' heights.
     CHECK(FaderRow{"SPEED"}.idealHeight() == 60);
     CHECK(FaderRow{"SPEED", FaderRow::Parts::Ranges}.idealHeight() == 28);
+}
+
+namespace
+{
+    // The columns of a component's own drawing that hold ink in the rows from `top` to `bottom`: from the first to
+    // one past the last, or nothing. A hairline, a wash or a field's outline is no ink: only what is drawn at more
+    // than half strength counts (text, a pill's fill, a major tick).
+    juce::Range<int> inkColumns(juce::Component& part, int top, int bottom)
+    {
+        const juce::Image image = part.createComponentSnapshot(part.getLocalBounds(), true, 1.0f, juce::SoftwareImageType{});
+        int first = -1;
+        int last = -1;
+        for (int x = 0; x < image.getWidth(); ++x)
+            for (int y = std::max(0, top); y < std::min(bottom, image.getHeight()); ++y)
+                if (image.getPixelAt(x, y).getAlpha() > 128)
+                {
+                    first = first < 0 ? x : first;
+                    last = x;
+                    break;
+                }
+        return first < 0 ? juce::Range<int>() : juce::Range<int>(first, last + 1);
+    }
+}
+
+TEST_CASE("rows: the fader part's ruler runs from edge to edge", "[deck][editor][tabs]")
+{
+    // In a tab the ruler is a row of its own, so it keeps to the tab's edges: its line is inset by half the thumb's
+    // square and no more, the thumb at an end of the range stops on the row's edge, and the end labels, the value
+    // over the thumb and the line under the ruler start and end on the edges too.
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const common::ui::StyleUse use(style::fontFiles());
+
+    FaderRow row{"SPEED", FaderRow::Parts::Fader};
+    row.setSize(664, row.idealHeight());
+    common::ui::StripFader& fader = row.fader;
+    fader.setRange(-10.0, 10.0, 0.05);
+    fader.setEndTexts("-10", "+10");
+    CHECK(fader.trackArea().getX() == 6.0f);
+    CHECK(fader.trackArea().getRight() == 658.0f);
+
+    const int line = juce::roundToInt(fader.lineY());
+    // Whether the thumb's silver is drawn in a column, on a row through the square.
+    const auto silverAt = [&fader, line](int column) {
+        const juce::Image image = fader.createComponentSnapshot(fader.getLocalBounds(), true, 1.0f, juce::SoftwareImageType{});
+        const juce::Colour pixel = image.getPixelAt(column, line + 3);
+        return pixel.getAlpha() == 255 && pixel.getGreen() > 150;
+    };
+    // The value's text, over the thumb.
+    const auto valueInk = [&fader] { return inkColumns(fader, 0, 18); };
+
+    fader.setValue(-10.0);
+    fader.setValueText("-10.000 %");
+    CHECK(silverAt(0));
+    CHECK(silverAt(11));
+    CHECK_FALSE(silverAt(13));
+    CHECK(valueInk().getStart() <= 2);
+
+    fader.setValue(10.0);
+    fader.setValueText("+10.000 %");
+    CHECK(silverAt(663));
+    CHECK(silverAt(652));
+    CHECK_FALSE(silverAt(650));
+    CHECK(valueInk().getEnd() >= 662);
+
+    // Away from the ends the value is centred over the thumb, as it was.
+    fader.setValue(0.0);
+    fader.setValueText("0.000 %");
+    const juce::Range<int> centred = valueInk();
+    CHECK(std::abs((centred.getStart() + centred.getEnd()) / 2 - 332) <= 2);
+
+    // The end labels, 19 px under the line: the first starts on the left edge, the last ends on the right edge.
+    const juce::Range<int> labels = inkColumns(fader, line + 12, line + 26);
+    INFO("the labels' ink from " << labels.getStart() << " to " << labels.getEnd());
+    CHECK(labels.getStart() <= 2);
+    CHECK(labels.getEnd() >= 662);
+
+    // The line under the ruler starts on the left edge as well.
+    CHECK(row.side.getX() + row.side.getBorderSize().getLeft() == 0);
+
+    // The whole row keeps its ruler as it was: the line 18 px in, the end labels centred under its ends.
+    FaderRow whole{"SPEED"};
+    whole.setSize(1232, 60);
+    whole.fader.setRange(-10.0, 10.0, 0.05);
+    whole.fader.setEndTexts("-10", "+10");
+    CHECK(whole.fader.trackArea().getX() == 18.0f);
+    const int wholeLine = juce::roundToInt(whole.fader.lineY());
+    const juce::Range<int> wholeLabels = inkColumns(whole.fader, wholeLine + 12, wholeLine + 26);
+    CHECK(wholeLabels.getStart() >= 6);
+    CHECK(wholeLabels.getStart() <= 14);
+}
+
+TEST_CASE("rows: the Hz pair's arrow stands midway between the field and the result", "[deck][editor][tabs]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const common::ui::StyleUse use(style::fontFiles());
+
+    TotalRow tuning{"", TotalRow::Parts::Tuning};
+    tuning.setSize(tuning.idealWidth(), 30);
+    juce::Component& from = *tuning.getChildComponent(10);
+    juce::Component& result = *tuning.getChildComponent(12);
+    juce::Component& pairs = *tuning.getChildComponent(13);
+    for (const char* to : {"492.80", "471.43", "440.00", "111.11"})
+    {
+        INFO("440.00 -> " << to);
+        tuning.setContent({"+12.000", "+1.962", "+1 st +96.2 c", "+196.20", "1.120000", "440.00", to});
+        // What is drawn after the field, on the text's rows: the arrow, a gap, then the result's digits, the unit and
+        // the pill's words. The field's own outline and wash are no ink.
+        const juce::Image image = tuning.createComponentSnapshot(tuning.getLocalBounds(), true, 1.0f, juce::SoftwareImageType{});
+        const auto inked = [&image](int x) {
+            for (int y = 9; y < 21; ++y)
+                if (image.getPixelAt(x, y).getAlpha() > 128)
+                    return true;
+            return false;
+        };
+        int arrowFirst = from.getRight();
+        while (arrowFirst < pairs.getX() && !inked(arrowFirst))
+            ++arrowFirst;
+        // The arrow's two characters may stand a pixel or two apart; the result is further off than that.
+        int arrowEnd = arrowFirst;
+        for (int x = arrowFirst; x < pairs.getX(); ++x)
+        {
+            if (inked(x))
+                arrowEnd = x + 1;
+            else if (x - arrowEnd >= 4)
+                break;
+        }
+        int resultFirst = arrowEnd;
+        while (resultFirst < pairs.getX() && !inked(resultFirst))
+            ++resultFirst;
+        const int before = arrowFirst - from.getRight();
+        const int after = resultFirst - arrowEnd;
+        INFO("the field ends at " << from.getRight() << ", the arrow from " << arrowFirst << " to " << arrowEnd
+                                  << ", the result from " << resultFirst << ": " << before << " px before the arrow, " << after
+                                  << " px after it");
+        REQUIRE(arrowEnd > arrowFirst);
+        REQUIRE(resultFirst < pairs.getX());
+        CHECK(arrowEnd - arrowFirst <= 14);
+        CHECK(std::abs(before - after) <= 1);
+        CHECK(before >= 5);
+        // The result's box shows under the mouse: the arrow keeps clear of it too.
+        CHECK(arrowEnd <= result.getX());
+    }
+    // The pair still takes the Settings tab's 184 px, and "pairs" ends them.
+    CHECK(tuning.idealWidth() == 184);
+    CHECK(pairs.getRight() == 184);
+    checkParts(tuning, 5);
 }
 
 TEST_CASE("rows: the compact key reading shows whole on one line or two", "[deck][editor][tabs]")
@@ -1075,6 +1229,19 @@ namespace
         return "'" + part.getComponentID().toStdString() + "' at " + inWindow(editor, part).toString().toStdString();
     }
 
+    // Whether a part lies in the body. A number that reads as text (the Speed tab's left tempo and its readings) has
+    // its first digit on the left margin, and its box, which shows only under the mouse, reaches Editor::kNumberHang
+    // px into the margin; the tempo's label starts with its box. Those three may start that much before the body, and
+    // no further ("tabs: every tab keeps to one left edge and one right edge" has their words on the margin).
+    bool inBody(const Editor& editor, const juce::Component& part)
+    {
+        juce::Rectangle<int> at = inWindow(editor, part);
+        const juce::String id = part.getComponentID();
+        if (id == "bpm.left" || id == "bpm.leftLabel" || id == "readings")
+            at = at.withTrimmedLeft(std::min(Editor::kNumberHang, at.getWidth()));
+        return editor.bodyArea().contains(at);
+    }
+
     // A press of the left button on a component, at a place in it.
     juce::MouseEvent pressAt(juce::Component& c, juce::Point<int> at)
     {
@@ -1099,6 +1266,16 @@ namespace
         const juce::File folder(SPOOL_DECK_SNAPSHOT_DIR);
         folder.createDirectory();
         return folder;
+    }
+
+    // The folder the Print tab's last line names in the pictures: a short one that is the same on every machine, so a
+    // picture does not carry the path of the build it was made in. The panel shows a folder's whole path (cut in its
+    // middle when it is long) and has no shorter form of it, so the line is given a folder to name, not one to use:
+    // nothing is written to it, and the prints the pictures show are files in the test's own folders. A picture of
+    // what the line says of a real folder (its size, a print a crash left in it) keeps that folder.
+    juce::File pictureFolder()
+    {
+        return juce::File("C:\\Prints\\beat");
     }
 
     // The window drawn offscreen with JUCE's software renderer: <build>/snapshots/tabs-<name>-<scale>.png.
@@ -1228,7 +1405,7 @@ TEST_CASE("tabs: every control has exactly one home", "[deck][editor][tabs]")
             CHECK(onShow(*editor, *part));
             INFO("at " << inWindow(*editor, *part).toString().toStdString() << " in the body "
                        << editor->bodyArea().toString().toStdString());
-            CHECK(editor->bodyArea().contains(inWindow(*editor, *part)));
+            CHECK(inBody(*editor, *part));
             for (const Tab other : kTabs)
                 if (other != tab)
                     CHECK(withId(editor->controlsOn(other), id) == nullptr);
@@ -1241,7 +1418,7 @@ TEST_CASE("tabs: every control has exactly one home", "[deck][editor][tabs]")
             if (!onShow(*editor, *part))
                 continue;
             INFO(nameOf(tab) << ": " << describe(*editor, *part));
-            CHECK(editor->bodyArea().contains(inWindow(*editor, *part)));
+            CHECK(inBody(*editor, *part));
         }
         for (const Tab other : kTabs)
         {
@@ -1354,7 +1531,7 @@ TEST_CASE("tabs: no two controls on a tab overlap", "[deck][editor][tabs]")
             for (std::size_t i = 0; i < shown.size(); ++i)
             {
                 INFO(describe(*editor, *shown[i]));
-                CHECK(editor->bodyArea().contains(inWindow(*editor, *shown[i])));
+                CHECK(inBody(*editor, *shown[i]));
                 for (std::size_t j = i + 1; j < shown.size(); ++j)
                 {
                     INFO("and " << describe(*editor, *shown[j]));
@@ -1747,6 +1924,7 @@ TEST_CASE("footer: every warning and note shows whole on every tab", "[deck][edi
     head.playing = false;
     deck.prepare(head);
     auto editor = deck.openEditor();
+    editor->printPanel().setFolderForDisplay(pictureFolder());
 
     const view::Inputs in = crowdedTape();
     const view::View v = view::makeView(in);
@@ -1837,6 +2015,7 @@ TEST_CASE("footer: every warning and note shows whole on every tab", "[deck][edi
 
         editor->showInputs(in);
         snapshot(*editor, juce::String("03-everything-at-once-") + nameOf(tab));
+        snapshot(*editor, juce::String("03-everything-at-once-") + nameOf(tab), 1.5f);
     }
 }
 
@@ -1922,6 +2101,7 @@ TEST_CASE("footer: PRINT INCOMPLETE shows on every tab", "[deck][editor][tabs]")
     head.playing = false;
     deck.prepare(head);
     auto editor = deck.openEditor();
+    editor->printPanel().setFolderForDisplay(pictureFolder());
 
     const view::Inputs calm = tapeLoop();
     view::Inputs in = calm;
@@ -2025,6 +2205,7 @@ TEST_CASE("footer: PRINT INCOMPLETE shows on every tab", "[deck][editor][tabs]")
         };
         CHECK(redPixels(lineInWindow) > 40);
         snapshot(*editor, juce::String("15-print-incomplete-") + nameOf(tab));
+        snapshot(*editor, juce::String("15-print-incomplete-") + nameOf(tab), 1.5f);
         editor->showInputs(calm);
         CHECK(redPixels(footer.getBounds()) == 0);
     }
@@ -2232,6 +2413,7 @@ TEST_CASE("speed tab: the hint and the tempo note show whole", "[deck][editor][t
     REQUIRE(editor->currentView().rightLabel == "RESULT");
     checkLabels();
     snapshot(*editor, "04-no-host-tempo-step-hint-speed");
+    snapshot(*editor, "04-no-host-tempo-step-hint-speed", 1.5f);
 
     // Shorter numbers (the manual tempo typed as 64, another step): the note and the hint keep their places, though
     // the large number and "BPM" after it end further left.
@@ -2262,6 +2444,7 @@ TEST_CASE("speed tab: the hint and the tempo note show whole", "[deck][editor][t
     checkBoth();
     checkLabels();
     snapshot(*editor, "05-no-host-tempo-new-tempo-speed");
+    snapshot(*editor, "05-no-host-tempo-new-tempo-speed", 1.5f);
 }
 
 TEST_CASE("speed tab: the key's advice shows whole", "[deck][editor][tabs]")
@@ -2993,6 +3176,28 @@ namespace
         e.peak = 0.69;
     }
 
+    // The room the panel's list has: from its top down to 8 px over the pre-fader line.
+    int listRoom(PrintPanel& panel)
+    {
+        return printPart(panel, "preFader").getY() - 8 - printPart(panel, "tiles").getY();
+    }
+
+    // The list's window in its room: the whole room while the tiles fit it; otherwise as high as the tiles that fit
+    // the room whole (74 px each, 6 px apart), and not there when not one does.
+    void checkListWindow(PrintPanel& panel)
+    {
+        const int pitch = PrintTile::kHeight + 6;
+        const int room = listRoom(panel);
+        const int height = printPart(panel, "tiles").getHeight();
+        const int content = panel.tileCount() > 0 ? panel.tileCount() * pitch - 6 : 0;
+        INFO("the list's window is " << height << " px high in a room of " << room << ", its " << panel.tileCount() << " tiles "
+                                     << content);
+        if (content <= room)
+            CHECK(height == room);
+        else
+            CHECK(height == std::max(0, (room + 6) / pitch * pitch - 6));
+    }
+
     // The parts of a component that show, each named, inside it, and none over another.
     void checkBesideEachOther(juce::Component& parent)
     {
@@ -3106,7 +3311,8 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
         CHECK(at("print").getRight() >= zone.getRight() - 16);
         int next = zone.getBottom();
 
-        // The key line, 18 px, and the tempos line, 16 px: there with a file, and taking no room without one.
+        // The key line, 18 px, and the tempos line, 16 px: there with a file that is analysed, and taking no room
+        // without one.
         if (fileLoaded)
         {
             const int keyTop = at("key").getY();
@@ -3150,18 +3356,18 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
             CHECK(at("message").getX() >= at("cancel").getRight());
         }
 
-        // The tiles take what is left, margin to margin, down to the last two lines of 16 px at the panel's bottom:
-        // the pre-fader line, then the folder with what a crash left in it at its right.
+        // The tiles have what is left, margin to margin, down to 8 px over the last two lines of 16 px at the panel's
+        // bottom: the pre-fader line, then the folder with what a crash left in it at its right. That room is 40 px
+        // at the least; the list's window in it is as high as the tiles that fit it whole.
         const juce::Rectangle<int> tiles = at("tiles");
         CHECK(tiles.getX() == 0);
         CHECK(tiles.getWidth() == kTabWidth);
         CHECK(tiles.getY() >= printAtTop + 28);
         CHECK(tiles.getY() <= printAtTop + 28 + 8);
-        CHECK(tiles.getHeight() >= 40);
-        // 6 to 8 px between the list and the line under it, and the folder's line 4 px over the panel's bottom (where
-        // the footer's line is).
-        CHECK(at("preFader").getY() >= tiles.getBottom() + 6);
-        CHECK(at("preFader").getY() <= tiles.getBottom() + 8);
+        CHECK(listRoom(panel) >= 40);
+        checkListWindow(panel);
+        // The folder's line is 4 px over the panel's bottom (where the footer's line is).
+        CHECK(at("preFader").getY() >= tiles.getBottom() + 8);
         CHECK(at("preFader").getHeight() == 16);
         CHECK(at("preFader").getX() == 0);
         CHECK(at("folder").getHeight() == 16);
@@ -3212,7 +3418,15 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
     // PRINT waits while a print runs; Browse does not.
     CHECK_FALSE(printPart(panel, "print").isEnabled());
     CHECK(printPart(panel, "browse").isEnabled());
+    // Pictured twice: with what a crash left in the folder, which is the test's own folder; and, as the other
+    // pictures of this tab, with the folder the pictures name.
+    snapshot(*editor, "09-print-leftover-in-folder-print");
+    snapshot(*editor, "09-print-leftover-in-folder-print", 1.5f);
+    panel.setFolderForDisplay(pictureFolder());
+    editor->showInputs(in);
+    CHECK(printLabel(panel, "partials").getText().isEmpty());
     snapshot(*editor, "09-print-file-loaded-printing-print");
+    snapshot(*editor, "09-print-file-loaded-printing-print", 1.5f);
 
     // The longest sentence (not armed, with a speed) shows whole too, beside a project name of the longest kind.
     view::Inputs longest = in;
@@ -3227,8 +3441,11 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
     CHECK(at("project").getWidth() == 150);
     checkRows(inTab.getHeight(), true, true);
     snapshot(*editor, "09-print-longest-sentence-print");
+    snapshot(*editor, "09-print-longest-sentence-print", 1.5f);
     checkRows(PrintPanel::kMinHeight, true, true);
+    panel.setFolderForDisplay(folder);
     editor->showInputs(in);
+    CHECK(printLabel(panel, "partials").getText().isNotEmpty());
 
     // The project's field is as wide as its name, and at its widest while the name is typed, so a long name can be
     // read as it is typed. The rows fit then too.
@@ -3288,8 +3505,9 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
     CHECK(printLabel(panel, "message").getText().isEmpty());
 
     // A file dropped on the panel: the Print service reads it on its own thread, and the panel then shows its line
-    // in the zone, with the file's path in the tooltip, makes room for its key and tempos lines, and lets PRINT be
-    // pressed.
+    // in the zone, with the file's path in the tooltip, and lets PRINT be pressed. Its key and tempos lines wait for
+    // its analysis (the processor's timer starts it, and no timer runs here): until they say something they take no
+    // room, and the list keeps it.
     panel.setBounds(inTab);
     const int tilesTopWithoutFile = at("tiles").getY();
     const juce::File dropped = work.getChildFile("dropped tone.wav");
@@ -3309,9 +3527,11 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
     CHECK(panel.dropZone().contains(at("source")));
     CHECK(printPart(panel, "print").isEnabled());
     CHECK_FALSE(shows(printPart(panel, "cancel")));
-    CHECK(shows(printPart(panel, "key")));
-    CHECK(shows(printPart(panel, "tempos")));
-    CHECK(at("tiles").getY() == tilesTopWithoutFile + 18 + 16 + 4);
+    REQUIRE(editor->currentView().printKey.empty());
+    REQUIRE(editor->currentView().printTempos.empty());
+    CHECK_FALSE(shows(printPart(panel, "key")));
+    CHECK_FALSE(shows(printPart(panel, "tempos")));
+    CHECK(at("tiles").getY() == tilesTopWithoutFile);
     CHECK(panel.tileCount() == 0);
     checkBesideEachOther(panel);
 
@@ -3341,7 +3561,7 @@ TEST_CASE("print tab: six prints scroll and the newest is first", "[deck][editor
     // Nothing printed and no export yet: no tile.
     const juce::File folder = test::deck::freshDirectory("print-tab-six").getChildFile("beat");
     REQUIRE(folder.createDirectory().wasOk());
-    panel.setFolderForDisplay(folder);
+    panel.setFolderForDisplay(pictureFolder());
     view::Inputs in = printInputs();
     editor->showInputs(in);
     CHECK(panel.tileCount() == 0);
@@ -3468,9 +3688,16 @@ TEST_CASE("print tab: six prints scroll and the newest is first", "[deck][editor
     CHECK(tiles[6]->getBottom() <= view.getViewPositionY() + view.getViewHeight());
     CHECK(tiles[6]->getY() >= view.getViewPositionY());
     snapshot(*editor, "10-print-six-prints-scrolled-print");
+    snapshot(*editor, "10-print-six-prints-scrolled-print", 1.5f);
     view.setViewPosition(0, 0);
     snapshot(*editor, "10-print-six-prints-print");
     snapshot(*editor, "10-print-six-prints-print", 1.5f);
+    // The print the 24-bit rule was applied to (8.8: "24-bit would clip by 2.3 dB"), brought into the window.
+    view.setViewPosition(0, tiles[4]->getY());
+    CHECK(view.getViewArea().contains(tiles[4]->getBounds()));
+    snapshot(*editor, "10-print-six-prints-clip-note-print");
+    snapshot(*editor, "10-print-six-prints-clip-note-print", 1.5f);
+    view.setViewPosition(0, 0);
 
     // The same list while nothing else changes: where the user scrolled it stays.
     view.setViewPosition(0, 30);
@@ -3583,11 +3810,12 @@ TEST_CASE("print tab: six prints scroll and the newest is first", "[deck][editor
     CHECK(panel.exportTileText() == all.joinIntoString("\n"));
     CHECK(panel.exportTileText().contains("PRINT INCOMPLETE: 1.71 s missing at bar 9"));
     snapshot(*editor, "11-print-incomplete-and-jobs-print");
+    snapshot(*editor, "11-print-incomplete-and-jobs-print", 1.5f);
 
     // The incomplete print is a file all the same once the folder is read again: marked as it was, and there to
     // drag, show and copy, with its notes after the buttons, on two lines where one is too short for them.
     REQUIRE(incomplete.exportPrint.file.replaceWithText("an incomplete print"));
-    panel.setFolderForDisplay(folder);
+    panel.setFolderForDisplay(pictureFolder());  // the panel looks at its prints again
     editor->showInputs(incomplete);
     tiles = tilesOf(panel);
     REQUIRE(tiles.size() == 7);
@@ -3608,6 +3836,7 @@ TEST_CASE("print tab: six prints scroll and the newest is first", "[deck][editor
         CHECK(marked.getHeight() == tiles[1]->getHeight());
     }
     snapshot(*editor, "11-print-incomplete-on-disk-print");
+    snapshot(*editor, "11-print-incomplete-on-disk-print", 1.5f);
 
     // While an export is being captured there is nothing to drag yet, even with its provisional file on disk: that
     // file is written again if the export goes on.
@@ -3771,6 +4000,7 @@ TEST_CASE("print tab: a 120-character name is elided and whole in the tooltip", 
         CHECK(tileLabel(*tiles[0], "name").getText() == "PRINT INCOMPLETE: 0.42 s missing at bar 17");
         CHECK(panel.exportTileText().contains(whole));
         snapshot(*editor, "13-print-long-name-incomplete-print");
+        snapshot(*editor, "13-print-long-name-incomplete-print", 1.5f);
         editor->showInputs(in);
         tiles = tilesOf(panel);
         REQUIRE(tiles.size() == 2);
@@ -3962,6 +4192,7 @@ TEST_CASE("print tab: the role and the format live on Settings and still work", 
     CHECK_FALSE(editor->questionBox().isAsking());
     CHECK(format.getButtonText() == panel.formatText());
     snapshot(*editor, "14-settings-print-row-settings");
+    snapshot(*editor, "14-settings-print-row-settings", 1.5f);
 
     // The window closed and opened again: the two are on Settings again, once each.
     editor.reset();
@@ -4107,13 +4338,16 @@ TEST_CASE("footer: in everyday states nothing a tab shows is under it", "[deck][
     panel.showService(noFile);
     editor->showInputs(tapeLoop());
     REQUIRE(footer.getHeight() == StatusFooter::kNormalHeight);
-    const int listAtRestNoFile = printPart(panel, "tiles").getHeight();
+    const int roomAtRestNoFile = listRoom(panel);
     panel.showService(withFile);
     editor->showInputs(withAnalysis(tapeLoop()));
     REQUIRE(footer.getHeight() == StatusFooter::kNormalHeight);
     const juce::Rectangle<int> panelAtRest = panel.getBounds();
+    const int roomAtRest = listRoom(panel);
     const int listAtRest = printPart(panel, "tiles").getHeight();
-    CHECK(listAtRest < listAtRestNoFile);
+    CHECK(roomAtRest < roomAtRestNoFile);
+    CHECK(listAtRest >= PrintTile::kHeight);
+    checkListWindow(panel);
     CHECK(inWindow(*editor, printPart(panel, "folder")).getBottom() == footer.getY() - 4);
 
     int tallest = 0;
@@ -4146,8 +4380,8 @@ TEST_CASE("footer: in everyday states nothing a tab shows is under it", "[deck][
 
                 if (tab != Tab::Print)
                     continue;
-                // Print: the last two lines are in view, whole, 4 px over the footer's line; the list keeps a window
-                // over them; the panel itself has not moved.
+                // Print: the last two lines are in view, whole, 4 px over the footer's line; the list keeps a room
+                // over them, with the tiles that fit it whole; the panel itself has not moved.
                 const auto at = [&](const char* id) { return inWindow(*editor, printPart(panel, id)); };
                 for (const char* id : {"preFader", "folder", "partials"})
                 {
@@ -4163,10 +4397,10 @@ TEST_CASE("footer: in everyday states nothing a tab shows is under it", "[deck][
                 CHECK(at("folder").getBottom() == top - 4);
                 CHECK(at("partials").getBottom() == top - 4);
                 CHECK(at("folder").getY() == at("preFader").getBottom());
-                CHECK(at("tiles").getHeight() >= 40);
-                CHECK(at("tiles").getHeight() < (fileLoaded ? listAtRest : listAtRestNoFile));
-                CHECK(at("preFader").getY() >= at("tiles").getBottom() + 6);
-                CHECK(at("preFader").getY() <= at("tiles").getBottom() + 8);
+                CHECK(listRoom(panel) >= 40);
+                CHECK(listRoom(panel) < (fileLoaded ? roomAtRest : roomAtRestNoFile));
+                checkListWindow(panel);
+                CHECK(at("preFader").getY() >= at("tiles").getBottom() + 8);
                 CHECK(shows(printPart(panel, "key")) == fileLoaded);
                 CHECK(panel.getBounds() == panelAtRest);
                 checkBesideEachOther(panel);
@@ -4177,13 +4411,17 @@ TEST_CASE("footer: in everyday states nothing a tab shows is under it", "[deck][
     // The tallest of them, drawn, on Print with a file and on Settings.
     editor->selectTab(Tab::Print);
     panel.showService(withFile);
+    panel.setFolderForDisplay(pictureFolder());
     editor->showInputs(withAnalysis(states[5].in));
     snapshot(*editor, "17-tape-stopped-standing-warning-print");
     snapshot(*editor, "17-tape-stopped-standing-warning-print", 1.5f);
     editor->selectTab(Tab::Settings);
     snapshot(*editor, "17-tape-stopped-standing-warning-settings");
+    snapshot(*editor, "17-tape-stopped-standing-warning-settings", 1.5f);
     editor->selectTab(Tab::Speed);
     snapshot(*editor, "17-tape-stopped-standing-warning-speed");
+    snapshot(*editor, "17-tape-stopped-standing-warning-speed", 1.5f);
+    panel.setFolderForDisplay(folder);
 
     // The footer back to its status row: the list has its room again.
     editor->selectTab(Tab::Print);
@@ -4353,6 +4591,601 @@ TEST_CASE("settings tab: the rows keep to one grid and no text is squeezed", "[d
 }
 
 //==================================================================================================
+// One left edge and one right edge on every tab; whole tiles in the Print tab's list; rows a tall footer cannot
+// leave whole.
+
+namespace
+{
+    // Where a label's text starts, in the window.
+    int textLeft(const Editor& editor, const juce::Label& label)
+    {
+        return inWindow(editor, label).getX() + label.getBorderSize().getLeft();
+    }
+
+    // The part of the window that is in front at a point, and so takes a press there: the last of its children that
+    // shows there. (A test's window is never made visible, so Component::getComponentAt finds nothing in it.)
+    juce::Component* inFrontAt(Editor& editor, juce::Point<int> at)
+    {
+        for (int i = editor.getNumChildComponents(); --i >= 0;)
+        {
+            juce::Component* child = editor.getChildComponent(i);
+            if (child->isVisible() && child->getBounds().contains(at) && child->hitTest(at.x - child->getX(), at.y - child->getY()))
+                return child;
+        }
+        return nullptr;
+    }
+
+    // A heading: a caption in upper case and slate ("LOOP", "FL IS AT"). A unit ("s", "%") is not one.
+    bool isHeading(const juce::Component& part)
+    {
+        const auto* caption = dynamic_cast<const common::ui::Caption*>(&part);
+        return caption != nullptr && caption->getText().isNotEmpty() && caption->getText() == caption->getText().toUpperCase()
+               && caption->findColour(juce::Label::textColourId) == common::ui::tokens::slate;
+    }
+}
+
+TEST_CASE("tabs: every tab keeps to one left edge and one right edge", "[deck][editor][tabs]")
+{
+    // "Simply organized": whatever a tab writes, heads or outlines starts on the window's left margin, where the
+    // wordmark and the footer start, and what reaches the right ends on the right margin, where the mode pills and
+    // the footer's line end. The controls after the headings of Live and Settings are a column of their own, at one
+    // place on both tabs. A ruler's line is inset by half its thumb and no more, so the thumb's square stops on the
+    // margin, and the ruler's heading and end labels stand on the margins. What is written inside the drop zone and
+    // inside a tile starts 14 px in.
+    using Status = PrintService::PrintResult::Status;
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    const test::deck::LogFolder logs("tabs-edges-logs");
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    PrintPanel& panel = editor->printPanel();
+    StatusFooter& footer = editor->footer();
+    const int left = kMargin;
+    const int right = 720 - kMargin;
+    const int controls = kMargin + 84;
+    const int inside = 14;
+    const auto leftOf = [&](const juce::Component& part) { return inWindow(*editor, part).getX(); };
+    const auto rightOf = [&](const juce::Component& part) { return inWindow(*editor, part).getRight(); };
+    // Where a text starts; it is set from its left.
+    const auto text = [&](const juce::Label& label) {
+        INFO("'" << label.getText().toStdString() << "' at " << inWindow(*editor, label).toString().toStdString());
+        CHECK(label.getJustificationType().testFlags(juce::Justification::left));
+        return textLeft(*editor, label);
+    };
+
+    const juce::File folder = test::deck::freshDirectory("tabs-edges").getChildFile("beat");
+    REQUIRE(folder.createDirectory().wasOk());
+    const juce::File printed = folder.getChildFile("beat 2026-12-13 0900 [140-150bpm +119c Am 8A].wav");
+    REQUIRE(printed.replaceWithText("a print"));
+    panel.setFolderForDisplay(folder);
+    PrintPanel::ServiceState withFile;
+    withFile.source = loadedFile(folder.getSiblingFile("beat export.wav"));
+    withFile.results = {printJob(Status::Done, 150.0, printed)};
+
+    struct State
+    {
+        const char* name;
+        view::Inputs in;
+    };
+    for (const State& state : {State{"THRU as a new instance", thruAt(140.0)}, State{"TAPE LOOP", tapeLoop()}})
+    {
+        INFO(state.name);
+        panel.showService({});
+        editor->showInputs(state.in);
+
+        // ---- the top bar and the footer ----
+        juce::Component* mode = withId(editor->controlsAlways(), "mode");
+        REQUIRE(mode != nullptr);
+        CHECK(rightOf(*mode) == right);
+        const juce::Label& firstWords = footer.badgeLabel().getText().isNotEmpty() ? footer.badgeLabel() : footer.detailLabel();
+        CHECK(text(firstWords) == left);
+        {
+            // The footer's line: its top row, lighter than the ground, from margin to margin.
+            const juce::Image image = footer.createComponentSnapshot(footer.getLocalBounds(), true, 1.0f, juce::SoftwareImageType{});
+            const auto lit = [&image](int column) {
+                return image.getPixelAt(column, 0).getGreen() > image.getPixelAt(column, 3).getGreen() + 20;
+            };
+            CHECK(lit(left));
+            CHECK_FALSE(lit(left - 1));
+            CHECK(lit(right - 1));
+            CHECK_FALSE(lit(right));
+        }
+
+        // ---- Speed ----
+        {
+            INFO("Speed");
+            editor->selectTab(Tab::Speed);
+            CHECK(text(labelOn(*editor, Tab::Speed, "bpm.leftLabel")) == left);
+            CHECK(text(boxOf(partOn(*editor, Tab::Speed, "bpm.left"))) == left);
+            auto& readings = dynamic_cast<TotalRow&>(partOn(*editor, Tab::Speed, "readings"));
+            CHECK(text(boxOf(*readings.getChildComponent(2))) == left);
+            auto& ruler = dynamic_cast<FaderRow&>(partOn(*editor, Tab::Speed, "fader"));
+            CHECK(leftOf(ruler.fader) == left);
+            CHECK(rightOf(ruler.fader) == right);
+            CHECK(ruler.fader.trackArea().getX() == 6.0f);
+            CHECK(ruler.fader.trackArea().getRight() == static_cast<float>(ruler.fader.getWidth()) - 6.0f);
+            const int labelsTop = juce::roundToInt(ruler.fader.lineY()) + 12;
+            const juce::Range<int> endLabels = inkColumns(ruler.fader, labelsTop, labelsTop + 14);
+            INFO("the ruler's labels from " << endLabels.getStart() << " to " << endLabels.getEnd());
+            CHECK(endLabels.getStart() <= 2);
+            CHECK(endLabels.getEnd() >= ruler.fader.getWidth() - 2);
+            if (ruler.side.getText().isNotEmpty())
+                CHECK(text(ruler.side) == left);
+            CHECK(leftOf(editor->armOnSpeed()) == left);
+            CHECK(rightOf(partOn(*editor, Tab::Speed, "key")) == right);
+            CHECK(rightOf(partOn(*editor, Tab::Speed, "key.advice")) == right);
+            CHECK(rightOf(partOn(*editor, Tab::Speed, "arm.sentence")) == right);
+            CHECK(rightOf(editor->hintLabel()) == right);
+        }
+
+        // ---- Live ----
+        {
+            INFO("Live");
+            editor->selectTab(Tab::Live);
+            CorridorMeter& meter = editor->corridorMeter();
+            CHECK(leftOf(meter) == left);
+            CHECK(rightOf(meter) == right);
+            CHECK(meter.barArea().getX() == 6.0f);
+            CHECK(meter.barArea().getRight() == static_cast<float>(meter.getWidth()) - 6.0f);
+            if (meter.content().tape)
+            {
+                // NEWEST INPUT over the ruler, and the ruler's first and last labels under it.
+                const juce::Range<int> heading = inkColumns(meter, 0, 12);
+                const int labelsTop = juce::roundToInt(CorridorMeter::kLineY) + 13;
+                const juce::Range<int> endLabels = inkColumns(meter, labelsTop, labelsTop + 13);
+                INFO("the meter's heading from " << heading.getStart() << ", its labels from " << endLabels.getStart() << " to "
+                                                 << endLabels.getEnd());
+                CHECK_FALSE(heading.isEmpty());
+                CHECK(heading.getStart() <= 2);
+                CHECK(endLabels.getStart() <= 2);
+                CHECK(endLabels.getEnd() >= meter.getWidth() - 2);
+            }
+            else
+            {
+                // THRU's one line.
+                const juce::Range<int> line = inkColumns(meter, 0, meter.getHeight());
+                CHECK_FALSE(line.isEmpty());
+                CHECK(line.getStart() <= 2);
+            }
+            int headings = 0;
+            for (auto* part : editor->controlsOn(Tab::Live))
+                if (isHeading(*part))
+                {
+                    CHECK(text(dynamic_cast<juce::Label&>(*part)) == left);
+                    ++headings;
+                }
+            CHECK(headings == 4);
+            for (const char* id : {"lookahead", "loop", "reprime", "gesture.stop", "live.note"})
+            {
+                INFO(id);
+                CHECK(leftOf(partOn(*editor, Tab::Live, id)) == controls);
+            }
+            CHECK(rightOf(partOn(*editor, Tab::Live, "gesture.return")) == right);
+            CHECK(rightOf(partOn(*editor, Tab::Live, "lookahead.note")) == right);
+        }
+
+        // ---- Print, without a file and with one: its key, its tempos and a print ----
+        {
+            INFO("Print");
+            editor->selectTab(Tab::Print);
+            const auto in = [&panel](const char* id) -> juce::Component& { return printPart(panel, id); };
+            CHECK(leftOf(in("arm")) == left);
+            CHECK(leftOf(panel) + panel.dropZone().getX() == left);
+            CHECK(leftOf(panel) + panel.dropZone().getRight() == right);
+            CHECK(text(printLabel(panel, "drop.text")) == left + inside);
+            CHECK(text(printLabel(panel, "printAt")) == left);
+            CHECK(leftOf(in("tiles")) == left);
+            CHECK(rightOf(in("tiles")) == right);
+            CHECK(text(printLabel(panel, "preFader")) == left);
+            CHECK(text(printLabel(panel, "folder")) == left);
+            CHECK(rightOf(in("project")) == right);
+
+            panel.showService(withFile);
+            view::Inputs analysed = state.in;
+            analysed.printAnalysis = printInputs().printAnalysis;
+            editor->showInputs(analysed);
+            REQUIRE(shows(in("key")));
+            REQUIRE(shows(in("tempos")));
+            CHECK(text(printLabel(panel, "key")) == left);
+            CHECK(text(printLabel(panel, "tempos")) == left);
+            CHECK(text(printLabel(panel, "source")) == left + inside);
+            const auto tiles = tilesOf(panel);
+            REQUIRE(tiles.size() == 1);
+            CHECK(leftOf(*tiles[0]) == left);
+            CHECK(rightOf(*tiles[0]) == right);
+            CHECK(text(tileLabel(*tiles[0], "name")) == left + inside);
+            CHECK(text(tileLabel(*tiles[0], "detail")) == left + inside);
+            CHECK(leftOf(tilePart(*tiles[0], "drag")) == left + inside);
+            panel.showService({});
+            editor->showInputs(state.in);
+        }
+
+        // ---- Settings: two columns of headings, each with its column of controls ----
+        {
+            INFO("Settings");
+            editor->selectTab(Tab::Settings);
+            const int rightColumn = kMargin + 372 + 24;
+            const auto on = [&](const char* id) -> juce::Component& { return partOn(*editor, Tab::Settings, id); };
+            int inLeft = 0;
+            int inRight = 0;
+            for (auto* part : editor->controlsOn(Tab::Settings))
+                if (isHeading(*part) && part->getWidth() == 84)
+                {
+                    const int at = text(dynamic_cast<juce::Label&>(*part));
+                    CHECK((at == left || at == rightColumn));
+                    (at == left ? inLeft : inRight) += 1;
+                }
+            CHECK(inLeft == 8);
+            CHECK(inRight == 6);
+            for (const char* id : {"tempoRef", "source.equalsHost", "placement.buttons", "notation", "trim", "ranges", "print.role"})
+            {
+                INFO(id);
+                CHECK(leftOf(on(id)) == controls);
+            }
+            CHECK(leftOf(dynamic_cast<common::ui::SnapRow&>(on("snap")).snap) == controls);
+            for (const char* id : {"tuning.hz", "tuning.key", "ring", "restoreTape", "lookahead.report"})
+            {
+                INFO(id);
+                CHECK(leftOf(on(id)) == rightColumn + 84);
+            }
+            CHECK(text(labelOn(*editor, Tab::Settings, "outputPeak")) == rightColumn + 84);
+            CHECK(rightOf(*dynamic_cast<TotalRow&>(on("tuning.hz")).getChildComponent(13)) == right);  // "pairs"
+            CHECK(rightOf(on("latency")) == right);
+            CHECK(rightOf(on("version")) == right);
+        }
+    }
+
+    // The warnings and the sticky notes start on the left margin; a note's button and the resume button end on the
+    // right margin.
+    editor->showInputs(crowdedTape());
+    LinesView& notes = footer.notesView();
+    REQUIRE(notes.placedAreas().size() == 7);
+    REQUIRE(notes.dismissAreas().size() == 4);
+    for (const auto& area : notes.placedAreas())
+        CHECK(leftOf(notes) + area.getX() == left);
+    for (const auto& area : notes.dismissAreas())
+        CHECK(leftOf(notes) + area.getRight() == right);
+    editor->showInputs(reopened());
+    juce::Component* resume = withId(editor->controlsAlways(), "resume");
+    REQUIRE(resume != nullptr);
+    REQUIRE(onShow(*editor, *resume));
+    CHECK(rightOf(*resume) == right);
+}
+
+TEST_CASE("print tab: the list ends on a whole tile and the file's lines take room only while they say something",
+          "[deck][editor][tabs]")
+{
+    // A tile is shown whole or not at all: the list's window is as high as the tiles that fit it, and a window with
+    // no room for one tile is not there. The key's and the tempos' lines are the loaded file's analysis: without it
+    // they take no room, and the list has it.
+    using Status = PrintService::PrintResult::Status;
+    using Analysis = AnalysisService::FileResult::State;
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    const test::deck::LogFolder logs("print-tab-whole-logs");
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    editor->selectTab(Tab::Print);
+    PrintPanel& panel = editor->printPanel();
+    StatusFooter& footer = editor->footer();
+    juce::Viewport& view = panel.tilesView();
+    juce::Component* list = view.getViewedComponent();
+    REQUIRE(list != nullptr);
+
+    const juce::File folder = test::deck::freshDirectory("print-tab-whole").getChildFile("beat");
+    REQUIRE(folder.createDirectory().wasOk());
+    panel.setFolderForDisplay(folder);
+    PrintPanel::ServiceState six;
+    six.source = loadedFile(folder.getSiblingFile("beat export.wav"));
+    for (const double bpm : {150.0, 145.0, 135.0, 130.0, 120.0, 110.0})
+    {
+        const juce::File file = folder.getChildFile("beat 2026-12-13 0900 [140-" + juce::String(juce::roundToInt(bpm)) + "bpm Am 8A].wav");
+        REQUIRE(file.replaceWithText("a print"));
+        six.results.push_back(printJob(Status::Done, bpm, file));
+    }
+    const auto at = [&panel](const char* id) { return printPart(panel, id).getBounds(); };
+    const int pitch = PrintTile::kHeight + 6;  // a tile and the gap under it
+    // Every tile is whole in the list's window or not in it at all; the number that are in it.
+    const auto wholeTiles = [&] {
+        const juce::Rectangle<int> window = view.getViewArea();
+        int whole = 0;
+        for (auto* tile : tilesOf(panel))
+        {
+            INFO("the tile at " << tile->getBounds().toString().toStdString() << " in the window " << window.toString().toStdString());
+            const bool inWindowWhole = shows(view) && window.contains(tile->getBounds());
+            CHECK((inWindowWhole || !shows(view) || !window.intersects(tile->getBounds())));
+            whole += inWindowWhole ? 1 : 0;
+        }
+        return whole;
+    };
+
+    // A file with its key and its tempos, six prints, the footer at its status row.
+    panel.showService(six);
+    const view::Inputs analysed = printInputs();
+    editor->showInputs(analysed);
+    REQUIRE(footer.getHeight() == StatusFooter::kNormalHeight);
+    REQUIRE(panel.tileCount() == 6);
+    REQUIRE(shows(printPart(panel, "key")));
+    REQUIRE(shows(printPart(panel, "tempos")));
+    CHECK(shows(view));
+    CHECK(view.getHeight() >= PrintTile::kHeight);
+    CHECK((view.getHeight() + 6) % pitch == 0);
+    const int wholeWithLines = wholeTiles();
+    CHECK(wholeWithLines == (view.getHeight() + 6) / pitch);
+    CHECK(wholeWithLines >= 1);
+    CHECK(view.canScrollVertically());
+    CHECK(at("tiles").getY() == at("printAt").getBottom() + 6);
+    CHECK(at("preFader").getY() >= at("tiles").getBottom() + 8);
+    const int topWithLines = at("tiles").getY();
+    // Scrolled to its end, the oldest print is whole at the window's bottom.
+    view.setViewPosition(0, list->getHeight());
+    CHECK(tilesOf(panel).back()->getBottom() == view.getViewArea().getBottom());
+    CHECK(wholeTiles() == wholeWithLines);
+    view.setViewPosition(0, 0);
+    // A notch of the wheel moves the list by one tile, so the tiles in its window stay whole; from a place between
+    // two tiles (the scroll bar was dragged there) it goes to the next tile's top that way. At an end it stays.
+    {
+        const auto notch = [&view](float deltaY) {
+            juce::MouseWheelDetails wheel;
+            wheel.deltaX = 0.0f;
+            wheel.deltaY = deltaY;
+            wheel.isReversed = false;
+            wheel.isSmooth = false;
+            wheel.isInertial = false;
+            view.mouseWheelMove(pressAt(view, view.getLocalBounds().getCentre()), wheel);
+            return view.getViewPositionY();
+        };
+        CHECK(notch(-0.25f) == pitch);
+        CHECK(wholeTiles() == wholeWithLines);
+        CHECK(notch(-0.25f) == 2 * pitch);
+        CHECK(notch(0.25f) == pitch);
+        view.setViewPosition(0, pitch + 30);
+        CHECK(notch(-0.25f) == 2 * pitch);
+        view.setViewPosition(0, pitch + 30);
+        CHECK(notch(0.25f) == pitch);
+        CHECK(notch(0.25f) == 0);
+        CHECK(notch(0.25f) == 0);
+        view.setViewPosition(0, list->getHeight());
+        const int end = view.getViewPositionY();
+        CHECK(end % pitch == 0);
+        CHECK(notch(-0.25f) == end);
+        // A touchpad's fine scrolling moves it freely, as any list.
+        juce::MouseWheelDetails fine;
+        fine.deltaX = 0.0f;
+        fine.deltaY = 0.02f;
+        fine.isReversed = false;
+        fine.isSmooth = true;
+        fine.isInertial = false;
+        view.mouseWheelMove(pressAt(view, view.getLocalBounds().getCentre()), fine);
+        CHECK(view.getViewPositionY() < end);
+        CHECK(view.getViewPositionY() > end - pitch);
+        view.setViewPosition(0, 0);
+    }
+
+    // Analysing: the key's line says so, and the tempos' line keeps its room, so nothing moves when the analysis ends.
+    view::Inputs running = analysed;
+    running.printAnalysis = {};
+    running.printAnalysis.state = Analysis::Running;
+    editor->showInputs(running);
+    CHECK(printLabel(panel, "key").getText() == "key: analysing ...");
+    CHECK(shows(printPart(panel, "key")));
+    CHECK(at("tiles").getY() == topWithLines);
+    CHECK(wholeTiles() == wholeWithLines);
+
+    // An analysis that failed says why on the key's line, and has no tempos: that line takes no room.
+    view::Inputs failed = analysed;
+    failed.printAnalysis = {};
+    failed.printAnalysis.state = Analysis::Failed;
+    failed.printAnalysis.message = "the file could not be read";
+    editor->showInputs(failed);
+    CHECK(shows(printPart(panel, "key")));
+    CHECK(printLabel(panel, "key").getText() == "key: the file could not be read");
+    CHECK_FALSE(shows(printPart(panel, "tempos")));
+    CHECK(at("printAt").getY() == at("key").getBottom() + 4);
+    CHECK(at("tiles").getY() == topWithLines - 16);
+    wholeTiles();
+
+    // No analysis: neither line says anything, neither takes room, and the list shows a tile more.
+    view::Inputs silent = analysed;
+    silent.printAnalysis = {};
+    editor->showInputs(silent);
+    for (const char* id : {"key", "lock", "key.note", "tempos"})
+    {
+        INFO(id);
+        CHECK_FALSE(shows(printPart(panel, id)));
+    }
+    CHECK(at("printAt").getY() == panel.dropZone().getBottom() + 4);
+    CHECK(at("tiles").getY() == topWithLines - (18 + 16 + 4));
+    CHECK((view.getHeight() + 6) % pitch == 0);
+    CHECK(wholeTiles() == wholeWithLines + 1);
+    checkBesideEachOther(panel);
+
+    // A taller footer takes its room from the list, a whole tile at a time. With TAPE stopped and the standing
+    // export warning the list has room for less than one tile: it is not there, and the last two lines still are.
+    view::Inputs stopped = analysed;
+    stopped.status.block.engineState = static_cast<int>(EngineState::Stopped);
+    stopped.status.block.playing = 0;
+    view::Inputs warned = stopped;
+    standingWarning(warned);
+    view::Inputs crowded = crowdedTape();
+    crowded.printAnalysis = analysed.printAnalysis;
+    for (const view::Inputs* in : std::vector<const view::Inputs*>{&stopped, &warned, &crowded, &analysed})
+    {
+        editor->showInputs(*in);
+        INFO("the footer from " << footer.getY() << ", the list at " << at("tiles").toString().toStdString());
+        if (shows(view))
+        {
+            CHECK((view.getHeight() + 6) % pitch == 0);
+            CHECK(wholeTiles() == (view.getHeight() + 6) / pitch);
+            CHECK(inWindow(*editor, view).getBottom() <= footer.getY());
+        }
+        else
+        {
+            CHECK(wholeTiles() == 0);
+        }
+    }
+    editor->showInputs(warned);
+    REQUIRE(footer.getHeight() > 100);
+    CHECK_FALSE(shows(view));
+    CHECK(inWindow(*editor, printPart(panel, "folder")).getBottom() == footer.getY() - 4);
+    CHECK(inWindow(*editor, printPart(panel, "preFader")).getBottom() <= footer.getY());
+    editor->showInputs(analysed);
+    CHECK(wholeTiles() == wholeWithLines);
+
+    // A list that fits its window is all there, and does not scroll.
+    PrintPanel::ServiceState one = six;
+    one.results.resize(1);
+    panel.showService(one);
+    editor->showInputs(analysed);
+    REQUIRE(panel.tileCount() == 1);
+    CHECK(wholeTiles() == 1);
+    CHECK_FALSE(view.canScrollVertically());
+}
+
+TEST_CASE("footer: a row it cannot leave whole is covered whole", "[deck][editor][tabs]")
+{
+    // The footer grows over the tab when it has much to say (8.8), and the tab's controls never move. A row its top
+    // edge would cut through is covered whole instead, so nothing is ever drawn cut in half: every part a tab draws
+    // ends above the cover, or is under it.
+    using Status = PrintService::PrintResult::Status;
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    const test::deck::LogFolder logs("footer-cover-logs");
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    PrintPanel& panel = editor->printPanel();
+    StatusFooter& footer = editor->footer();
+
+    const juce::File folder = test::deck::freshDirectory("footer-cover").getChildFile("beat");
+    REQUIRE(folder.createDirectory().wasOk());
+    panel.setFolderForDisplay(folder);
+    PrintPanel::ServiceState withFile;
+    withFile.source = loadedFile(folder.getSiblingFile("beat export.wav"));
+    for (const double bpm : {150.0, 145.0})
+    {
+        const juce::File file = folder.getChildFile("beat 2026-12-13 0900 [140-" + juce::String(juce::roundToInt(bpm)) + "bpm Am 8A].wav");
+        REQUIRE(file.replaceWithText("a print"));
+        withFile.results.push_back(printJob(Status::Done, bpm, file));
+    }
+
+    // Footers of every height a session can make: each mix of the standing warning, the automated-speed line, a
+    // print left incomplete and the four sticky notes, over a short status and over the longest guide.
+    std::vector<view::Inputs> states;
+    for (const bool longGuide : {false, true})
+        for (int mix = 0; mix < 8; ++mix)
+            for (std::uint32_t notes = 0; notes < 16; ++notes)
+            {
+                view::Inputs in = longGuide ? crowdedTape() : tapeLoop();
+                in.status.notificationSeen = 1;
+                in.status.standingWarning = 0;
+                in.status.speedAutomated = 0;
+                in.status.notes = 0;
+                in.exportPrint = {};
+                if ((mix & 1) != 0)
+                    standingWarning(in);
+                if ((mix & 2) != 0)
+                    in.status.speedAutomated = 1;
+                if ((mix & 4) != 0)
+                    exportIncomplete(in);
+                const std::uint32_t bits[] = {kNoteSpeedNotRendered, kNoteLateRenderDetection, kNoteEffectBacklogCut, kNoteEffectStarved};
+                for (int bit = 0; bit < 4; ++bit)
+                    if ((notes & (1u << bit)) != 0)
+                        in.status.notes |= bits[bit];
+                in.status.effectCutSeconds = 0.6;
+                in.status.effectStarvedBar = 9.0;
+                states.push_back(in);
+            }
+
+    int covered = 0;
+    int tallest = 0;
+    for (const view::Inputs& state : states)
+        for (const Tab tab : kTabs)
+            for (const bool fileLoaded : {false, true})
+            {
+                if (fileLoaded && tab != Tab::Print)
+                    continue;
+                editor->selectTab(tab);
+                panel.showService(fileLoaded ? withFile : PrintPanel::ServiceState{});
+                view::Inputs in = state;
+                if (fileLoaded)
+                    in.printAnalysis = printInputs().printAnalysis;
+                editor->showInputs(in);
+                const int top = footer.getY();
+                tallest = std::max(tallest, footer.getHeight());
+
+                // The cover, when it is there: over the window's whole width, from a row's top down to the footer,
+                // opaque, in front of the tab and behind nothing of it.
+                juce::Component* cover = withId(editor->controlsAlways(), "cover");
+                const bool coverShown = cover != nullptr && onShow(*editor, *cover);
+                const int line = coverShown ? cover->getY() : top;
+                INFO(nameOf(tab) << (fileLoaded ? ", a file loaded" : "") << ": the footer from " << top << ", covered from " << line);
+                if (coverShown)
+                {
+                    ++covered;
+                    CHECK(cover->getBounds() == juce::Rectangle<int>(0, line, 720, top - line));
+                    CHECK(cover->isOpaque());
+                    CHECK(line >= kTopBar);
+                    for (auto* part : editor->controlsOn(tab))
+                        CHECK(editor->getIndexOfChildComponent(part) < editor->getIndexOfChildComponent(cover));
+                }
+
+                // Nothing the tab draws is cut by the line: each part ends above it, or starts at it or under it.
+                bool startsAtLine = false;
+                std::vector<juce::Rectangle<int>> drawn;
+                for (auto* part : drawnOn(*editor, tab))
+                    drawn.push_back(inWindow(*editor, *part));
+                if (tab == Tab::Print)
+                    drawn.push_back(panel.dropZone() + panel.getPosition());
+                for (const auto& part : drawn)
+                {
+                    INFO("a part at " << part.toString().toStdString());
+                    CHECK((part.getBottom() <= line || part.getY() >= line));
+                    startsAtLine = startsAtLine || part.getY() == line;
+                }
+                // The cover starts at the top of the row it covers, not higher.
+                if (coverShown)
+                    CHECK(startsAtLine);
+
+                // What is covered cannot be pressed: the cover or the footer is what is there.
+                for (auto* part : drawnOn(*editor, tab))
+                {
+                    const juce::Rectangle<int> at = inWindow(*editor, *part);
+                    if (at.getY() < line || at.isEmpty())
+                        continue;
+                    juce::Component* pressed = inFrontAt(*editor, at.getCentre());
+                    INFO("under the cover: " << placeOf(*editor, *part));
+                    CHECK((pressed == &footer || (coverShown && pressed == cover)));
+                }
+            }
+    // The states reach footers that cover rows, on every tab.
+    CHECK(tallest > 200);
+    CHECK(covered > 40);
+
+    // In everyday states there is nothing to cover.
+    for (const view::Inputs& in : {thruAt(140.0), tapeLoop(), tapeAt(140.0, 150.0, EngineState::Stopped), reopened(), newTempoThru()})
+        for (const Tab tab : kTabs)
+        {
+            editor->selectTab(tab);
+            panel.showService({});
+            editor->showInputs(in);
+            juce::Component* cover = withId(editor->controlsAlways(), "cover");
+            CHECK((cover == nullptr || !onShow(*editor, *cover)));
+        }
+}
+
+//==================================================================================================
 // Snapshots: every state DESIGN 8.7 and 8.8 name, on the tab where it shows.
 
 namespace
@@ -4387,7 +5220,7 @@ namespace
         for (std::size_t i = 0; i < shown.size(); ++i)
         {
             INFO(describe(editor, *shown[i]));
-            CHECK(editor.bodyArea().contains(inWindow(editor, *shown[i])));
+            CHECK(inBody(editor, *shown[i]));
             for (std::size_t j = i + 1; j < shown.size(); ++j)
             {
                 INFO("and " << describe(editor, *shown[j]));
@@ -4446,6 +5279,7 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     deck.prepare(head);
     auto editor = deck.openEditor();
     PrintPanel& panel = editor->printPanel();
+    panel.setFolderForDisplay(pictureFolder());
 
     // A state on each tab where it shows: what holds in every state, then the pictures at 100 % and 150 %.
     const std::vector<Tab> everyTab(std::begin(kTabs), std::end(kTabs));
@@ -4504,11 +5338,9 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
         drawn.settings.printArmed = true;
         drawn.status.printArmed = 1;
         exportDone(drawn, exported);
-        panel.setFolderForDisplay(folder);
         show(drawn, "22-tape-loop-as-drawn", everyTab);
         CHECK(panel.tileCount() == 1);
         CHECK(editor->currentView().exportShort == "Your export also writes the 150.000 BPM print.");
-        panel.setFolderForDisplay({});
     }
 
     // Hold to hear live, held: the pill is lit for as long as it is held.
@@ -4622,6 +5454,12 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     show(tapeAt(140.0, 150.0, EngineState::Stopped), "37-tape-stopped", {Tab::Speed, Tab::Live});
     CHECK(editor->currentView().badge == "STOPPED: 1.00x");
     CHECK(editor->footer().detailLabel().getText() == juce::String(editor->currentView().guide));
+    // A speed past what TAPE plays (70 -> 150 is 2.14x): CLAMPED at 2.00x beside the badge (8.7's footer), and the
+    // ruler's thumb at its end.
+    view::Inputs clamped = tapeAt(70.0, 150.0, EngineState::Stopped);
+    clamped.status.block.speedClamped = 1;
+    show(clamped, "45-tape-stopped-clamped", {Tab::Speed});
+    CHECK(editor->footer().asideLabel().getText() == "CLAMPED at 2.00x");
     show(tapeAt(140.0, 140.0, EngineState::Locked), "38-tape-locked", {Tab::Speed, Tab::Live});
     view::Inputs exporting = tapeAt(140.0, 150.0, EngineState::Idle);
     exporting.status.block.rendering = 1;
@@ -4701,6 +5539,6 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     editor->questionBox().answer(-1);
     CHECK_FALSE(editor->questionBox().isAsking());
 
-    // Three states on all four tabs, twenty-one on the one or two tabs where they show, each at two sizes.
-    CHECK(pictures == 2 * (3 * 4 + 29));
+    // Three states on all four tabs, twenty-two on the one or two tabs where they show, each at two sizes.
+    CHECK(pictures == 2 * (3 * 4 + 30));
 }

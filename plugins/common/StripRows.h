@@ -44,6 +44,11 @@ namespace spool::common::ui
 
         explicit TotalRow(const juce::String& caption = "TOTAL", Parts parts = Parts::All);
 
+        // Readings: how far a number's first digit stands inside its box. A window whose texts share one left edge
+        // puts the row this far left of the edge: the first number then starts on it, and its box, which shows under
+        // the mouse, reaches that far beyond.
+        static constexpr int kReadingInset = 6;
+
         void setContent(const Content& content);
 
         // The width of the parts shown. Readings: the width with the longest numbers; each reading keeps its place
@@ -87,7 +92,8 @@ namespace spool::common::ui
         enum class Parts
         {
             All,     // the caption, the ruler, and at the right the range buttons with `side` under them
-            Fader,   // the ruler over the whole width and `side` under it. No caption
+            Fader,   // the ruler over the whole width and `side` under it, both to the row's sides: the thumb stops
+                     // on them, and the end labels, the value and `side` start and end on them. No caption
             Ranges,  // the range buttons, the custom span and its "%"
         };
 

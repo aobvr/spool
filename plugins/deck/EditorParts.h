@@ -17,6 +17,10 @@ namespace spool::deck
     // from the newest input (left) back to its capacity, the banked part as a wash, one loop's span when one is known,
     // the read head as a silver square with its lag or age and the bar being heard against FL's beside it, and the
     // resting place. It turns to the warning colour with the state line (8.8). In THRU it collapses to one line.
+    //
+    // It keeps to its own sides, as the tab's rows do: the ruler's line is inset by half the read head's square and
+    // no more, so the head at the newest input stops on the left side; the heading, the ruler's first label and
+    // THRU's line start on the left side, and the ruler's last label ends on the right side.
     class CorridorMeter final : public juce::Component
     {
     public:
@@ -35,9 +39,9 @@ namespace spool::deck
             common::strip::Tone tone = common::strip::Tone::Normal;
         };
 
-        // The ruler's line, from the top of the component.
+        // The ruler's line, from the top of the component, and how far it ends from the sides.
         static constexpr float kLineY = 34.0f;
-        static constexpr float kSideInset = 16.0f;
+        static constexpr float kSideInset = 6.0f;
 
         CorridorMeter();
 
@@ -169,6 +173,20 @@ namespace spool::deck
         std::array<std::uint32_t, kMaxNotes> dismissBits{};
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LinesView)
+    };
+
+    // What a tall footer cannot leave whole (Editor::layoutCover): the window's ground over the rows that the
+    // footer's top edge would cut through, so a row of a tab is seen whole or not at all. It takes the mouse, so what
+    // is under it cannot be pressed.
+    class RowCover final : public juce::Component
+    {
+    public:
+        RowCover();
+
+        void paint(juce::Graphics& g) override;
+
+    private:
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RowCover)
     };
 
     // The tabs of the window's top bar (docs/design/deck-layout.md): the names in a row, the selected one light with

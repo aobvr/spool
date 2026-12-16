@@ -103,6 +103,10 @@ namespace spool::common::ui
         void setFontHeight(float height);
         void setDisplayStyle(float fontHeight);  // the display face at this height; fill and outline only on hover or focus
         void setQuiet(bool shouldBeQuiet);       // fill and outline only on hover or focus
+        [[nodiscard]] bool isQuiet() const noexcept { return quiet; }
+        // The text from the box's left, `inset` px in, in place of centred: for a number whose first digit stands on
+        // an edge it shares with other texts. What is typed starts there too.
+        void setTextFromLeft(int inset = 6);
         void setTooltip(const juce::String& text);
         [[nodiscard]] bool isBeingEdited() const { return value.isBeingEdited(); }
 
@@ -175,10 +179,18 @@ namespace spool::common::ui
     // The part of the range that cannot be honoured now is shaded (6.6.3), and a part the parameter cannot reach
     // (below -75 % in a wide custom range) is greyed. The fader only reports positions; the owner grids and snaps them
     // and sets the value back.
+    //
+    // The ruler's line ends 18 px from the component's sides, which leaves the end labels room to be centred under
+    // its ends. A ruler that is a row of its own, in a window whose rows share one left and one right edge, takes a
+    // smaller inset (setSideInset): with half the thumb's square the thumb stops on the component's sides at the
+    // range's ends, and the end labels and the value over the thumb are kept inside the component, so they start and
+    // end on its sides too.
     class StripFader final : public juce::Component
     {
     public:
         static constexpr int kPixelsPerFineStep = 4;
+        static constexpr float kDefaultSideInset = 18.0f;
+        static constexpr float kThumbHalf = 6.0f;  // half the thumb's square
 
         StripFader();
 
@@ -189,6 +201,7 @@ namespace spool::common::ui
         void setEndTexts(const juce::String& low, const juce::String& high);
         void setShading(double from, double to);
         void setUnreachableBelow(double percent);
+        void setSideInset(float pixels);
 
         std::function<void()> onDragStart;
         std::function<void(double)> onMove;  // a position in percent, before the grid
@@ -220,6 +233,7 @@ namespace spool::common::ui
         double shadeFrom = 0.0;
         double shadeTo = 0.0;
         double unreachableBelow = -1000.0;
+        float sideInset = kDefaultSideInset;
         juce::String valueText;
         juce::String lowText;
         juce::String highText;

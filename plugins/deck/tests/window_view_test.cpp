@@ -705,7 +705,62 @@ TEST_CASE("tabs view: the status detail is the state while the tape plays and th
     exporting.status.block.rendering = 1;
     v = makeView(exporting);
     REQUIRE(v.badge == "EXPORT");
-    CHECK(v.statusDetail == "(MASTER): held speed not in FL's file");
+    CHECK(v.statusDetail == "MASTER role: held speed not in FL's file");
+}
+
+TEST_CASE("tabs view: beside its badge the detail neither says the badge again nor opens with a bracket", "[deck][view][tabs]")
+{
+    // HOLDING: the badge is the rate being played, so the detail beside it leaves the rate out. The state line, which
+    // stands alone, keeps it.
+    Inputs holding = tapeAt(150.0, 0.0, EngineState::Holding);
+    holding.status.block.lag = 4.0 * kRate;
+    View v = makeView(holding);
+    REQUIRE(v.badge == "1.00x");
+    REQUIRE(v.state == "HOLDING 4.0 s at 1.00x");
+    CHECK(v.statusDetail == "HOLDING 4.0 s");
+    CHECK(v.statusDetailTone == v.stateTone);
+    CHECK(v.statusAside.empty());
+    // What the state says after the rate stays.
+    holding.status.block.speedClamped = 1;
+    v = makeView(holding);
+    REQUIRE(v.state == "HOLDING 4.0 s at 1.00x - CLAMPED at 2.00x");
+    CHECK(v.statusDetail == "HOLDING 4.0 s - CLAMPED at 2.00x");
+
+    // A MASTER export: the badge says EXPORT, and the detail names the role in words, not in the brackets that
+    // followed "EXPORT" in the state line.
+    Inputs exporting = tapeAt(140.0, cents(150.0 / 140.0), EngineState::Stopped);
+    exporting.status.block.rendering = 1;
+    v = makeView(exporting);
+    REQUIRE(v.badge == "EXPORT");
+    REQUIRE(v.state == "EXPORT (MASTER): held speed not in FL's file");
+    CHECK(v.statusDetail == "MASTER role: held speed not in FL's file");
+    CHECK(v.statusDetailTone == v.stateTone);
+
+    // In every engine state, with and without a loop, clamped or not: what stands beside a badge starts with a letter
+    // or a digit, and never ends in the badge's own words.
+    for (int state = static_cast<int>(EngineState::Stopped); state <= static_cast<int>(EngineState::Returning); ++state)
+        for (const bool looped : {false, true})
+            for (const bool clamped : {false, true})
+                for (const double speed : {0.0, cents(150.0 / 140.0)})
+                {
+                    Inputs in = tapeAt(140.0, speed, static_cast<EngineState>(state));
+                    if (looped)
+                        withLoop(in, 4.0);
+                    in.status.block.speedClamped = clamped ? 1 : 0;
+                    v = makeView(in);
+                    INFO("state " << state << ": '" << v.badge << "' beside '" << v.statusDetail << "' and '" << v.statusAside << "'");
+                    if (v.badge.empty())
+                        continue;
+                    for (const std::string* said : {&v.statusDetail, &v.statusAside})
+                    {
+                        if (said->empty())
+                            continue;
+                        const char first = said->front();
+                        CHECK(((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')));
+                        CHECK_FALSE(said->ends_with(" at " + v.badge));
+                        CHECK_FALSE(contains(*said, " at " + v.badge + " - "));
+                    }
+                }
 }
 
 TEST_CASE("tabs view: the state's own words stay beside the badge while the guidance has the detail", "[deck][view][tabs]")

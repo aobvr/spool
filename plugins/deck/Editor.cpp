@@ -97,7 +97,7 @@ namespace spool::deck
         constexpr float kLeftNumber = 18.0f;
         constexpr float kRightNumber = 60.0f;
         constexpr int kLeftNumberHeight = 26;
-        constexpr int kNumberInset = 7;               // from a number's box to its first digit
+        constexpr int kNumberInset = 7;               // from the large number's box to its first digit
         constexpr int kTagGap = 5;                    // between a label and its tag
         constexpr int kArrowWidth = 34;
         constexpr int kBpmCaptionWidth = 36;
@@ -159,7 +159,7 @@ namespace spool::deck
         // ---- Speed: the two tempos ----
         for (ui::Caption* label : {&leftLabel, &rightLabel})
         {
-            // Section headings, starting where their number's first digit does.
+            // Section headings, starting where their number's first digit does (the left one: layoutBpmRow).
             label->setFont(ui::headingFont(11.0f));
             label->setColour(juce::Label::textColourId, tokens::slate);
             label->setBorderSize(juce::BorderSize<int>(0, kNumberInset, 0, 0));
@@ -167,6 +167,7 @@ namespace spool::deck
         styleLabel(leftTag, ui::styleFont(ui::Face::SemiBold, 10.5f, 0.06f), tokens::steel);
         styleLabel(rightTag, ui::styleFont(ui::Face::SemiBold, 10.5f, 0.06f), tokens::steel);
         left.setFontHeight(kLeftNumber);
+        left.setTextFromLeft(kNumberHang);
         right.setDisplayStyle(kRightNumber);
         left.onCommit = [this](const juce::String& text) { applyEdit(view::typeLeft(inputs(), text.toStdString())); };
         right.onCommit = [this](const juce::String& text) {
@@ -370,6 +371,7 @@ namespace spool::deck
         name(tabs, "tabs");
         name(mode, "mode");
         name(statusFooter, "footer");
+        name(cover, "cover");
         name(resume, "resume");
         name(leftLabel, "bpm.leftLabel");
         name(leftTag, "bpm.leftTag");
@@ -427,6 +429,7 @@ namespace spool::deck
         for (const Tab each : {Tab::Speed, Tab::Live, Tab::Print, Tab::Settings})
             for (juce::Component* part : controlsOn(each))
                 addChildComponent(part);
+        addChildComponent(cover);
         for (juce::Component* part : {static_cast<juce::Component*>(&identity), static_cast<juce::Component*>(&tabs),
                                       static_cast<juce::Component*>(&mode), static_cast<juce::Component*>(&statusFooter)})
             addAndMakeVisible(part);
@@ -487,7 +490,7 @@ namespace spool::deck
 
     std::vector<juce::Component*> Editor::controlsAlways()
     {
-        return {&identity, &tabs, &mode, &statusFooter, &resume};
+        return {&identity, &tabs, &mode, &cover, &statusFooter, &resume};
     }
 
     void Editor::selectTab(Tab next)
@@ -565,6 +568,7 @@ namespace spool::deck
         print.refresh(current, in);
         mirrorArm();
         layoutPrintRow();
+        layoutCover();
 
         // The live output peak, held for 1.5 s (6.6.6).
         const float peak = processor.takeOutputPeak();
@@ -584,6 +588,7 @@ namespace spool::deck
         print.refresh(current, in);
         mirrorArm();
         layoutPrintRow();
+        layoutCover();
     }
 
     void Editor::update(const view::View& v)
@@ -857,10 +862,10 @@ namespace spool::deck
         const int rightNumberWidth = widest(large) + boxEdges;
 
         // Over the left number, room for its longest label and tag ("ORIGINAL", "MANUAL"), so the right number, and
-        // with it the hint, starts at one place whatever the labels say.
-        const int labels = kNumberInset + textWidth(leftLabel.getFont(), "ORIGINAL") + 2 + kTagGap
-                           + textWidth(leftTag.getFont(), "MANUAL") + 2;
-        rightNumberLeft = kLeft + std::max(leftNumberWidth + kArrowWidth, labels + 8);
+        // with it the hint, starts at one place whatever the labels say. The label starts on the left margin, and
+        // so does the number's first digit: its box starts kNumberHang before.
+        const int labels = textWidth(leftLabel.getFont(), "ORIGINAL") + 2 + kTagGap + textWidth(leftTag.getFont(), "MANUAL") + 2;
+        rightNumberLeft = kLeft + std::max(leftNumberWidth - kNumberHang + kArrowWidth, labels + 8);
         hintLeft = rightNumberLeft + rightNumberWidth + 2 + kBpmCaptionWidth + 12;
 
         // One baseline for the row: the large number's, in the middle of the row; the small number and "BPM" sit on it.
@@ -875,11 +880,16 @@ namespace spool::deck
         const int labelsTop = kTabTop;
         const int rowTop = kTabTop + kLabelsRow;
 
-        // The left number, small, and its label and tag over it.
+        // The left number, small, and its label and tag over it. The number reads as text, so its first digit stands
+        // on the left margin and its box, which shows only under the mouse, reaches kNumberHang px beyond. A number
+        // that shows its box (an ORIGINAL not typed yet) starts on the margin itself. The label starts with its
+        // number's box, its words on the margin.
+        const int leftX = left.isQuiet() ? kLeft - kNumberHang : kLeft;
         const int leftWidth = std::max(left.fittedWidth(), leftNumberWidth);
         left.setValueWidth(leftWidth);
-        left.setBounds(kLeft, leftNumberTop, leftWidth, kLeftNumberHeight);
-        leftLabel.setBounds(kLeft, labelsTop, kNumberInset + textWidth(leftLabel.getFont(), leftLabel.getText()) + 2, kLabelsRow);
+        left.setBounds(leftX, leftNumberTop, leftWidth, kLeftNumberHeight);
+        leftLabel.setBorderSize(juce::BorderSize<int>(0, kLeft - leftX, 0, 0));
+        leftLabel.setBounds(leftX, labelsTop, kLeft - leftX + textWidth(leftLabel.getFont(), leftLabel.getText()) + 2, kLabelsRow);
         leftTag.setBounds(leftLabel.getRight() + kTagGap, labelsTop, textWidth(leftTag.getFont(), leftTag.getText()) + 2, kLabelsRow);
 
         // The right number, large, as wide as its digits, with its label and tag over it and "BPM" after it. It starts
@@ -914,7 +924,8 @@ namespace spool::deck
     void Editor::layoutSpeed()
     {
         layoutBpmRow();
-        total.setBounds(kLeft, kReadingsTop, total.idealWidth(), kReadingsHeight);
+        // The readings are numbers that read as text: the first starts on the left margin, as the left tempo does.
+        total.setBounds(kLeft - kNumberHang, kReadingsTop, total.idealWidth(), kReadingsHeight);
         // The key on the readings' line. Its own part has no room for the advice here: the window says it on the
         // line under it.
         key.setBounds(kRight - kKeyWidth, kReadingsTop, kKeyWidth, kReadingsHeight);
@@ -965,12 +976,12 @@ namespace spool::deck
         returnButton.setBounds(hearLive.getRight() + 8, y + 1, 80, kLiveRow - 2);
         y += kLiveRow + 6;
 
-        // The gestures, and the note under them.
+        // The gestures, from the controls' column to the right margin, and the note under them.
         gesturesCaption.setBounds(kLeft, y, kCaptionWidth, kGesturesRow);
-        stopGesture.setBounds(controls, y + 1, 120, kGesturesRow - 2);
-        dipGesture.setBounds(stopGesture.getRight() + 8, y + 1, 150, kGesturesRow - 2);
-        bendGesture.setBounds(dipGesture.getRight() + 8, y + 1, 166, kGesturesRow - 2);
-        returnGesture.setBounds(bendGesture.getRight() + 8, y + 1, 112, kGesturesRow - 2);
+        stopGesture.setBounds(controls, y + 1, 122, kGesturesRow - 2);
+        dipGesture.setBounds(stopGesture.getRight() + 8, y + 1, 152, kGesturesRow - 2);
+        bendGesture.setBounds(dipGesture.getRight() + 8, y + 1, 168, kGesturesRow - 2);
+        returnGesture.setBounds(bendGesture.getRight() + 8, y + 1, kRight - (bendGesture.getRight() + 8), kGesturesRow - 2);
         y += kGesturesRow + 6;
         liveNote.setBounds(controls, y, kRight - controls, 20);
     }
@@ -1077,6 +1088,62 @@ namespace spool::deck
         if (resumeShown)
             resume.setBounds(kRight - resumeWidth, statusFooter.getY() + StatusFooter::kTopPad + 1, resumeWidth,
                              StatusFooter::kStatusRow - 2);
+        layoutCover();
+    }
+
+    std::vector<juce::Rectangle<int>> Editor::rowsShown()
+    {
+        std::vector<juce::Rectangle<int>> rows;
+        // A part that is one row: it holds nothing, or what it holds is one line of controls (a field, a row of
+        // pills, the readings, the key) or looks after its own rows (the list of tiles). A label that says nothing
+        // draws nothing.
+        const std::function<void(juce::Component&)> collect = [&](juce::Component& part) {
+            if (!part.isVisible() || part.getBounds().isEmpty())
+                return;
+            const bool oneRow = part.getNumChildComponents() == 0 || dynamic_cast<ui::ValueField*>(&part) != nullptr
+                                || dynamic_cast<ui::ChoiceButtons*>(&part) != nullptr || dynamic_cast<ui::TotalRow*>(&part) != nullptr
+                                || dynamic_cast<ui::SnapRow*>(&part) != nullptr || dynamic_cast<common::KeyView*>(&part) != nullptr
+                                || dynamic_cast<juce::Viewport*>(&part) != nullptr;
+            if (!oneRow)
+            {
+                for (juce::Component* child : part.getChildren())
+                    collect(*child);
+                return;
+            }
+            if (const auto* label = dynamic_cast<juce::Label*>(&part); label != nullptr && label->getText().isEmpty())
+                return;
+            rows.push_back(getLocalArea(part.getParentComponent(), part.getBounds()));
+        };
+        for (juce::Component* part : controlsOn(tab))
+            collect(*part);
+        // The two tempos with their labels over them are one row; so is the drop zone with what is in it.
+        if (tab == Tab::Speed)
+            rows.push_back({kLeft - kNumberHang, kTabTop, kFullWidth + kNumberHang, kLabelsRow + kBpmRow});
+        if (tab == Tab::Print)
+            rows.push_back(print.dropZone() + print.getPosition());
+        return rows;
+    }
+
+    void Editor::layoutCover()
+    {
+        // A footer with much to say grows over the tab (layoutFooter). A row its top edge would cut through is
+        // covered whole, and so is any row that the cover's own top would then cut: a row is seen whole or not at
+        // all. In everyday states every row ends above the footer, and there is no cover.
+        const int top = statusFooter.getY();
+        int from = top;
+        const auto rows = rowsShown();
+        for (bool moved = true; moved;)
+        {
+            moved = false;
+            for (const auto& row : rows)
+                if (row.getY() < from && row.getBottom() > from)
+                {
+                    from = row.getY();
+                    moved = true;
+                }
+        }
+        cover.setBounds(0, from, kWidth, top - from);
+        cover.setVisible(from < top);
     }
 
     void Editor::resized()

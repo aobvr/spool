@@ -740,7 +740,10 @@ namespace spool::deck::view
         // "1.00x (PRIMING) - loop not yet known" gives "loop not yet known", "PRE-ROLL 0.37 s of 0.51 s" gives
         // "0.37 s of 0.51 s". A state that says more inside the badge's own brackets gives what the brackets hold and
         // what follows them: "1.00x (PRIMING 4 bars - 3.2 s left) - pattern changed" gives "4 bars - 3.2 s left -
-        // pattern changed". A state that does not start with its badge is kept whole.
+        // pattern changed". A role in brackets after the badge is said in words, so the detail does not open with a
+        // bracket: "EXPORT (MASTER): held speed not in FL's file" gives "MASTER role: held speed not in FL's file".
+        // A state that does not start with its badge is kept, but for the badge's own words where it ends in them:
+        // "HOLDING 4.0 s at 1.00x" beside the badge "1.00x" gives "HOLDING 4.0 s".
         std::string stateBesideBadge(const std::string& state, const std::string& badge)
         {
             if (badge.size() > 1 && badge.ends_with(')'))
@@ -749,8 +752,18 @@ namespace spool::deck::view
                 if (const std::size_t close = state.find(')', opened.size()); state.starts_with(opened) && close != std::string::npos)
                     return state.substr(opened.size(), close - opened.size()) + state.substr(close + 1);
             }
-            if (badge.empty() || !state.starts_with(badge))
+            if (badge.empty())
                 return state;
+            if (!state.starts_with(badge))
+            {
+                // " at <badge>" at the state's end, or before what the state adds after " - ".
+                const std::string again = " at " + badge;
+                const std::size_t at = state.find(again);
+                if (at == std::string::npos)
+                    return state;
+                const std::string_view after = std::string_view(state).substr(at + again.size());
+                return after.empty() || after.starts_with(" - ") ? state.substr(0, at) + std::string(after) : state;
+            }
             std::string_view rest = std::string_view(state).substr(badge.size());
             if (rest.starts_with(" - "))
                 rest.remove_prefix(3);
@@ -758,6 +771,8 @@ namespace spool::deck::view
                 rest.remove_prefix(2);
             while (rest.starts_with(' '))
                 rest.remove_prefix(1);
+            if (const std::size_t close = rest.find("): "); rest.starts_with('(') && close != std::string_view::npos)
+                return std::string(rest.substr(1, close - 1)) + " role: " + std::string(rest.substr(close + 3));
             return std::string(rest);
         }
 

@@ -85,17 +85,17 @@ namespace spool::deck
         {
             g.setColour(tokens::steel);
             g.setFont(ui::font(13.5f));
-            g.drawText(shown.thruText, getLocalBounds().reduced(static_cast<int>(kSideInset), 0), juce::Justification::centredLeft);
+            g.drawText(shown.thruText, getLocalBounds(), juce::Justification::centredLeft);
             return;
         }
 
         const auto bar = barArea();
-        ui::drawHeading(g, "newest input", {bar.getX(), 0.0f, 200.0f, 12.0f});
+        ui::drawHeading(g, "newest input", {0.0f, 0.0f, 200.0f, 12.0f});
         if (!(shown.ringSeconds > 0.0))
         {
             g.setColour(tokens::steel);
             g.setFont(ui::font(13.5f));
-            g.drawText("no ring yet", juce::Rectangle<float>(bar.getX(), kLineY - 8.0f, 300.0f, 16.0f), juce::Justification::centredLeft);
+            g.drawText("no ring yet", juce::Rectangle<float>(0.0f, kLineY - 8.0f, 300.0f, 16.0f), juce::Justification::centredLeft);
             return;
         }
 
@@ -109,7 +109,8 @@ namespace spool::deck
 
         // The ruler: 0 at the newest input, the ring's length at the far end.
         const auto ticks = ui::rulerTicks(0.0, shown.ringSeconds, 6, secondsLabel);
-        ui::drawRuler(g, bar.getX(), bar.getRight(), kLineY, 0.0, shown.ringSeconds, ticks, 11.5f);
+        ui::drawRuler(g, bar.getX(), bar.getRight(), kLineY, 0.0, shown.ringSeconds, ticks, 11.5f, 0.0f,
+                      static_cast<float>(getWidth()));
 
         // One loop's span, over the line, with its length.
         if (shown.loopSeconds > 0.0)
@@ -400,8 +401,8 @@ namespace spool::deck
             const int noteRows = rows[lines.size() + static_cast<std::size_t>(i)];
             dismissBits[static_cast<std::size_t>(i)] = note.bit;
             placed.push_back({{"NOTE: " + note.text, Tone::Warning}, {kLinesInset, y, width - kDismissRoom, noteRows * kRowHeight}});
-            // The button beside the note's first row.
-            button.setBounds(width - 64, y, kDismissWidth, kRowHeight);
+            // The button beside the note's first row, ending where the lines may end.
+            button.setBounds(kLinesInset + width - kDismissWidth, y, kDismissWidth, kRowHeight);
             y += noteRows * kRowHeight + kRowGap;
         }
     }
@@ -448,6 +449,20 @@ namespace spool::deck
                            std::max(1, p.area.getHeight() / kRowHeight), 0.9f))
                 return false;
         return true;
+    }
+
+    // ---- RowCover ----
+
+    RowCover::RowCover()
+    {
+        setOpaque(true);
+    }
+
+    void RowCover::paint(juce::Graphics& g)
+    {
+        // The window's own ground, so the cover is one with it and with the footer under it.
+        const auto* parent = getParentComponent();
+        ui::drawGround(g, parent != nullptr ? parent->getLocalBounds().translated(-getX(), -getY()) : getLocalBounds());
     }
 
     // ---- TabBar ----

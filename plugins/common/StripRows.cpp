@@ -21,10 +21,10 @@ namespace spool::common::ui
         }
 
         // A unit that follows its number: left-aligned, close to it.
-        void unitAfter(Caption& unit)
+        void unitAfter(Caption& unit, int before = 1)
         {
             unit.setJustificationType(juce::Justification::centredLeft);
-            unit.setBorderSize(juce::BorderSize<int>(0, 1, 0, 1));
+            unit.setBorderSize(juce::BorderSize<int>(0, before, 0, 1));
         }
 
         // The width a heading takes at its own width, with its borders.
@@ -41,13 +41,21 @@ namespace spool::common::ui
         constexpr int kReadingUnitWidths[] = {13, 12, 9, 9};
         constexpr int kReadingGap = 12;
         constexpr int kReadingMinWidth = 40;
+        constexpr int kReadingInset = TotalRow::kReadingInset;  // from a reading's box to its first digit
 
-        // The Hz pair alone (TotalRow::Parts::Tuning): "[440.00] -> 471.43 Hz (pairs)" in 184 px. The pill is as wide
-        // as "pairs" needs at its own width: a pill draws its words a third of its height in from each side.
+        // The Hz pair alone (TotalRow::Parts::Tuning): "[440.00]  ->  471.43 Hz (pairs)" in 184 px. The arrow stands
+        // midway between the field's outline and the result's first digit: its place is centred on the middle of the
+        // two, and the result, which reads as text, starts kTuningResultInset inside its box (the box shows under the
+        // mouse, clear of the arrow). The pill is as wide as "pairs" needs at its own width: a pill draws its words a
+        // third of its height in from each side.
         constexpr int kTuningHzWidth = 54;
+        constexpr int kTuningArrowGap = 4;
         constexpr int kTuningArrowWidth = 16;
+        constexpr int kTuningResultWidth = 50;
+        constexpr int kTuningResultInset = 4;
         constexpr int kTuningUnitWidth = 18;
         constexpr int kTuningPairsWidth = 42;
+        static_assert(kTuningArrowGap + kTuningArrowWidth / 2 == (kTuningArrowGap + kTuningArrowWidth + kTuningResultInset) / 2);
 
         // The fader's parts: what the ruler needs (its line 30 px down, its labels to 55), the line for the note under
         // it, and the whole row's height in the strip.
@@ -102,20 +110,26 @@ namespace spool::common::ui
         if (parts == Parts::Readings)
         {
             // Each number reads as text with its unit after it; its box shows under the mouse or while it is typed in.
+            // The number starts at its box's left border, so the first of them can stand on an edge shared with
+            // other texts (the box is 6 px wider than that at the left), and the unit comes as close as it did.
             for (ValueField* f : {&percent, &semitones, &cents, &ratio})
+            {
                 f->setQuiet(true);
+                f->setTextFromLeft(kReadingInset);
+            }
             for (Caption* unit : {&percentUnit, &semitonesUnit, &centsUnit, &ratioUnit})
-                unitAfter(*unit);
+                unitAfter(*unit, 0);
         }
         else if (parts == Parts::Tuning)
         {
             // "from" is the field; "to" reads as text, though it is typed into as well.
             for (ValueField* f : {&hzFrom, &hzTo})
-            {
-                f->setValueWidth(kTuningHzWidth);
                 f->setFontHeight(13.5f);
-            }
+            hzFrom.setValueWidth(kTuningHzWidth);
+            hzTo.setValueWidth(kTuningResultWidth);
             hzTo.setQuiet(true);
+            hzTo.setTextFromLeft(kTuningResultInset);
+            hzArrow.setBorderSize(juce::BorderSize<int>(0));
             unitAfter(hzUnit);
         }
 
@@ -162,7 +176,7 @@ namespace spool::common::ui
             return width;
         }
         case Parts::Tuning:
-            return 2 * kTuningHzWidth + kTuningArrowWidth + kTuningUnitWidth + kTuningPairsWidth;
+            return kTuningHzWidth + kTuningArrowGap + kTuningArrowWidth + kTuningResultWidth + kTuningUnitWidth + kTuningPairsWidth;
         case Parts::All:
             break;
         }
@@ -216,8 +230,9 @@ namespace spool::common::ui
         if (parts == Parts::Tuning)
         {
             hzFrom.setBounds(row.removeFromLeft(kTuningHzWidth));
+            row.removeFromLeft(kTuningArrowGap);
             hzArrow.setBounds(row.removeFromLeft(kTuningArrowWidth));
-            hzTo.setBounds(row.removeFromLeft(kTuningHzWidth));
+            hzTo.setBounds(row.removeFromLeft(kTuningResultWidth));
             hzUnit.setBounds(row.removeFromLeft(kTuningUnitWidth));
             pairs.setBounds(row.removeFromLeft(kTuningPairsWidth).reduced(0, 2));
             return;
@@ -263,6 +278,12 @@ namespace spool::common::ui
         side.setJustificationType(juce::Justification::centredLeft);
         side.setInterceptsMouseClicks(false, false);
         add(side, ruler);
+        if (parts == Parts::Fader)
+        {
+            // A row of its own: the ruler and the line under it keep to the row's sides (StripFader::setSideInset).
+            fader.setSideInset(StripFader::kThumbHalf);
+            side.setBorderSize(juce::BorderSize<int>(1, 0, 1, 5));
+        }
     }
 
     int FaderRow::idealHeight() const
@@ -287,18 +308,13 @@ namespace spool::common::ui
         if (parts == Parts::Fader)
         {
             // The ruler first: it is the control. The note gets its line under it when the row has one to give, its
-            // text starting under the ruler's line; it is never drawn over the ruler.
+            // text starting at the row's left edge, where the ruler's first label does; it is never drawn over the
+            // ruler.
             fader.setBounds(row.removeFromTop(std::min(row.getHeight(), kRulerHeight)));
             if (row.getHeight() >= kSideHeight - 2)
-            {
-                const int textStart = juce::roundToInt(fader.trackArea().getX());
-                side.setBounds(row.removeFromTop(std::min(row.getHeight(), kSideHeight))
-                                   .withTrimmedLeft(std::max(0, textStart - side.getBorderSize().getLeft())));
-            }
+                side.setBounds(row.removeFromTop(std::min(row.getHeight(), kSideHeight)));
             else
-            {
                 side.setBounds({});
-            }
             return;
         }
         if (parts == Parts::Ranges)

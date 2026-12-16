@@ -25,9 +25,9 @@ namespace spool::deck
         constexpr int kDropPill = 28;
         constexpr int kBrowseWidth = 78;
         constexpr int kPrintWidth = 84;
-        constexpr int kKeyRow = 18;        // the file's key, LOCK, which key names the prints
+        constexpr int kKeyRow = 18;        // the file's key, LOCK, which key names the prints: while they say something
         constexpr int kLockWidth = 50;
-        constexpr int kTemposRow = 16;
+        constexpr int kTemposRow = 16;     // the tempo suggestions: while there are any
         constexpr int kPrintAtRow = 28;    // "PRINT at" the total, and the further speeds
         constexpr int kSpeedsWidth = 176;
         constexpr int kCancelWidth = 66;
@@ -37,13 +37,16 @@ namespace spool::deck
         constexpr int kLastGap = 8;        // between the tiles and the pre-fader line
         constexpr int kBottomGap = 4;      // under the folder, to the footer's line
         constexpr int kFolderLeast = 200;  // what the folder keeps beside a leftover's name
-        // The panel's least height: every row with a file loaded, the least window on the tiles, the last two lines.
+        // The panel's least height: every row with a file loaded and analysed, the list's least room, the last two
+        // lines.
         static_assert(kArmRow + kRowGap + kDropHeight + kRowGap + kKeyRow + kTemposRow + kRowGap + kPrintAtRow + kTilesGap
                           + PrintPanel::kLeastTiles + kLastGap + 2 * kLastLine + kBottomGap
                       == PrintPanel::kMinHeight);
 
-        // A tile: its name, its numbers, then the row of its buttons.
-        constexpr int kTilePad = 12;
+        // A tile: its name, its numbers, then the row of its buttons. Its words start as far inside it as the drop
+        // zone's do inside the zone.
+        constexpr int kTilePad = kDropPad;
+        constexpr int kTilePitch = PrintTile::kHeight + kTilesGap;  // a tile and the gap under it
         constexpr int kTileTop = 8;
         constexpr int kTileName = 18;
         constexpr int kTileDetail = 16;
@@ -243,6 +246,23 @@ namespace spool::deck
         juce::DragAndDropContainer::performExternalDragDropOfFiles({target.getFullPathName()}, false, this);
     }
 
+    // ---- TilesWindow ----
+
+    void TilesWindow::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+    {
+        // A wheel's notch: to the next tile's top that way. Fine scrolling, and sideways, as any viewport.
+        if (pitch <= 0 || wheel.isSmooth || wheel.deltaY == 0.0f || std::abs(wheel.deltaX) > std::abs(wheel.deltaY)
+            || !canScrollVertically())
+        {
+            juce::Viewport::mouseWheelMove(e, wheel);
+            return;
+        }
+        const bool down = wheel.deltaY < 0.0f;
+        const int at = getViewPositionY();
+        const int next = down ? (at / pitch + 1) * pitch : (at + pitch - 1) / pitch * pitch - pitch;
+        setViewPosition(getViewPositionX(), std::max(0, next));
+    }
+
     // ---- PrintTile ----
 
     PrintTile::PrintTile()
@@ -436,6 +456,7 @@ namespace spool::deck
         addAndMakeVisible(message);
 
         // ---- the tiles ----
+        tilesViewport.setPitch(kTilePitch);
         tilesViewport.setViewedComponent(&tileList, false);
         tilesViewport.setScrollBarsShown(true, false);
         tilesViewport.setScrollBarThickness(kScrollBar);
@@ -545,6 +566,11 @@ namespace spool::deck
         keyLine.setColour(juce::Label::textColourId, ui::toneColour(v.printKeyTone));
         rowsChanged |= setLabel(keyNote, fromStd(v.printKeyNote));
         rowsChanged |= setLabel(tempos, fromStd(v.printTempos));
+        if (const bool running = in.printAnalysis.state == AnalysisService::FileResult::State::Running; running != analysing)
+        {
+            analysing = running;
+            rowsChanged = true;
+        }
         if (const bool wanted = !v.printKeyNote.empty(); wanted != lockWanted)
         {
             lockWanted = wanted;
@@ -669,7 +695,8 @@ namespace spool::deck
             source.setColour(juce::Label::textColourId, ui::tokens::red);
             break;
         }
-        // The key and the tempos are the file's: their lines are there with a file, and take no room without one.
+        // The key and the tempos are the file's: their lines are there with a file, and take no room without one, or
+        // while they say nothing (layoutRows).
         const bool loaded = fileLoaded();
         source.setVisible(loaded);
         dropText.setVisible(!loaded);
@@ -1058,12 +1085,21 @@ namespace spool::deck
         }
         int y = zone.getBottom() + kRowGap;
 
-        // ---- the file's key with LOCK and which key names the prints; under them the tempo suggestions ----
-        if (fileLoaded())
+        // ---- the file's key with LOCK and which key names the prints; under them the tempo suggestions. Both start
+        // on the panel's left edge. Each line takes room only while it says something, so a file that is not analysed
+        // leaves its room to the list; while the analysis runs the tempos' line keeps its room, so nothing moves when
+        // the suggestions come ----
+        const bool keyRow = fileLoaded() && (keyLine.getText().isNotEmpty() || keyNote.getText().isNotEmpty());
+        const bool temposRow = fileLoaded() && (tempos.getText().isNotEmpty() || analysing);
+        keyLine.setBounds({});
+        lock.setBounds({});
+        keyNote.setBounds({});
+        tempos.setBounds({});
+        if (keyRow)
         {
             const bool locks = lock.isVisible();
-            const int keyMost = width - kDropPad - (locks ? 8 + kLockWidth : 0) - 8;
-            keyLine.setBounds(kDropPad, y, std::max(0, std::min(widthFor(keyLine), keyMost)), kKeyRow);
+            const int keyMost = width - (locks ? 8 + kLockWidth : 0) - 8;
+            keyLine.setBounds(0, y, std::max(0, std::min(widthFor(keyLine), keyMost)), kKeyRow);
             int x = keyLine.getRight() + 8;
             if (locks)
             {
@@ -1073,10 +1109,15 @@ namespace spool::deck
             keyNote.setBounds(x, y, std::max(0, width - x), kKeyRow);
             keyNote.setTooltip(widthFor(keyNote) > keyNote.getWidth() ? keyNote.getText() : juce::String());
             y += kKeyRow;
-            tempos.setBounds(kDropPad, y, width - kDropPad, kTemposRow);
-            tempos.setTooltip(widthFor(tempos) > tempos.getWidth() ? tempos.getText() : juce::String());
-            y += kTemposRow + kRowGap;
         }
+        if (temposRow)
+        {
+            tempos.setBounds(0, y, width, kTemposRow);
+            tempos.setTooltip(widthFor(tempos) > tempos.getWidth() ? tempos.getText() : juce::String());
+            y += kTemposRow;
+        }
+        if (keyRow || temposRow)
+            y += kRowGap;
 
         // ---- "PRINT at" the total, "and" the further speeds; Cancel while a print runs; what the print says ----
         printAt.setBounds(0, y, widthFor(printAt), kPrintAtRow);
@@ -1094,12 +1135,13 @@ namespace spool::deck
                                                                                                                    : juce::String());
         y += kPrintAtRow + kTilesGap;
 
-        // ---- the tiles take what is left, down to the last two lines. Those end over the window's footer: in as much
-        // of the panel as shows, but never so high that the list has no window left ----
+        // ---- the tiles have what is left, down to the last two lines (layoutTiles). Those end over the window's
+        // footer: in as much of the panel as shows, but never so high that the list has less than its least room ----
         const int least = y + kLeastTiles + kLastGap + 2 * kLastLine + kBottomGap;
         const int height = shownHeight < 0 ? getHeight() : juce::jlimit(std::min(least, getHeight()), getHeight(), shownHeight);
         const int lastTop = height - kBottomGap - 2 * kLastLine;
-        tilesViewport.setBounds(0, y, width, std::max(0, lastTop - kLastGap - y));
+        tilesTop = y;
+        tilesRoom = std::max(0, lastTop - kLastGap - y);
 
         // ---- the pre-fader line; the folder with its size, and at its right what a crash left in it ----
         preFader.setBounds(0, lastTop, width, kLastLine);
@@ -1121,9 +1163,13 @@ namespace spool::deck
 
     void PrintPanel::layoutTiles()
     {
-        // One tile under the other. A list taller than its window scrolls, and its tiles keep clear of the scroll bar.
-        const int contentHeight = tilesShown > 0 ? tilesShown * PrintTile::kHeight + (tilesShown - 1) * kTilesGap : 0;
-        const bool scrolls = contentHeight > tilesViewport.getHeight();
+        // One tile under the other. A list that fits its room has it all. A longer one scrolls in a window as high as
+        // the tiles that fit the room whole, so none is cut at the window's edge; with no room for one tile there is
+        // no window. The tiles of a list that scrolls keep clear of the scroll bar.
+        const int contentHeight = tilesShown > 0 ? tilesShown * kTilePitch - kTilesGap : 0;
+        const bool scrolls = contentHeight > tilesRoom;
+        const int whole = (tilesRoom + kTilesGap) / kTilePitch;
+        tilesViewport.setBounds(0, tilesTop, getWidth(), scrolls ? std::max(0, whole * kTilePitch - kTilesGap) : tilesRoom);
         const int width = std::max(0, tilesViewport.getWidth() - (scrolls ? kScrollBar + 4 : 0));
         tileList.setSize(width, contentHeight);
         for (int i = 0; i < tilesShown; ++i)

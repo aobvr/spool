@@ -280,7 +280,7 @@ namespace spool::common::ui
     }
 
     void drawRuler(juce::Graphics& g, float x0, float x1, float lineY, double low, double high,
-                   const std::vector<RulerTick>& ticks, float labelHeight)
+                   const std::vector<RulerTick>& ticks, float labelHeight, float labelsFrom, float labelsTo)
     {
         if (!(high > low) || !(x1 > x0))
             return;
@@ -298,7 +298,10 @@ namespace spool::common::ui
             {
                 g.setColour(tokens::steel);
                 const float width = juce::GlyphArrangement::getStringWidth(labels, t.label) + 6.0f;
-                const float left = std::clamp(x - width * 0.5f, x0 - width * 0.5f, x1 - width * 0.5f);
+                float left = std::clamp(x - width * 0.5f, x0 - width * 0.5f, x1 - width * 0.5f);
+                // Between the limits, when there are any: the words themselves, which stand 3 px inside their box.
+                if (labelsTo > labelsFrom)
+                    left = std::clamp(left, labelsFrom - 3.0f, std::max(labelsFrom - 3.0f, labelsTo - width + 3.0f));
                 g.drawText(t.label, juce::Rectangle<float>(left, lineY + 19.0f - labelHeight * 0.5f, width, labelHeight),
                            juce::Justification::centred, false);
             }

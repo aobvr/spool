@@ -231,7 +231,9 @@ namespace spool::deck::view
 
         // The status line beside the badge: the state without its badge while the tape plays ("LOOP 4 bars - audio
         // 2.3 s old ..."), bypassed or exporting; the guide in THRU and while TAPE rests (stopped, starved, idle, not
-        // yet engaged). Its tone is the state's, or Normal for the guide.
+        // yet engaged). Beside its badge the state does not say the badge's words again ("HOLDING 4.0 s" beside
+        // "1.00x") and does not open with a bracket ("MASTER role: held speed not in FL's file" beside "EXPORT").
+        // Its tone is the state's, or Normal for the guide.
         std::string statusDetail;
         Tone statusDetailTone = Tone::Normal;
         // What the state says after its badge while the guidance has the detail, to stand beside the badge: STARVED's

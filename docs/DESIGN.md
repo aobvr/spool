@@ -1058,7 +1058,7 @@ This route is exact whatever the Master strip does, because it resamples the fil
 
 #### 6.8.3 Export sidecar (MS3)
 
-1. **Arming.** `PRINT ON EXPORT` is a visible toggle with the target shown ("PRINT ON EXPORT 140.000 [armed]"). The calculator never arms it. When TAPE is engaged with a speed, the instruction line offers to arm it. A render shorter than 10 s (a bounce of a clip or a pattern) is skipped with the note "short render skipped" [rev-pu PU12].
+1. **Arming.** `PRINT ON EXPORT` is a visible toggle with the target shown ("PRINT ON EXPORT 140.000 [armed]"). The calculator never arms it. When TAPE is engaged with a speed, the sentence beside PRINT ON EXPORT offers to arm it. A render shorter than 10 s (a bounce of a clip or a pattern) is skipped with the note "short render skipped" [rev-pu PU12].
 2. **Conditions.** An offline render is detected (6.8.4), the role is MASTER, the toggle is armed, and the speed is not 0 at the render's start.
 3. **Capture.** The audio thread writes the frames of the Deck's main input to a lock-free FIFO (2 s). In an offline render the audio thread waits when the FIFO is full; blocking is acceptable in a render, and dropped audio is not [J-tech 5]. The print writer streams the resample (6.8.1).
 4. **What it captures.** The Deck sits in an insert slot, so the capture is **before FL's Master fader, Master track EQ, pan and stereo separation**. FL's export includes them [rev-host H4]. With them at their defaults the print is the resample of FL's file. With a fade-out on the Master fader it is not. The Print panel therefore always says: "The export print is taken before the Master's fader, EQ and pan: keep them neutral, or print FL's exported file." The command-line test of 13.5 proves this warning on a project with Master fader automation.
@@ -1076,7 +1076,7 @@ This route is exact whatever the Master strip does, because it resamples the fil
 
 #### 6.8.4 What FL's own file contains
 
-**Export role** (one setting, in the Print panel):
+**Export role** (one setting, on the Settings tab: the PRINT row):
 
 | Role | In an offline render the Deck's output is | Print |
 |---|---|---|
@@ -1087,7 +1087,7 @@ Why MASTER is the default: with FL at the original tempo, FL's own file cannot b
 
 Nothing about this is silent:
 
-- **While TAPE has a speed, the instruction line says:** "Export: FL's file is the 125 BPM original. Spool writes the 140 BPM print if armed."
+- **While TAPE has a speed, the sentence beside PRINT ON EXPORT says** what an export will write. Not armed: "FL's export stays at 125.000 BPM. Arm this to also get 140.000." Armed: "Your export also writes the 140.000 BPM print." In EFFECT role: "EFFECT role: FL's own file gets what TAPE plays."
 - **When the speed is automated** (the Deck sees it change during playback without a gesture in its window), in MASTER role the line says: "Automated speed is heard live but is not rendered into FL's file in MASTER role. For moves that should be in the song use Stop, Dip and Bend, or switch to EFFECT role" [rev-pu PU2].
 - **After a MASTER render in which the speed moved:** "Speed automation was not rendered (MASTER role)", sticky.
 - **After an EFFECT render:**
@@ -1648,7 +1648,7 @@ There is no lag meter and no starved state, because neither can occur in the Hos
 
 ### 8.7 The Spool Deck window
 
-A fixed window of 720 x 430 at 100 %, laid out in tabs (`docs/design/deck-layout.md`, decided 2026-12-12 after the one-page MS3 window was seen in FL; `docs/design/deck-style.md` decides how things look). A top bar and a status footer are the same on every tab; between them is one of four tabs: Speed, Live, Print, Settings. Every control lives on exactly one tab. The window opens on Speed; the tab chosen stays with the instance while it lives and is not saved in the project.
+A fixed window of 720 x 430 at 100 %, laid out in tabs (`docs/design/deck-layout.md`, decided 2026-12-12 after the one-page MS3 window was seen in FL; `docs/design/deck-style.md` decides how things look). A top bar and a status footer are the same on every tab; between them is one of four tabs: Speed, Live, Print, Settings. Every control lives on exactly one tab. The window opens on Speed; the tab chosen stays with the instance while it lives and is not saved in the project. Every tab keeps to one left edge and one right edge: what it writes, heads or outlines starts on the left margin, where the wordmark and the footer start, and what reaches the right ends on the right margin, where the mode buttons and the footer's line end. A ruler's line is inset by half its thumb, so the thumb stops on the margins, and its heading and end labels stand on them.
 
 The drawings show TAPE on the Master, project at 125, result 140, looping four bars, the print armed.
 
@@ -1732,7 +1732,7 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 | Footer | Status, beside the badge | While the tape plays: the corridor state of 6.6.3 with its numbers, without the badge's own words. In THRU and while TAPE rests (stopped, starved, idle): what FL's tempo must be for this mode and how to hear the result; it changes with the mode and with the placement (6.6.6), because TAPE needs FL at the original tempo and the plugin cannot set it. A status too long for the row goes under the badge. While the guidance has the status, what the state says after its badge ("nothing banked", `LOOP NOT REPEATING`, "CLAMPED at 2.00x") stands beside the badge |
 | Footer | resume | After reopening a TAPE save without "reopen in TAPE": "TAPE +196.20 c: resume" (6.14), at the right of the status row |
 | Footer | Hint | The hint after an edit made on a tab that has no hint line of its own |
-| Footer | Warnings and sticky notes | The standing export warning, the automated-speed line, PRINT INCOMPLETE (or a print that failed), then the sticky notes with their dismiss buttons (8.8). Each shows whole, on every tab. The footer is as tall as they need and grows over the tab; the tab's controls never move |
+| Footer | Warnings and sticky notes | The standing export warning, the automated-speed line, PRINT INCOMPLETE (or a print that failed), then the sticky notes with their dismiss buttons (8.8). Each shows whole, on every tab. The footer is as tall as they need and grows over the tab; the tab's controls never move. A row of the tab that the footer's top edge would cut through is covered whole, so a row shows whole or not at all |
 | Speed | BPM row | FL at the original tempo: SOURCE (= host, or typed) and the typeable RESULT, the result large. FL at the new tempo: `ORIGINAL [125.000] -> HOST 140.000`. The tag after the left label says HOST, or MANUAL in the warning colour (8.8) |
 | Speed | Tempo note and hint | At the right of the BPM row: "the host sends no tempo" (8.8), over the hint that follows an edit or a tempo step (6.2) |
 | Speed | Readings | The total as %, st, c and x, each typeable; typing solves for the speed |
@@ -1744,9 +1744,9 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 | Live | LOOP | 6.6.4: auto, off, or a typed length in bars |
 | Live | Re-prime, hold: hear live, Return | Re-prime starts the loop's priming again (6.6.4); hold: hear live is momentary THRU while held (6.6.6), and lets go when the tab is left; Return brings the tape back to rest (6.6.3) |
 | Live | Gesture buttons | 6.7: STOP (a switch), DIP, BEND (held, - or +), RETURN. Each is also a host parameter |
-| Print | PROJECT, drop zone, Browse, PRINT | 6.8: the project name; a dropped or browsed file shows its name, length, rate and true peak, then its detected key with LOCK and its tempo candidates |
+| Print | PROJECT, drop zone, Browse, PRINT | 6.8: the project name; a dropped or browsed file shows its name, length, rate and true peak, then its detected key with LOCK and its tempo candidates, each on a line that takes room only while it has something to say |
 | Print | PRINT AT | The speed a file print is made at, and a field for further speeds; a running print shows its progress and Cancel here |
-| Print | Tiles | The prints, newest first, in a list that scrolls: name, length, peak and source peak, the drag tile, Show, Copy path. The export print's tile is first. Incomplete prints are marked in red |
+| Print | Tiles | The prints, newest first, in a list that scrolls: name, length, peak and source peak, the drag tile, Show, Copy path. The export print's tile is first. Incomplete prints are marked in red. A tile shows whole or not at all: the list's window is as high as the tiles that fit its room, a notch of the wheel moves it by one tile, and it is not there while the footer leaves no room for one |
 | Print | Last lines | The pre-fader sentence (6.8.3); the folder, its size, and incomplete files left in it |
 | Settings | FL IS AT | Says which side the host tempo is on (6.2); asks when flipped to "the new tempo" |
 | Settings | SOURCE BPM | = host, or manual (the value itself is typed on Speed); `/2` and `x2` with FL at the new tempo |
@@ -1763,9 +1763,9 @@ Settings, what is set once and left, as labelled rows in two columns with two fu
 
 The two questions that are asked once (the flip to "the new tempo", the print format) stand over the window, whichever tab is chosen.
 
-In THRU the Live tab keeps its shape: its controls stay where they are, disabled, the corridor reads "THRU: the input passes through, 66 samples late." and one line says that the Live controls work in TAPE. The footer has no badge, and its status depends on the "FL is at" switch:
+In THRU the Live tab keeps its shape: its controls stay where they are, disabled, the corridor reads "THRU: the input passes through, 66 samples late." and one line says that the Live controls work in TAPE. Settings stays live in THRU: RING and the lookahead's report can be set before TAPE is engaged. The footer has no badge, and its status depends on the "FL is at" switch:
 
-- **FL at the new tempo.** The status reads, for example: "FL is at 140.000, original 125.000. Hosts and Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c." The Link roster and the ordered route R5 checklist (6.9) belong to this state; where they stand in the tab layout is not drawn yet (`deck-layout.md` places the MS3 window's controls). The Hosts and the Link roster apply only if the Host is built, and it is parked with MS2 (2026-12-11).
+- **FL at the new tempo.** The status reads, for example: "FL is at 140.000, original 125.000. Resample clips are already varispeeded; this plugin passes audio through. Sampler one-shot channels: set their pitch to +196 c. For a pitch shifter on the master (an approximation): +196.20 c." The Link roster and the ordered route R5 checklist (6.9) belong to this state; where they stand in the tab layout is not drawn yet (`deck-layout.md` places the MS3 window's controls). The Hosts and the Link roster apply only if the Host is built, and it is parked with MS2 (2026-12-11).
 - **FL at the original tempo.** THRU is a calculator and the home of Print: "FL is at 125.000. Nothing is processed. A print of this project at 140.000 would be +196.20 c: B min (10A) -3.8 c."
 
 ### 8.8 How the limits look
@@ -1785,7 +1785,7 @@ In THRU the Live tab keeps its shape: its controls stay where they are, disabled
 +------------------------------------------------------------------------------------------------------+
 ```
 
-The requested value stays on the SPEED ruler, the unreachable part of the ruler is shaded, and the badge, the words beside it and the meter turn to the warning colour. The footer says it on every tab. While a bank is being used, the status reads `BANK 0.62 s = 5.2 s left` and counts down; then the pitch glides to normal and STARVED appears. A slow-down (150 -> 140) shows `BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00`. Returning the speed to 0 after a slow-down shows `HOLDING 4.0 s at 1.00x`, and Return on the Live tab is live.
+The requested value stays on the SPEED ruler, the unreachable part of the ruler is shaded, and the badge, the words beside it and the meter turn to the warning colour. The footer says it on every tab. While a bank is being used, the status reads `BANK 0.62 s = 5.2 s left` and counts down; then the pitch glides to normal and STARVED appears. A slow-down (150 -> 140) shows `BEHIND 4.00 s - hearing bar 37.2, FL at 39.7 - ring full in 14:00`. Returning the speed to 0 after a slow-down shows `HOLDING 4.0 s` beside the badge `1.00x`, and Return on the Live tab is live.
 
 **No host tempo**, on the Speed tab:
 
@@ -1988,7 +1988,7 @@ Recommended FL settings:
 | Spool Deck on the Master | Last slot of the Master insert. Keep the Master fader, track EQ and pan neutral if the export print should match FL's file; otherwise print FL's exported file. "Report lookahead" off |
 | Export | WAV. "Trim PDC silence" on. Tail "Leave remainder" when a Deck runs in EFFECT role (it keeps the backlog in FL's file; to be confirmed by an EFFECT-role export test); otherwise either [FL 26.2 M27]. With "Wrap remainder" FL folds the tail onto the start of its own file; use the file print for that case |
 | Spool Deck on a bus, for tape moves | Placement "track"; lookahead 0.25 to 0.5 s with "Report lookahead" on, if starts must land on the grid |
-| Project tempo | The original tempo for TAPE and for printing. The new tempo for route R5 and for a pitch shifter (R6). The Deck's "FL is at" switch and its instruction line always say which |
+| Project tempo | The original tempo for TAPE and for printing. The new tempo for route R5 and for a pitch shifter (R6). The Deck's "FL is at" switch says which, and so does its footer status in THRU and while TAPE rests |
 
 ### 10.2 Ableton Live 12
 
@@ -2424,7 +2424,7 @@ Go: transparent at 1.0; no dropouts for 30 minutes at r = 1.12 and 0.93 at the u
 | 6 | Parked (2026-12-11): with MS2. A hosted plugin crash takes FL down | As when hosted natively | Per-call crash markers; pinned modules; owned threads; FL's bridged mode once M13 passes; exception guard in MS5 |
 | 7 | Parked (2026-12-11): with MS2. CPU: `r` times the synth | Certain / low to medium | The multiplier is on the strip |
 | 8 | Scope against the stated goal: the Host does nothing for the master by itself, and R5 is never complete in a typical project (FL-native EQs cannot be scaled; this user's most-used effect is one) | Certain / medium | The Deck from MS1; TAPE and Print scale everything; R5 recommended per project type with an ordered checklist and the audit tool, which say what R5 leaves unscaled |
-| 9 | The Deck's lag confuses: the sound and FL's playhead disagree | Likely at first / medium | The corridor meter with "hearing bar X, FL at Y" is the centre of the window; HOLDING and Return; hold-to-hear-live; stop flushes; the instruction line |
+| 9 | The Deck's lag confuses: the sound and FL's playhead disagree | Likely at first / medium | The corridor meter with "hearing bar X, FL at Y" on the Live tab, and the state in the footer on every tab; HOLDING and Return; hold-to-hear-live; stop flushes; the footer's guidance while TAPE rests |
 | 10 | Loop slip plays the previous pass after an edit | By design / low | Age always shown; bounded by one loop; Re-prime |
 | 11 | Loop wraps not visible, pattern lengths that confuse detection, a wrong typed Session-view length | Possible / medium | Three sources for the loop length; provisional loops confirmed from the audio; correlation-checked splices; LOOP NOT REPEATING |
 | 12 | FL does not call `process` while stopped, or Smart disable starves the Deck | Not seen in FL 26.2: FL called `process` while stopped about 271 times a second [FL 26.2 M2], and Smart disable never stopped a probe [FL 26.2 M6] / low | STOPPED state; infinite tail in TAPE; documented option |
@@ -2692,7 +2692,7 @@ MS1 was built, verified and committed on 2026-12-10. Its checks raised open poin
 | 7.3 | Three rules the code follows are written in: the glide also snaps when double precision stalls a slow glide; knot values are clamped to the rate range before the glide; on the Deck a transport start, a confirmed seek and a host reset or gap step the speed | T1.06 added the first two. T1.07's verifier found that the Deck did not step at those events, so a speed that arrived with one acted `D - L + 1` samples late (41 ms in the core test); the follow-up fixed it |
 | 7.8 | A bullet on the assertion lines of dev builds: queued on the audio thread for the message thread's timer to write; `OutputDebugStringA` is still called there, so DebugView is not run while FL plays | T1.09's verifier found the dev build writing JUCE's audio-thread assertions to the log file on that thread. The follow-up queues them; its verifier noted the system call that remains |
 | 8.3, 8.5 | The CDJ +/-16 % semitones read +2.569 / -3.018 (were +2.570 / -3.019); the 16 % fader span reads +256.9 / -301.8 c (was +257.0 / -301.9) | The old cells rounded the two-decimal cents a second time. The exact values, 12 log2(1.16) = +2.5694977 and 12 log2(0.84) = -3.0184652, round to +2.569 / -3.018. T1.04's tests already used them |
-| 8.8 | The "no host tempo" mock: the note "the host sends no tempo" stands in the "FL is at" row, not on the BPM row | The follow-up moved it there, so the hint after a tempo step keeps the BPM row's width and is no longer cut off (T1.10's second check) |
+| 8.8 | The "no host tempo" mock: the note "the host sends no tempo" stands in the "FL is at" row, not on the BPM row | The follow-up moved it there, so the hint after a tempo step keeps the BPM row's width and is no longer cut off (T1.10's second check). Superseded 2026-12-12 by the tab layout: the note stands at the right of the BPM row, over the hint |
 | 12.3 | The release preset keeps its PDBs beside the build too; PDBs are never installed. A release module names its PDB by file name alone (`/PDBALTPATH:%_PDB%`) | WER collects crash dumps of every program on this PC, and a dump of a release module could not be symbolised without its PDB. With the full path, every release module would carry the build folder and the Windows user name in it (the MS1 follow-up's gate) |
 | 13.4 #13 | The fake-host file-print scenario compares the print with the exact band-limited signal; libsamplerate is compared in the core tests. Accepted | The fake host links neither libsamplerate nor `spool_core` (T1.08) |
 | 13.7 | pluginval runs its own built-in copy of Steinberg's validator, version 3.7.14, and has no `--vst3validator` option; the pinned SDK 3.8.1 validator runs separately, through `tools\validator.ps1` | Found by T1.12 |

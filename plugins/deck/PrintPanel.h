@@ -39,6 +39,24 @@ namespace spool::deck
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DragTile)
     };
 
+    // The window on the Print tab's list of tiles. A notch of the mouse wheel moves the list by one tile, so the
+    // tiles in the window stay whole; a touchpad's fine scrolling and the scroll bar move it freely.
+    class TilesWindow final : public juce::Viewport
+    {
+    public:
+        TilesWindow() = default;
+
+        // A tile and the gap under it, in px: what one notch moves. 0: as any viewport.
+        void setPitch(int pixels) noexcept { pitch = pixels; }
+
+        void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    private:
+        int pitch = 0;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TilesWindow)
+    };
+
     // A print in the Print tab's list (docs/design/deck-layout.md): a wash panel with the print's name, its length
     // and peak under it, and a row with the drag tile, Show and Copy path, and after them a note (the rule applied to
     // the print, or what the export's print has to say) on one line or two. The three buttons are there while the
@@ -99,12 +117,14 @@ namespace spool::deck
     //     what an export will write beside it, and the project name at the right;
     //   - the drop zone with Browse and PRINT: a WAV, AIFF, FLAC or MP3 is loaded into the panel, and the zone then
     //     shows the file's line: its name, length, rate and true peak;
-    //   - with a file: its detected key with LOCK and which key names the prints, and its tempo suggestions (T3.06);
+    //   - with a file: its detected key with LOCK and which key names the prints, and its tempo suggestions (T3.06),
+    //     each line taking room only while it says something;
     //   - "PRINT at" the strip's total, and the further speeds ("140 and 110"), Cancel and the progress while a
     //     print runs;
     //   - the tiles, in a list that scrolls: the last export's print first (its state and file, PRINT INCOMPLETE in
     //     the warning colour, its notes), then one tile per print of the last PRINT, the newest first, with its
-    //     length, its peak beside the source's true peak and the rule applied to it;
+    //     length, its peak beside the source's true peak and the rule applied to it. A tile shows whole or not at
+    //     all: the list's window is as high as the tiles that fit its room, and is not there when not one fits;
     //   - the pre-fader line, always (the export print is taken before the Master's fader, EQ and pan);
     //   - the folder with its size, and prints left incomplete by a crash (6.8.1).
     // The last two lines stay in view: while the window's footer covers the panel's bottom (setShownHeight) the list
@@ -118,14 +138,15 @@ namespace spool::deck
                              public juce::FileDragAndDropTarget
     {
     public:
-        // The least height at which every row fits and the list of tiles keeps a window. The window gives the panel
-        // its whole tab.
+        // The least height at which every row fits and the list of tiles keeps its least room. The window gives the
+        // panel its whole tab.
         static constexpr int kMinHeight = 240;
 
         // How much of the panel's height shows, from its top: the window's footer covers the rest while it has more to
         // say than its status row. The rows are laid out in that much, so the pre-fader line and the folder end over
-        // the footer and the list of tiles is as much shorter; the panel's own bounds stay. The list keeps a window of
-        // kLeastTiles: a footer too tall for that covers the last lines. Negative (the default): the whole panel shows.
+        // the footer and the list of tiles has as much less room; the panel's own bounds stay. The list's room is not
+        // made smaller than kLeastTiles (no tile fits it then, and the list is not there): a footer too tall for that
+        // covers the last lines. Negative (the default): the whole panel shows.
         static constexpr int kLeastTiles = 40;
         void setShownHeight(int height);
 
@@ -232,6 +253,7 @@ namespace spool::deck
         bool lockWanted = false;  // a key was detected: LOCK shows while the file's lines do
         juce::Label keyNote;
         juce::Label tempos;
+        bool analysing = false;   // the file's analysis runs: the tempos' line keeps its room for what is to come
 
         // "PRINT at".
         common::ui::Caption printAt{"PRINT at", 10.5f, true};
@@ -242,10 +264,12 @@ namespace spool::deck
         juce::Label message;
 
         // The tiles: a list in a window that scrolls. The tiles are made as the list grows and kept.
-        juce::Viewport tilesViewport;
+        TilesWindow tilesViewport;
         juce::Component tileList;
         juce::OwnedArray<PrintTile> tiles;
         int tilesShown = 0;
+        int tilesTop = 0;                     // where the list starts, and the room it has down to the last lines
+        int tilesRoom = 0;
         int shownHeight = -1;                 // setShownHeight
         std::vector<view::Line> exportLines;  // the export's tile, as the view-model made it
         juce::File exportFile;                // the export's print, if it has a file

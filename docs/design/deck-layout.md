@@ -48,6 +48,11 @@ Three layouts were drawn (`deck-layout\layout-A-compact.png`, `layout-B-tabs.png
   - They are never cut short: the text may wrap to two lines.
   - They show on every tab.
 - The window opens on the Speed tab. The selected tab is remembered while the plugin instance lives. It is not saved in the project.
+- **One left edge and one right edge** (added 2026-12-13, after the tab window was seen as built).
+  - What a tab writes, heads or outlines starts on the window's left margin, where the wordmark and the status line start. What reaches the right ends on the right margin, where THRU / TAPE and the status line's rule end.
+  - A ruler's line is inset by half its thumb and no more, so the thumb stops on the margins; its heading and its end labels stand on the margins.
+  - The controls after the row headings of Live and Settings are a column of their own.
+- When warnings make the status area grow over a tab, a row it cannot leave whole is not shown at all: nothing is drawn cut in half.
 
 ### Speed (the default tab)
 
@@ -73,9 +78,10 @@ Everything that only matters while the tape plays:
 
 - PRINT ON EXPORT with its sentence (the same control as on the Speed tab) and the project name.
 - The drop zone with Browse and PRINT.
-  - Once a file is loaded it shows the file's line (name, length, rate, true peak), the detected key with LOCK, and the tempo candidates.
+  - Once a file is loaded it shows the file's line (name, length, rate, true peak), the detected key with LOCK, and the tempo candidates. The key's and the tempos' lines take room only while they have something to say.
   - The "PRINT at ... and further speeds" row appears here too.
 - The prints, newest first, as tiles: name, length, peak (and source peak), drag me, Show, Copy path. Incomplete prints are marked.
+  - A tile shows whole or not at all: the list's window is as high as the tiles that fit, and scrolls a tile at a time.
 - One quiet line: the folder, its size, and "export prints are taken before the Master fader".
 
 ### Settings

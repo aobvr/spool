@@ -58,7 +58,14 @@ namespace spool::deck
     //     print that failed) and the sticky notes, each whole. It grows over the tab when it has more to say; the
     //     tab's controls never move. Speed, Live and Settings end above a footer of up to 116 px (a stopped TAPE's
     //     guide with the standing warning takes 114), and on Print the list of tiles gives the footer the room
-    //     (PrintPanel::setShownHeight). A taller footer (several sticky notes at once) covers the tab's last rows.
+    //     (PrintPanel::setShownHeight). A taller footer (several sticky notes at once) covers the tab's last rows,
+    //     each whole: a row its top edge would cut through is covered as well (RowCover).
+    // One left edge and one right edge: what a tab writes, heads or outlines starts on the left margin, where the
+    // wordmark and the footer start, and what reaches the right ends on the right margin, where the mode pills and
+    // the footer's line end. A number that reads as text (the left tempo, the readings) has its first digit on the
+    // margin, and its box, which shows only under the mouse, reaches kNumberHang px beyond. A ruler's line is inset by
+    // half its thumb, so the thumb stops on the margins, and its heading and end labels stand on them. The controls
+    // after the headings of Live and Settings are a column of their own.
     // Every control lives on one tab; the top bar and the footer are the same on all four. The tab chosen stays with
     // the instance while it lives (Processor::editorTab) and is not saved. DESIGN 8.7 draws each tab and lists the
     // controls; tests/tab_layout_test.cpp checks the layout and draws every state 8.7 and 8.8 name, on its tab, to
@@ -76,6 +83,9 @@ namespace spool::deck
         static constexpr int kHeight = 430;
         static constexpr int kMargin = 28;
         static constexpr int kTopBar = 56;
+        // How far the box of a number that reads as text reaches into the left margin, so that its first digit stands
+        // on the margin.
+        static constexpr int kNumberHang = common::ui::TotalRow::kReadingInset;
 
         explicit Editor(Processor& processor);
         ~Editor() override;
@@ -158,6 +168,9 @@ namespace spool::deck
         void layoutPrintRow();
         void layoutReadouts();
         void layoutFooter();
+        void layoutCover();
+        // What the tab shows, as rows that are seen whole or not at all, in the window.
+        [[nodiscard]] std::vector<juce::Rectangle<int>> rowsShown();
 
         Processor& processor;
         // First in, last out: the fonts and the grain every part below draws with (deck-style.md).
@@ -256,6 +269,7 @@ namespace spool::deck
         // ---- Print, the footer and what is over everything ----
         common::ui::QuestionBox question;  // before the print panel, which asks its questions in it
         PrintPanel print;
+        RowCover cover;  // over the rows the footer's top would cut through; behind the footer
         StatusFooter statusFooter;
         juce::TextButton resume;  // over the footer's status row, at the right
         juce::TooltipWindow tooltips{this, 700};
