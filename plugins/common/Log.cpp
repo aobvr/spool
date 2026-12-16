@@ -8,9 +8,11 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <process.h>
 #include <utility>
 #include <vector>
+
+#if JUCE_WINDOWS
+#include <process.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
  #define WIN32_LEAN_AND_MEAN
@@ -19,6 +21,11 @@
  #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <ctime>
+#include <limits.h>
+#include <unistd.h>
+#endif
 
 #ifndef SPOOL_FILE_LOGGER
  #define SPOOL_FILE_LOGGER 0
@@ -67,6 +74,61 @@ namespace spool::common
             return static_cast<juce::int64>(reinterpret_cast<juce::pointer_sized_int>(juce::Thread::getCurrentThreadId()));
         }
 
+#if !JUCE_WINDOWS
+        // The local time's offset from UTC in seconds, read with localtime_r on threads that may take a lock (Log::Use,
+        // the message thread's lines, drain) and used without one by formatLine: localtime_r takes libc's time zone
+        // lock, which the audio thread must never wait for. A change of the offset (summer time) is picked up by the
+        // next message-thread line or drain, the 30 Hz timers' at the latest.
+        std::atomic<long> utcOffsetSeconds{0};
+
+        void refreshUtcOffset() noexcept
+        {
+            const std::time_t now = std::time(nullptr);
+            std::tm local{};
+            if (localtime_r(&now, &local) != nullptr)
+                utcOffsetSeconds.store(local.tm_gmtoff, std::memory_order_relaxed);
+        }
+
+        // What GetLocalTime gives on Windows, from the realtime clock (read through the commpage: no lock, no system
+        // call) and the cached offset, by arithmetic alone (H. Hinnant's days-to-civil).
+        struct LocalTime
+        {
+            std::uint64_t wYear = 0, wMonth = 0, wDay = 0, wHour = 0, wMinute = 0, wSecond = 0, wMilliseconds = 0;
+        };
+
+        LocalTime localTimeNow() noexcept
+        {
+            timespec ts{};
+            clock_gettime(CLOCK_REALTIME, &ts);
+            const long long local = static_cast<long long>(ts.tv_sec) + utcOffsetSeconds.load(std::memory_order_relaxed);
+            long long days = local / 86400;
+            long long seconds = local % 86400;
+            if (seconds < 0)
+            {
+                seconds += 86400;
+                --days;
+            }
+            const long long z = days + 719468;
+            const long long era = (z >= 0 ? z : z - 146096) / 146097;
+            const long long doe = z - era * 146097;
+            const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+            const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            const long long mp = (5 * doy + 2) / 153;
+            const long long day = doy - (153 * mp + 2) / 5 + 1;
+            const long long month = mp < 10 ? mp + 3 : mp - 9;
+            const long long year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+            LocalTime t;
+            t.wYear = static_cast<std::uint64_t>(year);
+            t.wMonth = static_cast<std::uint64_t>(month);
+            t.wDay = static_cast<std::uint64_t>(day);
+            t.wHour = static_cast<std::uint64_t>(seconds / 3600);
+            t.wMinute = static_cast<std::uint64_t>((seconds / 60) % 60);
+            t.wSecond = static_cast<std::uint64_t>(seconds % 60);
+            t.wMilliseconds = static_cast<std::uint64_t>(ts.tv_nsec / 1000000);
+            return t;
+        }
+#endif
+
         // "yyyy-mm-dd hh:mm:ss.mmm [thread] " for the message thread's lines.
         juce::String stamp()
         {
@@ -78,10 +140,15 @@ namespace spool::common
         // The same line for any other thread, into `out` (at most `capacity` bytes, no terminator): a text that does not
         // fit is cut at a character boundary and ends in "...". Returns the length. No allocation and no lock:
         // GetLocalTime reads the system's shared time page, toRawUTF8 is the string's own storage (JUCE keeps UTF-8).
+        // Elsewhere localTimeNow() does the same from the realtime clock.
         int formatLine(char* out, int capacity, const juce::String& text) noexcept
         {
+           #if JUCE_WINDOWS
             SYSTEMTIME t{};
             GetLocalTime(&t);
+           #else
+            const LocalTime t = localTimeNow();
+           #endif
             int used = 0;
             const auto put = [&](char c) noexcept {
                 if (used < capacity)
@@ -302,8 +369,13 @@ namespace spool::common
                 return false;
             pruneFolder(folder, s.slug);
 
+           #if JUCE_WINDOWS
             const juce::String stem = s.slug + "-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-p"
                                       + juce::String(_getpid());
+           #else
+            const juce::String stem = s.slug + "-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-p"
+                                      + juce::String(static_cast<int>(getpid()));
+           #endif
             juce::File file = folder.getChildFile(stem + (s.filesOpened > 0 ? "-" + juce::String(s.filesOpened) : juce::String()) + ".log");
             for (int n = s.filesOpened + 1; file.exists(); ++n)
                 file = folder.getChildFile(stem + "-" + juce::String(n) + ".log");
@@ -363,10 +435,22 @@ namespace spool::common
         void writeFromAnotherThread(const juce::String& text) noexcept
         {
             char line[Log::kQueueLineBytes + 2];
+           #if JUCE_WINDOWS
             const int length = formatLine(line, Log::kQueueLineBytes, text);
             line[length] = '\n';
             line[length + 1] = '\0';
             OutputDebugStringA(line);
+           #else
+            // The debugger output off Windows is stderr, where JUCE's own Logger::outputDebugString writes too: one
+            // write(2) per line, so lines from different threads never interleave. A line with its newline is at most
+            // PIPE_BUF bytes, which a pipe (the fake host's capture) takes whole. A stderr that blocks (a pipe nobody
+            // reads) would hold this thread; hosts send it to a file or /dev/null.
+            static_assert(Log::kQueueLineBytes <= PIPE_BUF, "a line and its newline fit one atomic pipe write");
+            const int length = formatLine(line, Log::kQueueLineBytes - 1, text);
+            line[length] = '\n';
+            line[length + 1] = '\0';
+            [[maybe_unused]] const auto wrote = ::write(STDERR_FILENO, line, static_cast<std::size_t>(length) + 1);
+           #endif
            #if SPOOL_FILE_LOGGER
             if (pushLine(line, length))
             {
@@ -388,6 +472,9 @@ namespace spool::common
             writeFromAnotherThread(text);
             return;
         }
+       #if !JUCE_WINDOWS
+        refreshUtcOffset();
+       #endif
         const juce::String line = stamp() + text;
         juce::Logger::outputDebugString(line);
        #if SPOOL_FILE_LOGGER
@@ -402,6 +489,9 @@ namespace spool::common
 
     int Log::drain()
     {
+       #if !JUCE_WINDOWS
+        refreshUtcOffset();
+       #endif
        #if SPOOL_FILE_LOGGER
         if (insideWrite)
             return 0; // asked from inside the file code itself: the next drain takes them
@@ -445,6 +535,9 @@ namespace spool::common
 
     Log::Use::Use()
     {
+       #if !JUCE_WINDOWS
+        refreshUtcOffset();
+       #endif
         const std::lock_guard<std::mutex> lock(logMutex());
         if (users++ > 0)
             return;
@@ -480,7 +573,14 @@ namespace spool::common
         const juce::String override = juce::SystemStats::getEnvironmentVariable(kFolderVariable, {});
         if (juce::File::isAbsolutePath(override))
             return juce::File(override);
+       #if JUCE_WINDOWS
         return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Spool").getChildFile("logs");
+       #elif JUCE_MAC
+        // ~/Library/Logs/Spool, where Console.app lists it (JUCE's user application data folder is ~/Library on macOS).
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Logs").getChildFile("Spool");
+       #else
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Spool").getChildFile("logs");
+       #endif
     }
 
     juce::File Log::currentFile()

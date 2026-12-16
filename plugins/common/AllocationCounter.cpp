@@ -9,11 +9,14 @@
  #define SPOOL_TEST_FEATURES 0
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
-#include <malloc.h>
 #include <new>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 
 namespace
 {
@@ -36,7 +39,24 @@ namespace
     void* allocateAligned(std::size_t size, std::align_val_t alignment) noexcept
     {
         note();
+       #if defined(_WIN32)
         return _aligned_malloc(size == 0 ? 1 : size, static_cast<std::size_t>(alignment));
+       #else
+        // posix_memalign wants a power of two that is a multiple of sizeof(void*); its memory is freed with free, as
+        // libc++'s own aligned new does, so memory from either side can be freed by the other.
+        void* p = nullptr;
+        const std::size_t align = std::max(static_cast<std::size_t>(alignment), sizeof(void*));
+        return posix_memalign(&p, align, size == 0 ? 1 : size) == 0 ? p : nullptr;
+       #endif
+    }
+
+    void freeAligned(void* p) noexcept
+    {
+       #if defined(_WIN32)
+        _aligned_free(p);
+       #else
+        std::free(p);
+       #endif
     }
    #endif
 }
@@ -146,32 +166,32 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept
 
 void operator delete(void* p, std::align_val_t) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 void operator delete[](void* p, std::align_val_t) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept
 {
-    _aligned_free(p);
+    freeAligned(p);
 }
 
 #endif

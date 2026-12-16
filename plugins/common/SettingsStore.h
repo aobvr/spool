@@ -7,8 +7,8 @@
 
 namespace spool::common
 {
-    // The user's settings file (DESIGN 6.11, 11.3): %APPDATA%\Spool\settings.json, one JSON object for every Spool
-    // instance on the machine. It holds per-user things only, never project data: the print format and the overs
+    // The user's settings file (DESIGN 6.11, 11.3): %APPDATA%\Spool\settings.json (on macOS
+    // ~/Library/Application Support/Spool/settings.json), one JSON object for every Spool instance on the machine. It holds per-user things only, never project data: the print format and the overs
     // rule (6.8.5), the default print folder, and in MS2 the recent and favourite plugins, the UID-to-path map and
     // the editor style per hosted plugin.
     //
@@ -18,6 +18,11 @@ namespace spool::common
     // moved over the original (MoveFileEx), so a reader sees the old file or the new one, never a torn one. Reads
     // take the same mutex, which keeps them from meeting a rename half-way.
     //
+    // On macOS the named mutex is an exclusive flock on a lock file named after it, in the user's temporary folder
+    // (Spool.locks), deleted by its holder when it lets go; the move is rename(2), which replaces atomically. Reads
+    // take no lock there: a POSIX rename never meets an open file half-way, so they cannot see a torn file, never
+    // wait and write nothing.
+    //
     // Nothing is cached: each read goes to the file. Constructing a store touches nothing (no file writes in
     // constructors, 11.4 rule 8); the folder and the file are made by the first change. Not for the audio thread.
     class SettingsStore
@@ -26,14 +31,14 @@ namespace spool::common
         static constexpr const char* kMutexName = "Local\\Spool.Settings";
         static constexpr int kDefaultLockTimeoutMs = 5000;
 
-        // %APPDATA%\Spool\settings.json.
+        // %APPDATA%\Spool\settings.json; ~/Library/Application Support/Spool/settings.json on macOS.
         [[nodiscard]] static juce::File defaultFile();
 
         // The file and the mutex name can be moved for tests, so they never touch the user's own settings.
         explicit SettingsStore(juce::File file = defaultFile(), juce::String mutexName = kMutexName);
 
-        // The whole file as an object: an empty object when it is missing, unreadable, or the mutex could not be
-        // had in time.
+        // The whole file as an object: an empty object when it is missing, unreadable, or (on Windows) the mutex could
+        // not be had in time.
         [[nodiscard]] juce::var read() const;
 
         // One key's value, or a void var.

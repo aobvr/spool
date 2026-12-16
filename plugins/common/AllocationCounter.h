@@ -9,7 +9,10 @@ namespace spool::common
     //
     // With SPOOL_TEST_FEATURES=1, AllocationCounter.cpp replaces the global operator new and delete of the plugin
     // module (each plugin DLL links the static C runtime, so this covers the module's own code and JUCE, and never
-    // the host). An allocation made on a thread while an AllocationScope is open on it is counted. The processor opens
+    // the host). On macOS the bundle keeps them unexported (cmake/SpoolPlugin.cmake), so the same holds for the
+    // module's own code and JUCE; the C++ library is the system's dylib there, so allocations made inside its
+    // out-of-line code are not counted. An allocation made on a thread while an AllocationScope is open on it is
+    // counted. The processor opens
     // one around its processBlock, so the count is "allocations inside process": JUCE's wrapper around the call is
     // outside it, and so are the threads that build rings and prints.
     //

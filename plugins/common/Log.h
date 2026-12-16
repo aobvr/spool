@@ -7,16 +7,19 @@
 
 namespace spool::common
 {
-    // The plugins' log (DESIGN 11.3: %LOCALAPPDATA%\Spool\logs, five files of 1 MB, written off the audio thread).
+    // The plugins' log (DESIGN 11.3: %LOCALAPPDATA%\Spool\logs, on macOS ~/Library/Logs/Spool; five files of 1 MB,
+    // written off the audio thread).
     //
-    // Every line goes to the debugger output (OutputDebugString), where DebugView and the fake host see it. In builds
+    // Every line goes to the debugger output (OutputDebugString; on macOS stderr, where JUCE's Logger writes too), where
+    // DebugView and the fake host see it. In builds
     // with SPOOL_FILE_LOGGER=1 (the development identity) the line also goes to a file, and the log is installed as
     // JUCE's logger, so JUCE's assertions (JUCE_LOG_ASSERTIONS) land in the file and still reach the debugger output:
     // the fake host counts them there.
     //
     // Files: <folder>\<plugin>-<yyyymmdd-hhmmss>-p<pid>.log, one per module per process, a new one after 1 MB, and
     // never more than five in the folder (the oldest of this plugin's go first). <folder> is %SPOOL_LOG_DIR% when that
-    // is set (tests point it at the build tree), else %LOCALAPPDATA%\Spool\logs. The file is created by the first line
+    // is set (tests point it at the build tree), else %LOCALAPPDATA%\Spool\logs (~/Library/Logs/Spool on macOS). The
+    // file is created by the first line
     // written, never before. Nothing is written while a plugin is constructed (11.4 rule 8): the processor logs nothing
     // in its constructor. It does log from its first host call that changes something, not only from prepareToPlay:
     // setStateInformation, updateTrackProperties (its first call, then each change of the name or colour) and the
@@ -28,7 +31,8 @@ namespace spool::common
     //   - on the message thread, the line goes to the debugger output and to the file, after any lines other threads
     //     queued, under a mutex;
     //   - on any other thread, write() takes no lock, allocates nothing and touches no file. The line, cut to
-    //     kQueueLineBytes, goes to the debugger output (OutputDebugStringA) and into a fixed queue of kQueueLines lines
+    //     kQueueLineBytes (on macOS one byte less, so the line and its newline make one atomic write(2) to stderr),
+    //     goes to the debugger output (OutputDebugStringA) and into a fixed queue of kQueueLines lines
     //     that drain() empties into the file on the message thread. A full queue drops the line and counts it; the
     //     next drain writes how many were dropped. (OutputDebugString is the system's: it raises an exception that a
     //     debugger or the fake host may catch, and when DebugView listens it takes the system's DBWin mutex.)
