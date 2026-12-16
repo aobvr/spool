@@ -21,6 +21,19 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+#endif
+
 using namespace spool;
 using namespace spool::print;
 using namespace spool::test::print;
@@ -38,7 +51,11 @@ namespace
         return file.write(ch, static_cast<int>(frames));
     }
 
+#if defined(_WIN32)
     constexpr const wchar_t* kChildDirVariable = L"SPOOL_PRINT_CHILD_DIR";
+#else
+    constexpr const char* kChildDirVariable = "SPOOL_PRINT_CHILD_DIR";
+#endif
 }
 
 TEST_CASE("Print file: a partial while it is written, a complete header and the rename at the end", "[print]")
@@ -283,11 +300,18 @@ TEST_CASE("Print file: the partial of a print that was stopped is listed with it
 // wait to be killed.
 TEST_CASE("Print file: the child process that is killed", "[.print-child]")
 {
+#if defined(_WIN32)
     wchar_t buffer[4096];
     const DWORD n = GetEnvironmentVariableW(kChildDirVariable, buffer, 4096);
     if (n == 0 || n >= 4096)
         SKIP("run by the test of a killed writer");
     const std::filesystem::path dir(std::wstring(buffer, n));
+#else
+    const char* value = std::getenv(kChildDirVariable);
+    if (value == nullptr || *value == '\0')
+        SKIP("run by the test of a killed writer");
+    const std::filesystem::path dir(value);
+#endif
 
     Resampler resampler(15.0 / 14.0, 2);
     PrintFile file;
@@ -296,7 +320,11 @@ TEST_CASE("Print file: the child process that is killed", "[.print-child]")
     const float* ch[2] = {x.data(), x.data()};
     REQUIRE(resampler.push(ch, 480000, file));
     writeTextFile(dir.parent_path() / "child-ready", "ready");
+#if defined(_WIN32)
     Sleep(60000);
+#else
+    std::this_thread::sleep_for(std::chrono::seconds(60));
+#endif
 }
 
 TEST_CASE("Print file: a killed writer leaves only a .partial.wav", "[print]")
@@ -305,6 +333,7 @@ TEST_CASE("Print file: a killed writer leaves only a .partial.wav", "[print]")
     const auto dir = base / "prints";
     std::filesystem::create_directories(dir);
 
+#if defined(_WIN32)
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     std::wstring commandLine = L"\"" + exe + L"\" \"Print file: the child process that is killed\"";
@@ -331,6 +360,38 @@ TEST_CASE("Print file: a killed writer leaves only a .partial.wav", "[print]")
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     REQUIRE(ready);
+#else
+    // The same run of this executable as a child, with the folder in its environment; SIGKILL is the crash.
+    const std::string exe = (exeDirectory() / std::filesystem::path(spool::test::print::exeName())).string();
+    std::string childName = "Print file: the child process that is killed";
+    std::vector<std::string> environment;
+    for (char** e = environ; *e != nullptr; ++e)
+        if (std::string_view(*e).rfind(std::string(kChildDirVariable) + "=", 0) != 0)
+            environment.emplace_back(*e);
+    environment.push_back(std::string(kChildDirVariable) + "=" + dir.string());
+    std::vector<char*> envp;
+    for (auto& e : environment)
+        envp.push_back(e.data());
+    envp.push_back(nullptr);
+    std::string exeArg = exe;
+    char* argv[] = {exeArg.data(), childName.data(), nullptr};
+    pid_t child = -1;
+    const int spawned = posix_spawn(&child, exe.c_str(), nullptr, nullptr, argv, envp.data());
+    REQUIRE(spawned == 0);
+
+    // Wait until the child has written its audio, then kill it as a crash would.
+    bool ready = false;
+    for (int i = 0; i < 600 && !ready; ++i)
+    {
+        ready = std::filesystem::exists(base / "child-ready");
+        if (!ready)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    kill(child, SIGKILL);
+    int status = 0;
+    waitpid(child, &status, 0);
+    REQUIRE(ready);
+#endif
 
     CHECK(filesIn(dir) == std::vector<std::string>{"killed.partial.wav"});
     const Header h = readHeader(dir / "killed.partial.wav");

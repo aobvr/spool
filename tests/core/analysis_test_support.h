@@ -5,6 +5,7 @@
 
 #include "analysis_test_signals.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,6 +13,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #include <cstdint>
 #include <cstring>
@@ -28,10 +32,24 @@ namespace spool::test::analysis
 
     inline std::filesystem::path exeDirectory()
     {
+#if defined(_WIN32)
         std::wstring path(32768, L'\0');
         const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         path.resize(n);
         return std::filesystem::path(path).parent_path();
+#elif defined(__APPLE__)
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::string path(size, '\0');
+        if (_NSGetExecutablePath(path.data(), &size) != 0)
+            return std::filesystem::current_path();
+        path.resize(std::strlen(path.c_str()));
+        std::error_code ec;
+        const auto real = std::filesystem::canonical(path, ec);
+        return (ec ? std::filesystem::path(path) : real).parent_path();
+#else
+        return std::filesystem::canonical("/proc/self/exe").parent_path();
+#endif
     }
 
     // <exe folder>\analysis-scratch\<name>, emptied and made: inside the build tree.

@@ -6,6 +6,7 @@
 
 #include "spool_core/PrintWriter.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -13,6 +14,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -29,11 +33,43 @@ namespace spool::test::print
     // The folder of the running test executable.
     inline std::filesystem::path exeDirectory()
     {
+#if defined(_WIN32)
         std::wstring path(32768, L'\0');
         const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         path.resize(n);
         return std::filesystem::path(path).parent_path();
+#elif defined(__APPLE__)
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::string path(size, '\0');
+        if (_NSGetExecutablePath(path.data(), &size) != 0)
+            return std::filesystem::current_path();
+        path.resize(std::strlen(path.c_str()));
+        std::error_code ec;
+        const auto real = std::filesystem::canonical(path, ec);
+        return (ec ? std::filesystem::path(path) : real).parent_path();
+#else
+        return std::filesystem::canonical("/proc/self/exe").parent_path();
+#endif
     }
+
+#if !defined(_WIN32)
+    // The running test executable's file name.
+    inline std::string exeName()
+    {
+#if defined(__APPLE__)
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::string path(size, '\0');
+        if (_NSGetExecutablePath(path.data(), &size) != 0)
+            return {};
+        path.resize(std::strlen(path.c_str()));
+        return std::filesystem::path(path).filename().string();
+#else
+        return std::filesystem::canonical("/proc/self/exe").filename().string();
+#endif
+    }
+#endif
 
     // <exe folder>\print-scratch\<name>, emptied and made.
     inline std::filesystem::path freshScratch(std::string_view name)
