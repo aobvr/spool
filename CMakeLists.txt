@@ -76,6 +76,7 @@ set(SPOOL_COMPONENTS
   plugins/common
   plugins/deck
   plugins/probe
+  installer
   tools/spool_wavtool
   tools/spool_keytool
   tests/core
