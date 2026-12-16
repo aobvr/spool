@@ -35,6 +35,7 @@ namespace spool::common::notifications
         int removeAfterForTest = 0;
        #endif
 
+       #if JUCE_WINDOWS
         int removeAfterMs()
         {
            #if SPOOL_TEST_FEATURES
@@ -43,6 +44,7 @@ namespace spool::common::notifications
            #endif
             return kRemoveAfterMs;
         }
+       #endif
 
        #if JUCE_WINDOWS
         constexpr UINT kCallbackMessage = WM_APP + 0x5A1;
@@ -211,7 +213,9 @@ namespace spool::common::notifications
         if (wanted == "shell")
             return Route::Shell;
         const juce::String name = juce::File::createFileWithoutCheckingPath(executableName).getFileNameWithoutExtension().toLowerCase();
-        if (name.startsWith("spool_") || name == "flfakehost" || name == "validator" || name == "pluginval")
+        // osxflfakehost: the fake host's FL-flavoured program on macOS, where JUCE knows FL by "OsxFL" in the name.
+        if (name.startsWith("spool_") || name == "flfakehost" || name == "osxflfakehost" || name == "validator"
+            || name == "pluginval")
             return Route::Log;
         return Route::Shell;
     }
@@ -235,10 +239,21 @@ namespace spool::common::notifications
             if (auto* window = NotifyWindow::get())
                 shown = window->add(title, text);
        #endif
+       #if JUCE_WINDOWS
         Log::write("notification: " + title + ": " + text
                    + (shown ? juce::String(" (shown in Windows)")
                             : viaShell ? juce::String(onMessageThread ? " (Windows refused it)" : " (not on the message thread: log only)")
                                        : juce::String(" (log only in this program)")));
+       #else
+        // System notifications are Windows' (Shell_NotifyIcon) only so far. On macOS one would be posted as the host
+        // (UNUserNotificationCenter), which needs the host's permission; until that is built a notification is this log
+        // line, and the Deck window's note still tells the user.
+        juce::ignoreUnused(shown);
+        Log::write("notification: " + title + ": " + text
+                   + (viaShell ? juce::String(onMessageThread ? " (macOS notifications are not built yet: log only)"
+                                                              : " (not on the message thread: log only)")
+                               : juce::String(" (log only in this program)")));
+       #endif
     }
 
    #if SPOOL_TEST_FEATURES

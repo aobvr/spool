@@ -117,6 +117,7 @@ namespace spool::common::ui
         else
         {
             // deck-style.md: without the files, the system's Segoe UI at the same weights.
+           #if JUCE_WINDOWS
             switch (face)
             {
             case Face::Regular:
@@ -124,6 +125,17 @@ namespace spool::common::ui
             case Face::SemiBold: options = juce::FontOptions("Segoe UI Semibold", height, juce::Font::plain); break;
             case Face::Display: options = juce::FontOptions("Segoe UI", height, juce::Font::bold); break;
             }
+           #else
+            // macOS has no Segoe UI: the system's sans serif, bold for the semibold and display faces.
+            const juce::String sans = juce::Font::getDefaultSansSerifFontName();
+            switch (face)
+            {
+            case Face::Regular:
+            case Face::Medium: options = juce::FontOptions(sans, height, juce::Font::plain); break;
+            case Face::SemiBold:
+            case Face::Display: options = juce::FontOptions(sans, height, juce::Font::bold); break;
+            }
+           #endif
         }
         if (trackingEm != 0.0f)
             options = options.withKerningFactor(trackingEm * kEmPerHeight);

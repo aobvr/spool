@@ -209,7 +209,11 @@ namespace spool::deck
     DragTile::DragTile()
     {
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+       #if JUCE_MAC
+        setTooltip("Drag the print to FL's Playlist, a sampler or Finder");
+       #else
         setTooltip("Drag the print to FL's Playlist, a sampler or Explorer");
+       #endif
     }
 
     void DragTile::setFile(const juce::File& file)
@@ -274,7 +278,11 @@ namespace spool::deck
         note.setMinimumHorizontalScale(1.0f);
         show.getProperties().set("fontHeight", 12.0f);
         copy.getProperties().set("fontHeight", 12.0f);
+       #if JUCE_MAC
+        show.setTooltip("Show in Finder");
+       #else
         show.setTooltip("Show in Explorer");
+       #endif
         copy.setTooltip("Copy the file's path");
         show.onClick = [this] {
             if (shown.file.existsAsFile())

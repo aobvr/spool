@@ -34,8 +34,8 @@ namespace spool::common
 
         // Where show() goes. Shell (a Windows notification) in a host. Log (the log only) in Spool's own test programs
         // and validators, whose runs must never put a notification on the desktop of a user making music: executables
-        // named spool_*, FLFakeHost, validator and pluginval. The environment variable SPOOL_NOTIFICATIONS ("log" or
-        // "shell") overrides both.
+        // named spool_*, FLFakeHost (OsxFLFakeHost on macOS), validator and pluginval. The environment variable
+        // SPOOL_NOTIFICATIONS ("log" or "shell") overrides both. On macOS Shell is a log line too for now (show()).
         enum class Route
         {
             Shell,
