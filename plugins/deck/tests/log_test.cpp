@@ -23,6 +23,28 @@
 #include <memory>
 #include <thread>
 
+#if !JUCE_WINDOWS
+#include <cstdlib>
+#include <ctime>
+#include <string>
+#endif
+
+TEST_CASE("log: without SPOOL_LOG_DIR the folder is the system's place for an application's logs", "[deck][log]")
+{
+    // ctest points SPOOL_LOG_DIR at the build tree; without it the log goes to %LOCALAPPDATA%\Spool\logs on Windows and
+    // to ~/Library/Logs/Spool on macOS, where Console.app lists it. Only the path is read: nothing is written there.
+    const juce::String previous = juce::SystemStats::getEnvironmentVariable(spool::common::Log::kFolderVariable, {});
+    spool::test::deck::setTestEnvironment(spool::common::Log::kFolderVariable, {});
+    const juce::File folder = spool::common::Log::folder();
+    spool::test::deck::setTestEnvironment(spool::common::Log::kFolderVariable, previous);
+    INFO(folder.getFullPathName());
+   #if JUCE_WINDOWS
+    CHECK(folder == juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Spool").getChildFile("logs"));
+   #elif JUCE_MAC
+    CHECK(folder == juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Library/Logs/Spool"));
+   #endif
+}
+
 #if SPOOL_TEST_FEATURES && SPOOL_FILE_LOGGER
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
@@ -64,6 +86,38 @@ namespace
             ++count;
         return count;
     }
+
+   #if !JUCE_WINDOWS
+    // The time zone (TZ) of this process for one test, put back after it; tzset has the C library read it again.
+    class TimeZone
+    {
+    public:
+        explicit TimeZone(const char* zone)
+        {
+            const char* was = std::getenv("TZ");
+            hadOne = was != nullptr;
+            previous = was != nullptr ? was : "";
+            setenv("TZ", zone, 1);
+            tzset();
+        }
+
+        ~TimeZone()
+        {
+            if (hadOne)
+                setenv("TZ", previous.c_str(), 1);
+            else
+                unsetenv("TZ");
+            tzset();
+        }
+
+        TimeZone(const TimeZone&) = delete;
+        TimeZone& operator=(const TimeZone&) = delete;
+
+    private:
+        bool hadOne = false;
+        std::string previous;
+    };
+   #endif
 }
 
 TEST_CASE("log: a line from another thread takes no lock, allocates nothing and writes no file; the drain writes it",
@@ -135,6 +189,45 @@ TEST_CASE("log: a line from another thread takes no lock, allocates nothing and 
     CHECK(cut->endsWith("..."));
     CHECK(cut->getNumBytesAsUTF8() <= static_cast<std::size_t>(Log::kQueueLineBytes));
     CHECK(juce::CharPointer_UTF8::isValidString(cut->toRawUTF8(), static_cast<int>(cut->getNumBytesAsUTF8())));
+}
+
+TEST_CASE("log: a line from another thread is stamped with the local time", "[deck][log]")
+{
+    // On Windows that stamp is GetLocalTime's. On macOS it is the realtime clock plus the local time's offset from UTC,
+    // which the threads that may take a lock read and the others only use: here under a zone 5:30 ahead of UTC with no
+    // summer time, so an offset left out, taken twice or counted in the wrong unit shows, on a Mac that runs on UTC too.
+   #if !JUCE_WINDOWS
+    const TimeZone zone("Asia/Kolkata");
+    REQUIRE(juce::Time::getCurrentTime().getUTCOffsetSeconds() == 5 * 3600 + 30 * 60);
+   #endif
+    const juce::ScopedJuceInitialiser_GUI juceRuntime;
+    const LogFolder logs("log-local-time");
+    const Log::Use use;
+    Log::write("log test: the message thread's line");
+    const juce::File file = Log::currentFile();
+    REQUIRE(file.getParentDirectory() == logs.folder);
+
+    const juce::String text = "log test: the local time on another thread";
+    const juce::int64 before = juce::Time::currentTimeMillis();
+    std::thread([&] { Log::write(text); }).join();
+    const juce::int64 after = juce::Time::currentTimeMillis();
+    REQUIRE(Log::drain() == 1);
+
+    // "yyyy-mm-dd hh:mm:ss.mmm [thread] text", read back as a local time: between the times read around the write.
+    // Both come from the same realtime clock, so the bounds hold to the millisecond; 100 ms is left for a clock step.
+    juce::String line;
+    for (const auto& written : juce::StringArray::fromLines(file.loadFileAsString()))
+        if (written.endsWith(text))
+            line = written;
+    REQUIRE(line.isNotEmpty());
+    INFO(line.toStdString());
+    REQUIRE(line.substring(0, 24).matchesWildcard("????-??-?? ??:??:??.??? ", false));
+    const auto field = [&line](int from, int to) { return line.substring(from, to).getIntValue(); };
+    const juce::Time stamped(field(0, 4), field(5, 7) - 1, field(8, 10), field(11, 13), field(14, 16), field(17, 19),
+                             field(20, 23), true);
+    CAPTURE(before, stamped.toMilliseconds(), after);
+    CHECK(stamped.toMilliseconds() >= before - 100);
+    CHECK(stamped.toMilliseconds() <= after + 100);
 }
 
 TEST_CASE("log: a full queue drops lines and counts them, and the drain says how many", "[deck][log]")
