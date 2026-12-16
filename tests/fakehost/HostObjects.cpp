@@ -1,6 +1,17 @@
 #include "fakehost/HostObjects.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <CoreFoundation/CoreFoundation.h>
+
+#include <cerrno>
+#include <condition_variable>
+#include <cstdio>
+
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -50,13 +61,59 @@ namespace spool::fakehost
 
     void pumpMessages()
     {
+#if defined(_WIN32)
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+#else
+        // JUCE on macOS posts its messages to the main thread's run loop (CFRunLoopGetMain): every source waiting
+        // there is handled, one at a time, until none is.
+        while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource)
+        {
+        }
+#endif
     }
+
+#if !defined(_WIN32)
+    void waitForMessages(double seconds)
+    {
+        // Returns when a source was handled or the time is up. A run loop with no source at all returns at once
+        // (kCFRunLoopRunFinished), so then the wait is a plain sleep.
+        if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true) == kCFRunLoopRunFinished)
+            std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+    }
+
+    namespace
+    {
+        void performNothing(void*)
+        {
+        }
+    }
+
+    MessageThreadWake::MessageThreadWake()
+    {
+        CFRunLoopSourceContext context{};
+        context.perform = performNothing;
+        source_ = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context);
+        CFRunLoopAddSource(CFRunLoopGetMain(), static_cast<CFRunLoopSourceRef>(source_), kCFRunLoopCommonModes);
+    }
+
+    MessageThreadWake::~MessageThreadWake()
+    {
+        auto* source = static_cast<CFRunLoopSourceRef>(source_);
+        CFRunLoopSourceInvalidate(source);
+        CFRelease(source);
+    }
+
+    void MessageThreadWake::signal() noexcept
+    {
+        CFRunLoopSourceSignal(static_cast<CFRunLoopSourceRef>(source_));
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
+#endif
 
     // --- HostContext -----------------------------------------------------------------------------------
 
@@ -190,6 +247,7 @@ namespace spool::fakehost
 
     // --- DebugOutput -----------------------------------------------------------------------------------
 
+#if defined(_WIN32)
     namespace
     {
         // OutputDebugStringA raises this exception and handles it itself when no debugger does;
@@ -273,6 +331,194 @@ namespace spool::fakehost
                 out.push_back(line);
         return out;
     }
+#else
+    namespace
+    {
+        // macOS has no OutputDebugString: JUCE's Logger::outputDebugString writes to stderr, and so do Spool's
+        // development logs (plugins/common/Log.cpp). While a Scope lives, file descriptor 2 is the write end of a pipe;
+        // a reader thread splits what arrives into lines, records each, and writes everything on to the real stderr,
+        // so the output is still seen. What cannot carry over from Windows: the writing thread is not known, so each
+        // line's thread is "stderr", and lines are recorded when the reader gets them. mark() and since() first send a
+        // sync line through the pipe and wait for the reader to reach it, so every line written before the call is in.
+        constexpr std::size_t kMaximumLines = 100000;
+        constexpr char kControl[] = "\x1fspool-debug-output ";  // a sync or end line, never recorded or passed on
+
+        struct Capture
+        {
+            std::mutex mutex;
+            std::condition_variable reached;
+            std::vector<DebugLine> lines;
+            std::uint64_t next = 0;
+            int scopes = 0;
+            int realStderr = -1;   // a copy of the stderr the process had, where everything read goes on to
+            int readEnd = -1;
+            std::thread reader;
+            std::uint64_t syncsSent = 0;
+            std::uint64_t syncsSeen = 0;
+        };
+
+        Capture& capture()
+        {
+            static Capture* instance = new Capture;  // never destroyed: the reader may run during exit
+            return *instance;
+        }
+
+        void writeAll(int fd, const char* data, std::size_t size)
+        {
+            while (size > 0)
+            {
+                const ssize_t n = ::write(fd, data, size);
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n <= 0)
+                    return;
+                data += n;
+                size -= static_cast<std::size_t>(n);
+            }
+        }
+
+        // Returns false at the end line.
+        bool takeLine(Capture& c, std::string line)
+        {
+            if (line.rfind(kControl, 0) == 0)
+            {
+                const std::string what = line.substr(sizeof(kControl) - 1);
+                if (what == "end")
+                    return false;
+                std::scoped_lock lock(c.mutex);
+                c.syncsSeen = std::max<std::uint64_t>(c.syncsSeen, std::stoull(what));
+                c.reached.notify_all();
+                return true;
+            }
+            line.push_back('\n');
+            writeAll(c.realStderr, line.data(), line.size());
+            line.pop_back();
+            while (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            std::scoped_lock lock(c.mutex);
+            const std::uint64_t sequence = c.next++;
+            if (c.lines.size() < kMaximumLines)
+                c.lines.push_back({sequence, std::move(line), "stderr", nowMs()});
+            return true;
+        }
+
+        void readLines(Capture& c, int fd)
+        {
+            std::string pending;
+            char buffer[4096];
+            for (;;)
+            {
+                const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n <= 0)
+                    break;
+                pending.append(buffer, static_cast<std::size_t>(n));
+                std::size_t start = 0;
+                for (std::size_t end = pending.find('\n'); end != std::string::npos; end = pending.find('\n', start))
+                {
+                    if (!takeLine(c, pending.substr(start, end - start)))
+                        return;
+                    start = end + 1;
+                }
+                pending.erase(0, start);
+            }
+            if (!pending.empty())
+                takeLine(c, pending);
+        }
+
+        // One control line into the pipe, in a single write so no other writer's bytes land inside it.
+        void sendControl(const std::string& what)
+        {
+            const std::string line = kControl + what + "\n";
+            writeAll(STDERR_FILENO, line.data(), line.size());
+        }
+
+        // Waits until the reader has every line written before this call. Without a Scope there is nothing to wait for.
+        void sync(Capture& c)
+        {
+            std::uint64_t id = 0;
+            {
+                std::scoped_lock lock(c.mutex);
+                if (c.scopes == 0)
+                    return;
+                id = ++c.syncsSent;
+            }
+            std::fflush(stderr);
+            sendControl(std::to_string(id));
+            std::unique_lock lock(c.mutex);
+            c.reached.wait_for(lock, std::chrono::seconds(10), [&] { return c.syncsSeen >= id; });
+        }
+    }
+
+    DebugOutput::Scope::Scope()
+    {
+        Capture& c = capture();
+        std::scoped_lock lock(c.mutex);
+        if (c.scopes++ > 0)
+            return;
+        int fds[2] = {-1, -1};
+        if (::pipe(fds) != 0)
+            return;
+        std::fflush(stderr);
+        c.realStderr = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+        ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        ::dup2(fds[1], STDERR_FILENO);
+        ::close(fds[1]);
+        c.readEnd = fds[0];
+        c.reader = std::thread([&c, fd = fds[0]] { readLines(c, fd); });
+    }
+
+    DebugOutput::Scope::~Scope()
+    {
+        Capture& c = capture();
+        std::thread reader;
+        {
+            std::scoped_lock lock(c.mutex);
+            if (--c.scopes > 0 || c.realStderr < 0)
+                return;
+            reader = std::move(c.reader);
+        }
+        // The end line, then the real stderr back on descriptor 2 (which closes this end of the pipe).
+        std::fflush(stderr);
+        sendControl("end");
+        if (reader.joinable())
+            reader.join();
+        ::dup2(c.realStderr, STDERR_FILENO);
+        std::scoped_lock lock(c.mutex);
+        ::close(c.realStderr);
+        ::close(c.readEnd);
+        c.realStderr = -1;
+        c.readEnd = -1;
+    }
+
+    int DebugOutput::processStderr()
+    {
+        Capture& c = capture();
+        std::scoped_lock lock(c.mutex);
+        return c.realStderr >= 0 ? c.realStderr : STDERR_FILENO;
+    }
+
+    std::uint64_t DebugOutput::mark()
+    {
+        Capture& c = capture();
+        sync(c);
+        std::scoped_lock lock(c.mutex);
+        return c.next;
+    }
+
+    std::vector<DebugLine> DebugOutput::since(std::uint64_t mark)
+    {
+        Capture& c = capture();
+        sync(c);
+        std::scoped_lock lock(c.mutex);
+        std::vector<DebugLine> out;
+        for (const DebugLine& line : c.lines)
+            if (line.sequence >= mark)
+                out.push_back(line);
+        return out;
+    }
+#endif
 
     bool isJuceAssertion(const std::string& line) noexcept
     {

@@ -10,8 +10,18 @@
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
 #include "public.sdk/source/vst/utility/stringconvert.h"
 
+#if defined(_WIN32)
 #include <windows.h>
 #include <timeapi.h>
+#else
+#include <cstdlib>
+
+#include <cstring>
+
+#include <mach-o/dyld.h>
+#include <pthread.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -30,10 +40,20 @@ namespace spool::fakehost
     {
         std::string executableStem()
         {
+#if defined(_WIN32)
             std::wstring path(32768, L'\0');
             const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
             path.resize(length);
             return std::filesystem::path(path).stem().string();
+#else
+            std::uint32_t size = 0;
+            _NSGetExecutablePath(nullptr, &size);
+            std::string path(size, '\0');
+            if (_NSGetExecutablePath(path.data(), &size) != 0)
+                return {};
+            path.resize(std::strlen(path.c_str()));
+            return std::filesystem::path(path).stem().string();
+#endif
         }
 
         std::string toUtf8(const std::filesystem::path& path)
@@ -113,19 +133,26 @@ namespace spool::fakehost
         };
 
         // Raises the system timer resolution to 1 ms for a paced run (per process on Windows 10 2004
-        // and later), so sleeping until a block is due is accurate.
+        // and later), so sleeping until a block is due is accurate. macOS sleeps to the microsecond
+        // already: nothing to raise there.
         class TimerResolution
         {
         public:
             explicit TimerResolution(bool on) : on_(on)
             {
+#if defined(_WIN32)
                 if (on_)
                     timeBeginPeriod(1);
+#else
+                static_cast<void>(on_);
+#endif
             }
             ~TimerResolution()
             {
+#if defined(_WIN32)
                 if (on_)
                     timeEndPeriod(1);
+#endif
             }
             TimerResolution(const TimerResolution&) = delete;
             TimerResolution& operator=(const TimerResolution&) = delete;
@@ -238,6 +265,16 @@ namespace spool::fakehost
     FakeHost::FakeHost(HostOptions options)
         : options_(std::move(options)), messageThread_(std::this_thread::get_id()), debugMark_(DebugOutput::mark())
     {
+#if !defined(_WIN32)
+        // JUCE on macOS posts its messages to the main thread's run loop, which only the process's main thread can
+        // run: a fake host made on any other thread would never deliver a plugin's timers or async updates.
+        if (pthread_main_np() == 0)
+        {
+            std::fputs("fake host: on macOS a FakeHost must be made on the process's main thread, which is the "
+                       "plugin's message thread\n", stderr);
+            std::abort();
+        }
+#endif
         setThreadLabel("message");
         if (options_.name.empty())
             options_.name = executableStem();
@@ -303,10 +340,25 @@ namespace spool::fakehost
             }
             if (!report.empty())
             {
+#if defined(_WIN32)
                 std::fputs(report.c_str(), stderr);
                 std::fflush(stderr);
                 std::fflush(stdout);
                 TerminateProcess(GetCurrentProcess(), 3);
+#else
+                // Straight to the process's own stderr: the debug capture's reader (HostObjects.cpp) would not pass it
+                // on before the process ends.
+                std::fflush(stdout);
+                const int fd = DebugOutput::processStderr();
+                for (std::size_t at = 0; at < report.size();)
+                {
+                    const ssize_t n = ::write(fd, report.data() + at, report.size() - at);
+                    if (n <= 0)
+                        break;
+                    at += static_cast<std::size_t>(n);
+                }
+                std::_Exit(3);  // no destructors and no atexit handlers: the plugin's threads may be stuck
+#endif
             }
         }
     }
@@ -905,7 +957,11 @@ namespace spool::fakehost
         while (std::chrono::steady_clock::now() < end)
         {
             pumpMessages();
+#if defined(_WIN32)
             MsgWaitForMultipleObjectsEx(0, nullptr, 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+#else
+            waitForMessages(0.001);
+#endif
         }
         pumpMessages();
     }
@@ -952,13 +1008,17 @@ namespace spool::fakehost
                              [](const ParamPoint& a, const ParamPoint& b) { return a.sample < b.sample; });
             notes_ = spec.notes;
             std::stable_sort(notes_.begin(), notes_.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.sample < b.sample; });
+#if defined(_WIN32)
             wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
         }
 
         ~Runner()
         {
+#if defined(_WIN32)
             if (wake_ != nullptr)
                 CloseHandle(wake_);
+#endif
         }
 
         Runner(const Runner&) = delete;
@@ -1022,7 +1082,11 @@ namespace spool::fakehost
                 runMessageTasks();
                 if (driverDone_.load() && allScheduledDone())
                     break;
+#if defined(_WIN32)
                 MsgWaitForMultipleObjectsEx(1, &wake_, 5, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+#else
+                waitForMessages(0.005);
+#endif
             }
             runMessageTasks();
             driver_.reset();
@@ -1043,7 +1107,11 @@ namespace spool::fakehost
 
         void wakeMain()
         {
+#if defined(_WIN32)
             SetEvent(wake_);
+#else
+            wake_.signal();
+#endif
         }
 
         void postToMessageThread(std::function<void()> task)
@@ -1456,7 +1524,11 @@ namespace spool::fakehost
 
         std::atomic<std::size_t> position_{0};
         std::atomic<bool> driverDone_{false};
+#if defined(_WIN32)
         HANDLE wake_ = nullptr;
+#else
+        MessageThreadWake wake_;  // made on the message thread with the Runner
+#endif
         std::mutex queueMutex_;
         std::deque<std::function<void()>> messageTasks_;
         std::mutex doneMutex_;

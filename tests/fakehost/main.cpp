@@ -7,8 +7,10 @@
 
 #include <catch2/catch_session.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
 #include <ole2.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -126,8 +128,11 @@ int main(int argc, char* argv[])
     // Before any scenario loads a plugin; ctest sets its own folder, which is kept.
     spool::fakehost::scenario::setLogFolder();
 
-    // The main thread is a GUI host's main thread: a single-threaded apartment that pumps messages.
+    // The main thread is a GUI host's main thread: a single-threaded apartment that pumps messages. On macOS it is the
+    // thread whose run loop JUCE posts to (CFRunLoopGetMain), with nothing to initialise first.
+#if defined(_WIN32)
     const HRESULT ole = OleInitialize(nullptr);
+#endif
 
     Catch::Session session;
     int result = session.applyCommandLine(static_cast<int>(catchArgs.size()), catchArgs.data());
@@ -140,7 +145,9 @@ int main(int argc, char* argv[])
         result = session.run();
     }
 
+#if defined(_WIN32)
     if (SUCCEEDED(ole))
         OleUninitialize();
+#endif
     return result;
 }

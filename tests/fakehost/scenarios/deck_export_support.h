@@ -32,12 +32,12 @@ namespace deckscenario
             std::error_code ec;
             std::filesystem::remove_all(prints, ec);
             std::ofstream(settingsFile, std::ios::binary | std::ios::trunc) << "{\"printFormat\":\"" << format << "\",\"printOvers\":\"trim\"}";
-            SetEnvironmentVariableW(L"SPOOL_TEST_SETTINGS", settingsFile.c_str());
+            spool::fakehost::scenario::setEnvironment("SPOOL_TEST_SETTINGS", settingsFile);
         }
 
         ~ExportPlace()
         {
-            SetEnvironmentVariableW(L"SPOOL_TEST_SETTINGS", nullptr);
+            spool::fakehost::scenario::setEnvironment("SPOOL_TEST_SETTINGS", std::nullopt);
         }
 
         ExportPlace(const ExportPlace&) = delete;

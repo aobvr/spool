@@ -10,7 +10,11 @@
 
 #include "deck_export_support.h"
 
+#if defined(_WIN32)
 #include <tlhelp32.h>
+#else
+#include <mach/mach.h>
+#endif
 
 #include <format>
 #include <thread>
@@ -26,6 +30,18 @@ namespace
     // The threads this process has now.
     int processThreads()
     {
+#if !defined(_WIN32)
+        // macOS: the task's threads. They include the system's own (libdispatch's pool, which grows and shrinks by
+        // itself), so a count can only rise above a baseline because of them, never because a Deck thread went.
+        thread_act_array_t threads = nullptr;
+        mach_msg_type_number_t count = 0;
+        if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+            return -1;
+        for (mach_msg_type_number_t i = 0; i < count; ++i)
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
+        return static_cast<int>(count);
+#else
         const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snapshot == INVALID_HANDLE_VALUE)
             return -1;
@@ -36,13 +52,16 @@ namespace
             count += entry.th32OwnerProcessID == GetCurrentProcessId() ? 1 : 0;
         CloseHandle(snapshot);
         return count;
+#endif
     }
 
+#if defined(_WIN32)
     // Whether a module of this name is loaded in the process.
     bool moduleLoaded(const wchar_t* name)
     {
         return GetModuleHandleW(name) != nullptr;
     }
+#endif
 
     // An armed Deck in TAPE at +119.44 c with its ring, released, ready for a render's offline prepare.
     void armed(FakeHost& host, const Channel& channel, const ExportPlace& place, const std::string& project)
@@ -247,7 +266,7 @@ TEST_CASE("deck.12", "[fakehost-deck]")
                 << "\nproject=file\nsourceBpm=140\nformat=float32\novers=trim\n"
                 << std::format("speeds={},{}", kCents, -kCents) << "\nresult=" << ExportPlace::utf8(dir / "result.txt") << "\n";
         }
-        REQUIRE(SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", request.c_str()));
+        REQUIRE(scenario::setEnvironment("SPOOL_TEST_PRINT", request));
         const int threadsBefore = processThreads();
         {
             FakeHost host;
@@ -262,7 +281,7 @@ TEST_CASE("deck.12", "[fakehost-deck]")
                 for (const auto& entry : std::filesystem::directory_iterator(prints / "file", e))
                     writing = writing || ExportPlace::utf8(entry.path().filename()).find(".partial.wav") != std::string::npos;
             }
-            SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", nullptr);
+            scenario::setEnvironment("SPOOL_TEST_PRINT", std::nullopt);
             REQUIRE(writing);
             REQUIRE(host.release());
             host.unload();
@@ -283,5 +302,12 @@ TEST_CASE("deck.12", "[fakehost-deck]")
         CHECK_FALSE(std::filesystem::exists(dir / "result.txt"));  // the hook's last job was dropped with the Deck
     }
 
+#if defined(_WIN32)
     CHECK_FALSE(moduleLoaded(L"Spool Deck (dev).vst3"));
+#else
+    // dyld never unloads an image that holds Objective-C classes, which every JUCE plugin does, so on macOS the module
+    // stays mapped after the host lets it go; what is checked above (no thread of it runs on) is what matters.
+    WARN("macOS keeps a JUCE plugin's module mapped after it is released (dyld does not unload Objective-C images); "
+         "its unload is checked on Windows only");
+#endif
 }

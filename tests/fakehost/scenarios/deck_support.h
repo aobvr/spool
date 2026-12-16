@@ -23,6 +23,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -30,6 +31,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -61,12 +63,11 @@ namespace deckscenario
     // unset, the Deck's log goes to <out>/<program>/<scenario>/logs.
     inline void useLogFolder(std::string_view scenario)
     {
-        wchar_t existing[8];
-        if (GetEnvironmentVariableW(L"SPOOL_LOG_DIR", existing, 8) > 0)
+        if (!scenario::environmentPath("SPOOL_LOG_DIR").empty())
             return;
         const auto folder = scenario::outputDir(scenario) / "logs";
         std::filesystem::create_directories(folder);
-        SetEnvironmentVariableW(L"SPOOL_LOG_DIR", folder.c_str());
+        scenario::setEnvironment("SPOOL_LOG_DIR", folder);
     }
 
     // The Deck's test channel, for the window's actions and its status. Message thread only, as the window's calls.

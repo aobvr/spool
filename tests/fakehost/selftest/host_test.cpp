@@ -7,7 +7,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "selftest/ChildProcess.h"
+
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -451,12 +458,21 @@ TEST_CASE("selftest.host.memory streams", "[fakehost-self]")
 TEST_CASE("selftest.host.debug output is captured in-process", "[fakehost-self]")
 {
     FakeHost host;
+#if defined(_WIN32)
     OutputDebugStringW(L"spool fake host self-test line\n");
     OutputDebugStringA("JUCE Assertion failure in juce_Example.cpp:42\n");
+#else
+    // macOS: what JUCE's Logger::outputDebugString and Spool's logs write there, stderr.
+    std::fputs("spool fake host self-test line\n", stderr);
+    std::fputs("JUCE Assertion failure in juce_Example.cpp:42\n", stderr);
+    std::fflush(stderr);
+#endif
     const auto lines = host.debugOutput();
     REQUIRE(lines.size() == 2);
     CHECK(lines[0].text == "spool fake host self-test line");
-    CHECK(lines[0].thread == "message");
+#if defined(_WIN32)
+    CHECK(lines[0].thread == "message");  // the writing thread is known only on Windows, where the capture is a call
+#endif
     CHECK(host.juceAssertions() == 1);
 }
 
@@ -478,6 +494,17 @@ TEST_CASE("selftest.host.bundles by name", "[fakehost-self]")
 // setActive, and must end with exit code 3 and say what hung.
 TEST_CASE("selftest.host.the watchdog ends a hung process", "[fakehost-self]")
 {
+#if !defined(_WIN32)
+    const auto log = scenario::outputDir("selftest.watchdog") / "child-output.txt";
+    setenv("SPOOL_WATCHDOG_CHILD", "1", 1);  // the child inherits it
+    const selftest::ChildRun run = selftest::runThisProgram({"selftest.host.watchdog child"}, log);
+    unsetenv("SPOOL_WATCHDOG_CHILD");
+    INFO(run.output);
+    CHECK(run.finished);
+    CHECK(run.exitCode == 3);
+    CHECK(run.output.find("has not returned") != std::string::npos);
+    CHECK(run.output.find("setActive(true) on the message thread") != std::string::npos);
+#else
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     std::wstring command = L"\"" + exe + L"\" \"selftest.host.watchdog child\"";
@@ -513,14 +540,20 @@ TEST_CASE("selftest.host.the watchdog ends a hung process", "[fakehost-self]")
     CHECK(exitCode == 3);
     CHECK(output.find("has not returned") != std::string::npos);
     CHECK(output.find("setActive(true) on the message thread") != std::string::npos);
+#endif
 }
 
 // The child of the test above. A wildcard such as "selftest.*" selects hidden test cases too, so it hangs only when
 // its parent runs it.
 TEST_CASE("selftest.host.watchdog child", "[.fakehost-watchdog-child]")
 {
+#if defined(_WIN32)
     if (GetEnvironmentVariableW(L"SPOOL_WATCHDOG_CHILD", nullptr, 0) == 0)
         SKIP("only the watchdog test runs this");
+#else
+    if (std::getenv("SPOOL_WATCHDOG_CHILD") == nullptr)
+        SKIP("only the watchdog test runs this");
+#endif
     auto log = std::make_shared<MockLog>();
     auto plugin = makeMockPlugin(log);
     FakeHost host({.hangTimeout = std::chrono::milliseconds(500)});

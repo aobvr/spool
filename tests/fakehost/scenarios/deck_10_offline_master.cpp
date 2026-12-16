@@ -236,9 +236,9 @@ TEST_CASE("deck.10.print", "[fakehost-deck]")
         // A Deck whose writer sleeps 10 ms after each piece it takes from the FIFO (development builds): the render
         // outruns it, fills the 2 s FIFO and waits (6.8.3 step 3).
         host.unload();
-        SetEnvironmentVariableW(L"SPOOL_TEST_SLOW_CAPTURE_MS", L"10");
+        scenario::setEnvironment("SPOOL_TEST_SLOW_CAPTURE_MS", "10");
         const bool reloaded = host.load(scenario::requireBundle("deck"));
-        SetEnvironmentVariableW(L"SPOOL_TEST_SLOW_CAPTURE_MS", nullptr);
+        scenario::setEnvironment("SPOOL_TEST_SLOW_CAPTURE_MS", std::nullopt);
         REQUIRE(reloaded);
         channel.settings(place.armedSettings(project));
         channel.command(TestCommand::SetSpeedCents, cents);

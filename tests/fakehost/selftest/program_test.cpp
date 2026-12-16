@@ -8,7 +8,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "selftest/ChildProcess.h"
+
+#include <cstdlib>
+#endif
 
 #include <cctype>
 #include <filesystem>
@@ -20,6 +26,193 @@
 #include <vector>
 
 using namespace spool::fakehost;
+
+#if !defined(_WIN32)
+// macOS: the same two tests with POSIX children (selftest/ChildProcess.h) and '/' paths. The Windows command-line
+// quoting (CommandLineToArgvW's rules) has no counterpart: posix_spawn passes each argument as it is.
+namespace
+{
+    std::string toUtf8(const std::filesystem::path& path)
+    {
+        const std::u8string text = path.u8string();
+        return std::string(text.begin(), text.end());
+    }
+
+    std::filesystem::path fromUtf8(std::string_view text)
+    {
+        return std::filesystem::path(std::u8string(text.begin(), text.end()));
+    }
+
+    std::optional<std::string> environment(const char* name)
+    {
+        const char* value = std::getenv(name);
+        return value == nullptr ? std::nullopt : std::optional<std::string>(value);
+    }
+
+    // Sets an environment variable of this process, or removes it (nullopt), until the end of the scope. A child
+    // started meanwhile inherits it.
+    class ScopedVariable
+    {
+    public:
+        ScopedVariable(const char* name, const std::optional<std::string>& value) : name_(name), saved_(environment(name))
+        {
+            set(value);
+        }
+
+        ~ScopedVariable() { set(saved_); }
+
+        ScopedVariable(const ScopedVariable&) = delete;
+        ScopedVariable& operator=(const ScopedVariable&) = delete;
+
+    private:
+        void set(const std::optional<std::string>& value)
+        {
+            if (value)
+                setenv(name_.c_str(), value->c_str(), 1);
+            else
+                unsetenv(name_.c_str());
+        }
+
+        std::string name_;
+        std::optional<std::string> saved_;
+    };
+
+    std::string squeezed(const std::string& text)
+    {
+        std::string out;
+        for (const char c : text)
+            if (!std::isspace(static_cast<unsigned char>(c)))
+                out += c;
+        return out;
+    }
+
+    bool says(const std::string& output, const std::string& phrase)
+    {
+        return squeezed(output).find(squeezed(phrase)) != std::string::npos;
+    }
+
+    // The same folder, whatever symbolic links or "." and ".." each path goes through.
+    bool samePath(const std::filesystem::path& a, const std::filesystem::path& b)
+    {
+        std::error_code ea;
+        std::error_code eb;
+        const auto x = std::filesystem::weakly_canonical(a, ea);
+        const auto y = std::filesystem::weakly_canonical(b, eb);
+        return (ea ? a.lexically_normal() : x) == (eb ? b.lexically_normal() : y);
+    }
+
+    constexpr const char* kReportVariable = "SPOOL_CHILD_REPORT";
+}
+
+TEST_CASE("selftest.program.a run by hand keeps the plugin logs under its out folder", "[fakehost-self]")
+{
+    const auto root = scenario::outputDir("selftest.program log folder");
+    const auto here = root / "cwd";  // the child's current folder
+    std::filesystem::create_directories(here);
+    const auto report = root / "child-report.txt";
+    const auto log = root / "child-output.txt";
+    const ScopedVariable reportTo(kReportVariable, report.string());
+
+    const std::string child = "selftest.program.log folder child";
+    const auto byHand = root / "by hand";
+    const auto defaultOut = fromUtf8(build::kOutDir);
+    const auto ctestLogs = root / "ctest" / ".." / "ctest logs";  // deliberately not normalised: kept as it is
+
+    struct Case
+    {
+        const char* what;
+        std::optional<std::string> logDir;
+        std::vector<std::string> arguments;
+        std::filesystem::path expected;
+        bool exact = false;
+    };
+    const std::vector<Case> cases{
+        {"unset, --out absolute", std::nullopt, {"--scenario", child, "--out", byHand.string()}, byHand / "logs"},
+        {"unset, --out relative", std::nullopt, {"--scenario", child, "--out", "rel/out"}, here / "rel" / "out" / "logs"},
+        {"unset, no --out", std::nullopt, {"--scenario", child}, defaultOut / "logs"},
+        {"unset, --out-dir without --scenario", std::nullopt, {child, "--out-dir", byHand.string()}, byHand / "logs"},
+        {"unset, Catch2's own --out without --scenario", std::nullopt,
+         {child, "--out", (root / "catch-report.txt").string()}, defaultOut / "logs"},
+        {"empty", std::string(), {"--scenario", child, "--out", byHand.string()}, byHand / "logs"},
+        {"relative", std::string("rel/logs"), {"--scenario", child}, here / "rel" / "logs"},
+        {"absolute, as ctest sets it", ctestLogs.string(), {"--scenario", child, "--out", byHand.string()}, ctestLogs, true},
+    };
+
+    for (const Case& c : cases)
+    {
+        INFO("case: " << c.what);
+        std::error_code ec;
+        std::filesystem::remove(report, ec);
+        const ScopedVariable logDir("SPOOL_LOG_DIR", c.logDir);
+        const selftest::ChildRun run = selftest::runThisProgram(c.arguments, log, here);
+        INFO(run.output);
+        REQUIRE(run.finished);
+        CHECK(run.exitCode == 0);
+
+        std::ifstream in(report, std::ios::binary);
+        REQUIRE(in.good());
+        const std::string seen((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        INFO("the child saw SPOOL_LOG_DIR = " << seen << "; expected " << toUtf8(c.expected));
+        if (c.exact)
+            CHECK(fromUtf8(seen) == c.expected);
+        else
+            CHECK(samePath(fromUtf8(seen), c.expected));
+    }
+}
+
+TEST_CASE("selftest.program.log folder child", "[.fakehost-child]")
+{
+    const auto report = environment(kReportVariable);
+    if (!report)
+        SKIP("only the test above runs this, with SPOOL_CHILD_REPORT set");
+    const auto folder = environment("SPOOL_LOG_DIR");
+    const std::string text = folder ? *folder : std::string("(unset)");
+    std::ofstream out(fromUtf8(*report), std::ios::binary);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    CHECK(out.good());
+}
+
+// JUCE's configure makes a plugin's bundle folder, down to Contents/MacOS, long before a build puts the module in it.
+TEST_CASE("selftest.program.a bundle needs its module binary", "[fakehost-self]")
+{
+    const auto root = scenario::outputDir("selftest.program bundles");
+    const auto bundle = root / "Half Built.vst3";
+    std::error_code ec;
+    std::filesystem::remove_all(bundle, ec);
+    std::filesystem::create_directories(bundle / "Contents" / "MacOS");
+    const auto module = bundle / "Contents" / "MacOS" / "Half Built";
+
+    CHECK(scenario::bundleProblem(root / "Missing.vst3").find("does not exist") != std::string::npos);
+    const std::string problem = scenario::bundleProblem(bundle);
+    INFO(problem);
+    CHECK(problem.find("has no module binary " + toUtf8(module)) != std::string::npos);
+
+    const selftest::ChildRun run = selftest::runThisProgram(
+        {"--scenario", "selftest.program.bundle child", "--bundle", "selftest=" + bundle.string()}, root / "child-output.txt");
+    INFO(run.output);
+    REQUIRE(run.finished);
+    CHECK(run.exitCode != 0);
+    CHECK(says(run.output, "The 'selftest' bundle cannot be loaded: the bundle folder"));
+    CHECK(says(run.output, "has no module binary"));
+    CHECK(says(run.output, "Build its plugin target first, or pass --plugin <bundle>."));
+
+    {
+        std::ofstream file(module, std::ios::binary);
+        file << "not a real module";
+    }
+    CHECK(scenario::bundleProblem(bundle).empty());
+    CHECK(scenario::bundleProblem(bundle / "").empty());
+    CHECK(scenario::bundleProblem(module).empty());
+}
+
+TEST_CASE("selftest.program.bundle child", "[.fakehost-child]")
+{
+    if (scenario::options().bundles.count("selftest") == 0)
+        SKIP("only the test above runs this, with --bundle selftest=<bundle>");
+    FakeHost host;
+    REQUIRE(host.load(scenario::requireBundle("selftest")));
+}
+#else
 
 namespace
 {
@@ -283,3 +476,4 @@ TEST_CASE("selftest.program.bundle child", "[.fakehost-child]")
     FakeHost host;
     REQUIRE(host.load(scenario::requireBundle("selftest")));
 }
+#endif

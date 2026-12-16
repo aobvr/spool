@@ -91,9 +91,9 @@ TEST_CASE("deck.construct", "[fakehost-deck]")
     std::error_code ec;
     std::filesystem::remove_all(folder, ec);
     std::filesystem::create_directories(folder);
-    wchar_t previous[4096] = {};
-    const bool hadPrevious = GetEnvironmentVariableW(L"SPOOL_LOG_DIR", previous, 4096) > 0;
-    SetEnvironmentVariableW(L"SPOOL_LOG_DIR", folder.c_str());
+    const std::filesystem::path previous = scenario::environmentPath("SPOOL_LOG_DIR");
+    const bool hadPrevious = !previous.empty();
+    scenario::setEnvironment("SPOOL_LOG_DIR", folder);
 
     // A scanner's visit: create, read the description and the state, destroy. Nothing written.
     {
@@ -116,5 +116,5 @@ TEST_CASE("deck.construct", "[fakehost-deck]")
     }
     CHECK(!std::filesystem::is_empty(folder));
 
-    SetEnvironmentVariableW(L"SPOOL_LOG_DIR", hadPrevious ? previous : nullptr);
+    scenario::setEnvironment("SPOOL_LOG_DIR", hadPrevious ? std::optional<std::filesystem::path>(previous) : std::nullopt);
 }

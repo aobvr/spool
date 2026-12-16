@@ -31,13 +31,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -176,7 +169,7 @@ namespace
             out << "result=" << utf8(resultFile) << "\n";
         }
 
-        REQUIRE(SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", request.c_str()));
+        REQUIRE(scenario::setEnvironment("SPOOL_TEST_PRINT", request));
         FakeHost host;
         const bool loaded = host.load(scenario::requireBundle("deck"));
         const bool prepared = loaded && host.prepare({});
@@ -192,7 +185,7 @@ namespace
                     break;
             }
         }
-        SetEnvironmentVariableW(L"SPOOL_TEST_PRINT", nullptr);
+        scenario::setEnvironment("SPOOL_TEST_PRINT", std::nullopt);
         INFO(host.report());
         CHECK(loaded);
         CHECK(prepared);

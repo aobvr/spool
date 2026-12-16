@@ -12,7 +12,9 @@
 #                           spool_fakehost --plugin <bundle> --scenario <name> --out <dir>
 #   spool_fakehost_tests  the same program, registered with ctest as "fakehost.<test case>"
 #   FLFakeHost            the same program under a name that starts with "FL", so a JUCE plugin takes
-#                         its FL Studio paths; its scenarios are registered as "flfakehost.<scenario>"
+#                         its FL Studio paths; its scenarios are registered as "flfakehost.<scenario>".
+#                         On macOS it is OsxFLFakeHost: JUCE knows FL there by "OsxFL" in the program's
+#                         name (FL Studio's own is OsxFL)
 #
 # ctest labels come from the Catch2 tags: [fakehost-deck] and [fakehost-host] on the scenarios,
 # [fakehost-stress] on long ones (left out of tools\test.cmd's default run), [fakehost-self] on the
@@ -20,11 +22,6 @@
 #
 # Building any of the programs also builds Steinberg's validator.exe from the same SDK build, into
 # <build>/bin.
-
-if(APPLE)
-  message(STATUS "Spool: the fake host (tests/fakehost) is not ported to macOS yet")
-  return()
-endif()
 
 spool_add_vst3sdk()
 include(Catch)
@@ -42,8 +39,16 @@ list(TRANSFORM SPOOL_FAKEHOST_LIB_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
 # The SDK's Windows module loader is not in sdk_hosting; every host compiles it itself (the
 # validator does too). It is the SDK's code, so it keeps the compiler's default warning level.
-add_library(spool_fakehost_module OBJECT
-  "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_win32.cpp")
+# On macOS it is module_mac.mm, built with ARC as the SDK's validator builds it.
+if(APPLE)
+  add_library(spool_fakehost_module OBJECT
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm")
+  set_source_files_properties("${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_mac.mm"
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+else()
+  add_library(spool_fakehost_module OBJECT
+    "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_win32.cpp")
+endif()
 target_link_libraries(spool_fakehost_module PRIVATE sdk_hosting)
 if(MSVC)
   # The SDK tells C++20 by __cplusplus alone, which MSVC reports truthfully only with this switch.
@@ -55,7 +60,13 @@ add_library(spool::fakehost ALIAS spool_fakehost_lib)
 target_include_directories(spool_fakehost_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_features(spool_fakehost_lib PUBLIC cxx_std_20)
 target_compile_definitions(spool_fakehost_lib PUBLIC NOMINMAX)
-target_link_libraries(spool_fakehost_lib PUBLIC sdk_hosting spool_testaudio PRIVATE winmm)
+target_link_libraries(spool_fakehost_lib PUBLIC sdk_hosting spool_testaudio)
+if(WIN32)
+  target_link_libraries(spool_fakehost_lib PRIVATE winmm)
+elseif(APPLE)
+  # module_mac.mm (CFBundle, NSString) and the message thread's run loop (CoreFoundation).
+  target_link_libraries(spool_fakehost_lib PUBLIC "-framework Cocoa")
+endif()
 add_dependencies(spool_fakehost_lib validator)
 
 if(MSVC)
@@ -120,9 +131,18 @@ target_include_directories(spool_fakehost_cases PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(spool_fakehost_cases PRIVATE ${SPOOL_FAKEHOST_WARNINGS})
 
-foreach(program IN ITEMS spool_fakehost spool_fakehost_tests FLFakeHost)
+if(APPLE)
+  set(SPOOL_FAKEHOST_FL_PROGRAM OsxFLFakeHost)
+else()
+  set(SPOOL_FAKEHOST_FL_PROGRAM FLFakeHost)
+endif()
+
+foreach(program IN ITEMS spool_fakehost spool_fakehost_tests ${SPOOL_FAKEHOST_FL_PROGRAM})
   add_executable(${program} $<TARGET_OBJECTS:spool_fakehost_cases>)
-  target_link_libraries(${program} PRIVATE spool_fakehost_lib Catch2::Catch2 sdk ole32)
+  target_link_libraries(${program} PRIVATE spool_fakehost_lib Catch2::Catch2 sdk)
+  if(WIN32)
+    target_link_libraries(${program} PRIVATE ole32)
+  endif()
 endforeach()
 
 # SPOOL_LOG_DIR keeps the development plugins' logs (plugins/common/Log.h) in this build tree during ctest runs,
@@ -134,7 +154,7 @@ catch_discover_tests(spool_fakehost_tests
   ADD_TAGS_AS_LABELS
   PROPERTIES TIMEOUT 600 ENVIRONMENT "SPOOL_LOG_DIR=${SPOOL_FAKEHOST_LOG_DIR}")
 
-catch_discover_tests(FLFakeHost
+catch_discover_tests(${SPOOL_FAKEHOST_FL_PROGRAM}
   TEST_SPEC "~[fakehost-self]"
   TEST_PREFIX "flfakehost."
   ADD_TAGS_AS_LABELS
@@ -148,7 +168,9 @@ catch_discover_tests(FLFakeHost
 # link or source added to one of these targets by a directory configured later (tests/install,
 # tests/validation) is walked too.
 function(_spool_fakehost_check_no_juce)
-  set(queue spool_fakehost spool_fakehost_tests FLFakeHost
+  # Both names of the FL-flavoured program: this runs in the top-level directory's scope, which does not see
+  # SPOOL_FAKEHOST_FL_PROGRAM, and a name that is not a target here is passed over.
+  set(queue spool_fakehost spool_fakehost_tests FLFakeHost OsxFLFakeHost
             spool_fakehost_lib spool_fakehost_cases spool_fakehost_module)
   set(seen "")
   while(queue)

@@ -6,7 +6,8 @@
 //                  JUCE plugin's component and controller find each other through such a message)
 //   MemoryStream   IBStream for states, with ISizeableStream unless a test leaves it out
 //   DebugOutput    every OutputDebugString line of this process, captured in-process; with
-//                  JUCE_LOG_ASSERTIONS=1 (the dev builds) JUCE's assertions arrive this way
+//                  JUCE_LOG_ASSERTIONS=1 (the dev builds) JUCE's assertions arrive this way. On macOS
+//                  the lines written to stderr, which is where JUCE and Spool's logs write there
 //
 // and the fake host's thread names and clock.
 
@@ -32,8 +33,31 @@ namespace spool::fakehost
     // Milliseconds on a steady clock since the process started.
     [[nodiscard]] double nowMs() noexcept;
 
-    // Dispatches the window messages waiting for this thread (a GUI host's message loop, once round).
+    // Dispatches the window messages waiting for this thread (a GUI host's message loop, once round). On macOS the
+    // sources waiting in the main thread's run loop, where JUCE posts its messages: so the message thread must be the
+    // process's main thread there.
     void pumpMessages();
+
+#if !defined(_WIN32)
+    // macOS: waits up to `seconds` for the main run loop to have something to do, and handles one source if so (the
+    // MsgWaitForMultipleObjectsEx of the Windows loops).
+    void waitForMessages(double seconds);
+
+    // macOS: an auto-reset event for the message loop. signal() from any thread makes the main thread's
+    // waitForMessages return at once (a run loop source that does nothing when handled).
+    class MessageThreadWake
+    {
+    public:
+        MessageThreadWake();
+        ~MessageThreadWake();
+        MessageThreadWake(const MessageThreadWake&) = delete;
+        MessageThreadWake& operator=(const MessageThreadWake&) = delete;
+        void signal() noexcept;
+
+    private:
+        void* source_ = nullptr;  // a CFRunLoopSourceRef
+    };
+#endif
 
     // --- IHostApplication.
 
@@ -108,6 +132,12 @@ namespace spool::fakehost
         [[nodiscard]] static std::uint64_t mark();
         // The lines captured since a mark.
         [[nodiscard]] static std::vector<DebugLine> since(std::uint64_t mark);
+
+#if !defined(_WIN32)
+        // The file descriptor of the stderr the process had before any Scope: for text that must reach it even if the
+        // process ends at once (the watchdog's report), which the capture's reader might not pass on in time.
+        [[nodiscard]] static int processStderr();
+#endif
     };
 
     // True for the line JUCE writes for a failed jassert with JUCE_LOG_ASSERTIONS=1.

@@ -37,7 +37,7 @@ namespace spool::fakehost
         Steinberg::Vst::ParamID id = 0;
         double value = 0.0;          // PerformEdit: the value; SetDirty: 1 or 0
         std::int32_t flags = 0;      // RestartComponent: the RestartFlags
-        std::string thread;          // the fake host's name for the calling thread
+        std::string thread{};        // the fake host's name for the calling thread
         bool onMessageThread = false;
         double ms = 0.0;             // on the fake host's clock (nowMs())
     };

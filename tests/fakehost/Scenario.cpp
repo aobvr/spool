@@ -6,7 +6,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <cstdlib>
+#include <cstring>
+
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -14,20 +21,34 @@
 
 namespace spool::fakehost::scenario
 {
+    std::filesystem::path environmentPath(const std::string& variable)
+    {
+#if defined(_WIN32)
+        const std::wstring name(variable.begin(), variable.end());
+        const DWORD size = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
+        if (size == 0)
+            return {};
+        std::wstring value(size, L'\0');
+        const DWORD written = GetEnvironmentVariableW(name.c_str(), value.data(), size);
+        value.resize(written);
+        return value;
+#else
+        const char* value = std::getenv(variable.c_str());
+        return value == nullptr ? std::filesystem::path() : std::filesystem::path(value);
+#endif
+    }
+
+    bool setEnvironment(const std::string& variable, const std::optional<std::filesystem::path>& value)
+    {
+#if defined(_WIN32)
+        return SetEnvironmentVariableW(std::wstring(variable.begin(), variable.end()).c_str(), value ? value->c_str() : nullptr) != 0;
+#else
+        return (value ? setenv(variable.c_str(), value->c_str(), 1) : unsetenv(variable.c_str())) == 0;
+#endif
+    }
+
     namespace
     {
-        std::filesystem::path environmentPath(const std::string& variable)
-        {
-            const std::wstring name(variable.begin(), variable.end());
-            const DWORD size = GetEnvironmentVariableW(name.c_str(), nullptr, 0);
-            if (size == 0)
-                return {};
-            std::wstring value(size, L'\0');
-            const DWORD written = GetEnvironmentVariableW(name.c_str(), value.data(), size);
-            value.resize(written);
-            return value;
-        }
-
         std::filesystem::path fromUtf8(std::string_view text)
         {
             return std::filesystem::path(std::u8string(text.begin(), text.end()));
@@ -39,9 +60,11 @@ namespace spool::fakehost::scenario
             return std::string(text.begin(), text.end());
         }
 
+#if defined(_WIN32)
         // The folder under a bundle's Contents that holds this program's module binary: the SDK's
         // architectureString for an x64 host (public.sdk/source/vst/hosting/module_win32.cpp).
         constexpr const char* kModuleArchitecture = "x86_64-win";
+#endif
 
         // "C:/x/Deck.vst3/" as "C:\x\Deck.vst3": the SDK names the module binary after the bundle's file name.
         std::filesystem::path withoutTrailingSeparator(std::filesystem::path path)
@@ -94,7 +117,13 @@ namespace spool::fakehost::scenario
             return {};  // a module file without a bundle folder, which the SDK loads as it is
         if (!std::filesystem::is_directory(status))
             return toUtf8(path) + " is neither a bundle folder nor a module file";
+#if defined(_WIN32)
         const std::filesystem::path module = path / "Contents" / kModuleArchitecture / path.filename();
+#else
+        // macOS: Contents/MacOS/<the bundle's name without .vst3>, which JUCE writes as CFBundleExecutable and the
+        // SDK's module_mac.mm loads through CFBundle.
+        const std::filesystem::path module = path / "Contents" / "MacOS" / path.stem();
+#endif
         if (!std::filesystem::is_regular_file(module, ec))
             return "the bundle folder " + toUtf8(path) + " has no module binary " + toUtf8(module)
                    + " (a configure makes the folder; only a build of the plugin puts the module in it)";
@@ -138,22 +167,35 @@ namespace spool::fakehost::scenario
         std::error_code ec;
         if (const std::filesystem::path absolute = std::filesystem::absolute(folder, ec); !ec)
             folder = absolute.lexically_normal().make_preferred();
-        const std::string variable(kLogFolderVariable);
-        SetEnvironmentVariableW(std::wstring(variable.begin(), variable.end()).c_str(), folder.c_str());
+        setEnvironment(kLogFolderVariable, folder);
         return folder;
     }
 
     std::string programName()
     {
+#if defined(_WIN32)
         std::wstring path(32768, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         path.resize(length);
         return std::filesystem::path(path).stem().string();
+#else
+        std::uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::string path(size, '\0');
+        if (_NSGetExecutablePath(path.data(), &size) != 0)
+            return {};
+        path.resize(std::strlen(path.c_str()));
+        return std::filesystem::path(path).stem().string();
+#endif
     }
 
     bool runningAsFl()
     {
+#if defined(_WIN32)
         return programName().rfind("FL", 0) == 0;
+#else
+        return programName().find("OsxFL") != std::string::npos;  // JUCE's test for FL Studio on macOS
+#endif
     }
 
     void saveOutput(const RunResult& run, double sampleRate, const std::filesystem::path& file)

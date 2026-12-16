@@ -611,7 +611,7 @@ TEST_CASE("deck.5", "[fakehost-deck]")
         const auto transport = Transport(kFs).tempo(kBpm).loop(0.0, kLoopBeats).play(0);
         const Periodic x = periodic(kLambda, 535);
         const std::int64_t noiseFrom = 40 * kPiece;  // 41 s: after the first splice, long before the second
-        const Audio audio = [x, noiseFrom](std::int64_t n) {
+        const Audio audio = [=](std::int64_t n) {
             if (n < noiseFrom)
                 return static_cast<float>(x.at(static_cast<double>(n)));
             std::uint64_t state = 0x9E3779B97F4A7C15ull * static_cast<std::uint64_t>(n) + 536u;
@@ -688,7 +688,7 @@ TEST_CASE("deck.5", "[fakehost-deck]")
         const Periodic a = periodic(kLambda, 525);
         // The 2-bar pattern's audio, periodic in Lambda / 2 from where its position was 0.
         const Periodic b = periodic(kLambda / 2.0, 526, static_cast<double>(at) - ppq * kBeat);
-        const Audio audio = [a, b, at](std::int64_t n) {
+        const Audio audio = [=](std::int64_t n) {
             return static_cast<float>(n < at ? a.at(static_cast<double>(n)) : b.at(static_cast<double>(n)));
         };
         const std::int64_t total = 2200 * 512;
