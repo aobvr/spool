@@ -111,7 +111,8 @@ namespace spool
     // and offers it through the mailbox. It also frees the rings the audio thread hands back.
     //
     // One worker per plugin instance, owned and joined: the destructor stops the thread and joins it, after
-    // finishing a ring it is building. Destroy it before the mailbox it serves.
+    // finishing a ring it is building. Destroy it before the mailbox it serves. On macOS the thread is named
+    // "Spool ring", as the Deck's other threads carry "Spool" names, so a test can find it among the process's.
     class SourceRingWorker
     {
     public:

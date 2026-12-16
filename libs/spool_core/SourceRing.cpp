@@ -6,6 +6,10 @@
 #include <stdexcept>
 #include <utility>
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
+
 namespace spool
 {
     namespace
@@ -131,6 +135,11 @@ namespace spool
 
     void SourceRingWorker::run()
     {
+#if defined(__APPLE__)
+        // macOS names only the calling thread. The Deck's fake-host scenarios find its threads by name there
+        // (tests/fakehost/scenarios/deck_12_capture_end.cpp).
+        pthread_setname_np("Spool ring");
+#endif
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;)
         {

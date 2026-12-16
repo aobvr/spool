@@ -27,21 +27,66 @@ namespace
     const double kCents = 1200.0 * std::log2(150.0 / 140.0);
     constexpr double kRate = 15.0 / 14.0;
 
-    // The threads this process has now.
-    int processThreads()
-    {
 #if !defined(_WIN32)
-        // macOS: the task's threads. They include the system's own (libdispatch's pool, which grows and shrinks by
-        // itself), so a count can only rise above a baseline because of them, never because a Deck thread went.
+    // macOS: what is checked is the module's own threads, not a count of all of them. The task's threads include
+    // libdispatch's pool, which grows and shrinks by itself: a pool thread that went away during the wait could hide a
+    // Deck thread that stayed. Every thread the module starts carries a name it gave it, "Spool ..." for the Deck's own
+    // (spool_core's ring worker names itself on macOS for this) and "JUCE v..." for JUCE's inside the module; the fake
+    // host starts none of either. A thread is known by its 64-bit id, which the kernel never gives to another thread,
+    // so a thread that was there before (the main thread, which JUCE may name) is never taken for a new one.
+    struct TaskThread
+    {
+        std::uint64_t id = 0;
+        std::string name;
+    };
+
+    // Every thread of this process now, with its name ("" for none).
+    std::vector<TaskThread> taskThreads()
+    {
+        std::vector<TaskThread> found;
         thread_act_array_t threads = nullptr;
         mach_msg_type_number_t count = 0;
         if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
-            return -1;
+            return found;
         for (mach_msg_type_number_t i = 0; i < count; ++i)
+        {
+            thread_identifier_info_data_t identity{};
+            mach_msg_type_number_t identityCount = THREAD_IDENTIFIER_INFO_COUNT;
+            thread_extended_info_data_t extended{};
+            mach_msg_type_number_t extendedCount = THREAD_EXTENDED_INFO_COUNT;
+            if (thread_info(threads[i], THREAD_IDENTIFIER_INFO, reinterpret_cast<thread_info_t>(&identity), &identityCount)
+                    == KERN_SUCCESS
+                && thread_info(threads[i], THREAD_EXTENDED_INFO, reinterpret_cast<thread_info_t>(&extended), &extendedCount)
+                       == KERN_SUCCESS)
+                found.push_back({identity.thread_id, std::string(extended.pth_name, strnlen(extended.pth_name, sizeof(extended.pth_name)))});
             mach_port_deallocate(mach_task_self(), threads[i]);
+        }
         vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_act_t));
-        return static_cast<int>(count);
+        return found;
+    }
+
+    // The names of the module's threads there are now that were not there in `before` (taskThreads()).
+    std::vector<std::string> moduleThreadsSince(const std::vector<TaskThread>& before)
+    {
+        std::vector<std::string> started;
+        for (const TaskThread& t : taskThreads())
+        {
+            const bool module = t.name.starts_with("Spool ") || t.name.starts_with("JUCE v");
+            const bool wasThere = std::any_of(before.begin(), before.end(), [&t](const TaskThread& b) { return b.id == t.id; });
+            if (module && !wasThere)
+                started.push_back(t.name);
+        }
+        return started;
+    }
+
+    bool contains(const std::vector<std::string>& names, const std::string& name)
+    {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    }
 #else
+    // The threads this process has now.
+    int processThreads()
+    {
         const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snapshot == INVALID_HANDLE_VALUE)
             return -1;
@@ -52,10 +97,8 @@ namespace
             count += entry.th32OwnerProcessID == GetCurrentProcessId() ? 1 : 0;
         CloseHandle(snapshot);
         return count;
-#endif
     }
 
-#if defined(_WIN32)
     // Whether a module of this name is loaded in the process.
     bool moduleLoaded(const wchar_t* name)
     {
@@ -204,12 +247,21 @@ TEST_CASE("deck.12", "[fakehost-deck]")
         const std::int64_t total = kHead + 60 * 48000;
         const Partials signal = makePartials(static_cast<double>(total), 0.2, 1203, static_cast<double>(kHead) + 4800.0);
         const Channels in = partials(signal, total);
+#if defined(_WIN32)
         const int threadsBefore = processThreads();
+#else
+        const std::vector<TaskThread> threadsBefore = taskThreads();
+#endif
         {
             FakeHost host;
             REQUIRE(host.load(scenario::requireBundle("deck")));
             const Channel channel(host);
             armed(host, channel, place, project);
+#if !defined(_WIN32)
+            // The module's threads are seen: the Deck's ring worker runs while the Deck exists.
+            CAPTURE(moduleThreadsSince(threadsBefore));
+            CHECK(contains(moduleThreadsSince(threadsBefore), "Spool ring"));
+#endif
             REQUIRE(presentationLatency(host, static_cast<std::uint32_t>(kHead)));
             REQUIRE(host.prepare({.sampleRate = kFs, .maxBlock = 512, .offline = true}));
             const auto run = host.run({.transport = &transport, .blocks = BlockPlan::flLike(transport, total), .input = InputSource::buffer(in)});
@@ -234,9 +286,15 @@ TEST_CASE("deck.12", "[fakehost-deck]")
         // 10 s with the module gone: no thread of it runs on (one would crash this process), none is left, and the print
         // does not change.
         std::this_thread::sleep_for(std::chrono::seconds(10));
+#if defined(_WIN32)
         const int threadsAfter = processThreads();
         CAPTURE(threadsBefore, threadsAfter);
         CHECK(threadsAfter <= threadsBefore);
+#else
+        const std::vector<std::string> left = moduleThreadsSince(threadsBefore);
+        CAPTURE(left);
+        CHECK(left.empty());
+#endif
         files = place.files(project);
         REQUIRE(files.size() == 1);
         CHECK(std::filesystem::file_size(files[0]) == bytes);
@@ -267,7 +325,11 @@ TEST_CASE("deck.12", "[fakehost-deck]")
                 << std::format("speeds={},{}", kCents, -kCents) << "\nresult=" << ExportPlace::utf8(dir / "result.txt") << "\n";
         }
         REQUIRE(scenario::setEnvironment("SPOOL_TEST_PRINT", request));
+#if defined(_WIN32)
         const int threadsBefore = processThreads();
+#else
+        const std::vector<TaskThread> threadsBefore = taskThreads();
+#endif
         {
             FakeHost host;
             REQUIRE(host.load(scenario::requireBundle("deck")));
@@ -283,6 +345,11 @@ TEST_CASE("deck.12", "[fakehost-deck]")
             }
             scenario::setEnvironment("SPOOL_TEST_PRINT", std::nullopt);
             REQUIRE(writing);
+#if !defined(_WIN32)
+            // The print thread, which JUCE names (on macOS through NSThread), is seen while it writes.
+            CAPTURE(moduleThreadsSince(threadsBefore));
+            CHECK(contains(moduleThreadsSince(threadsBefore), "Spool print"));
+#endif
             REQUIRE(host.release());
             host.unload();
             CHECK(host.errors().empty());
@@ -298,7 +365,12 @@ TEST_CASE("deck.12", "[fakehost-deck]")
         CHECK(wav.headerComplete);
         CHECK(wav.audio.frames() == 8064000u);
         std::this_thread::sleep_for(std::chrono::seconds(2));
+#if defined(_WIN32)
         CHECK(processThreads() <= threadsBefore);
+#else
+        CAPTURE(moduleThreadsSince(threadsBefore));
+        CHECK(moduleThreadsSince(threadsBefore).empty());
+#endif
         CHECK_FALSE(std::filesystem::exists(dir / "result.txt"));  // the hook's last job was dropped with the Deck
     }
 
