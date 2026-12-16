@@ -10,7 +10,9 @@
 # runs SPOOL_JOBS jobs at once (default 4, at most 6: each clang++ of a JUCE module takes about 1 GB).
 # A long build keeps the Mac awake with caffeinate, e.g.
 #
-#   nohup caffeinate -i tools/build.sh dev > build-dev.log 2>&1 &
+#   mkdir -p build && nohup caffeinate -i tools/build.sh dev > build/build-dev.log 2>&1 &
+#
+# which keeps the log in build/, where git does not list it.
 
 set -euo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/env.sh"

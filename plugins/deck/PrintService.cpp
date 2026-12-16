@@ -98,8 +98,10 @@ namespace spool::deck
 #if JUCE_WINDOWS
             WaitForSingleObject(static_cast<HANDLE>(event), static_cast<DWORD>(milliseconds));
 #else
-            dispatch_semaphore_wait(static_cast<dispatch_semaphore_t>(event),
-                                    dispatch_time(DISPATCH_TIME_NOW, static_cast<std::int64_t>(milliseconds) * NSEC_PER_MSEC));
+            // NSEC_PER_MSEC is unsigned; dispatch_time takes a signed delta.
+            const std::int64_t nanoseconds =
+                static_cast<std::int64_t>(milliseconds) * static_cast<std::int64_t>(NSEC_PER_MSEC);
+            dispatch_semaphore_wait(static_cast<dispatch_semaphore_t>(event), dispatch_time(DISPATCH_TIME_NOW, nanoseconds));
 #endif
         }
 

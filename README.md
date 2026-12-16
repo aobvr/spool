@@ -221,7 +221,7 @@ tools/install-macos.sh
 ```
 
 - `tools/fetch-tools.sh` downloads CMake 3.31.6 and Ninja 1.12.1 into `~/.local/spool-tools`, and pluginval into `.tools/pluginval-macos`. It keeps each download only if its size and SHA-256 match `tools/tools-macos.lock`. No Homebrew, no sudo, nothing system-wide.
-- `tools/build.sh <preset> [targets...]` and `tools/test.sh <preset> [label]` take the same arguments as `build.cmd` and `test.cmd`. On macOS `dev` and `release` mean the presets `mac-dev` and `mac-release`: Ninja, Apple clang, x86_64, macOS 13.3 and later, built into `build/mac-dev` and `build/mac-release`. `SPOOL_JOBS` sets the parallel jobs (default 4, at most 6). A long build survives a dropped SSH session and a sleeping Mac with `nohup caffeinate -i tools/build.sh dev > build.log 2>&1 &`.
+- `tools/build.sh <preset> [targets...]` and `tools/test.sh <preset> [label]` take the same arguments as `build.cmd` and `test.cmd`. On macOS `dev` and `release` mean the presets `mac-dev` and `mac-release`: Ninja, Apple clang, x86_64, macOS 13.3 and later, built into `build/mac-dev` and `build/mac-release`. `SPOOL_JOBS` sets the parallel jobs (default 4, at most 6). A long build survives a dropped SSH session and a sleeping Mac with `mkdir -p build && nohup caffeinate -i tools/build.sh dev > build/build-dev.log 2>&1 &`, which keeps its log in the ignored `build/` folder.
 - The dev bundle is `Spool Deck dev.vst3` on macOS. JUCE 9.0.7's post-build steps break on the parentheses of `Spool Deck (dev).vst3` there. Hosts still list it as "Spool Deck (dev)".
 - `tools/install-macos.sh` installs the dev build into `~/Library/Audio/Plug-Ins/VST3/Spool Dev`, your own VST3 folder. Like `install.ps1`, it refuses while FL Studio or Live runs or any process has the installed module loaded. It copies under another name, checks every file and the signature, and then renames. Then rescan in the host. It does not install the release identity yet.
 - `tools/pluginval.sh` runs the pinned pluginval at strictness 10, headless. `tools/test.sh dev pluginval` runs it from ctest.
@@ -234,7 +234,7 @@ Not on macOS yet:
 - the PowerShell installer and validation self-tests;
 - system notifications: a notification is a log line there, and the window's export tile still shows PRINT INCOMPLETE;
 - the project name from FL's window title, so a print is not named after the project by itself;
-- signing for other Macs. A local build carries JUCE's ad-hoc signature, which is enough on the Mac that built it. A build for other Macs needs a Developer ID signature and notarisation.
+- signing for other Macs. A local build carries an ad-hoc signature, made after the build writes the bundle's `moduleinfo.json`, which is enough on the Mac that built it. A build for other Macs needs a Developer ID signature and notarisation.
 
 ## Tests
 
