@@ -119,7 +119,7 @@ fi
 
 # Every process that maps this file (a host that has the module loaded).
 holders() {
-  lsof -t -- "$1" 2>/dev/null | sort -u | tr '\n' ' ' || true
+  lsof -t -- "$1" 2>/dev/null | sort -u | paste -sd ' ' - || true
 }
 
 # The installed bundles this run would replace or remove.
@@ -223,5 +223,5 @@ done
 if [ "$dry_run" = 1 ]; then
   say "done" "nothing was changed (dry run)"
 else
-  say "done" "installed; in FL Studio, rescan plugins (Options > Manage plugins > Find plugins) to see Spool Deck (dev)"
+  say "done" "installed; in FL Studio, rescan plugins (Options > Manage plugins > Find installed plugins) to see Spool Deck (dev)"
 fi
