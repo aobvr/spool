@@ -199,6 +199,43 @@ By default the script installs into `C:\VST\VST3\Spool Dev`, or `C:\VST\VST3\Spo
 
 The script also refuses while FL Studio, Live or any other process has the installed plugin loaded. It copies under another name and then renames, so a scanner never meets a half-copied bundle. Then rescan in the host. In FL Studio: Options > Manage plugins > Find installed plugins.
 
+### Build on macOS
+
+The macOS port is new: it builds and passes its tests on an Intel Mac, but it has not been tried in FL Studio or Live on a Mac yet.
+
+Needs:
+
+- macOS 13.3 or newer to run it, Intel (x86_64). Apple silicon and universal builds come later. Verified on macOS 15.7.
+- The Command Line Tools (`xcode-select --install`). Full Xcode is not needed. Verified with Apple clang 17 (Command Line Tools 16.4).
+- git, curl and python3, which come with macOS and the Command Line Tools, and a network connection for the first fetch and configure.
+- About 3 GB of free disk for the tools, `.deps/` and one dev build tree with its test output.
+
+From Terminal in the repository:
+
+```sh
+tools/fetch-tools.sh
+tools/build.sh dev
+tools/test.sh dev
+tools/install-macos.sh --dry-run
+tools/install-macos.sh
+```
+
+- `tools/fetch-tools.sh` downloads CMake 3.31.6 and Ninja 1.12.1 into `~/.local/spool-tools`, and pluginval into `.tools/pluginval-macos`. It keeps each download only if its size and SHA-256 match `tools/tools-macos.lock`. No Homebrew, no sudo, nothing system-wide.
+- `tools/build.sh <preset> [targets...]` and `tools/test.sh <preset> [label]` take the same arguments as `build.cmd` and `test.cmd`. On macOS `dev` and `release` mean the presets `mac-dev` and `mac-release`: Ninja, Apple clang, x86_64, macOS 13.3 and later, built into `build/mac-dev` and `build/mac-release`. `SPOOL_JOBS` sets the parallel jobs (default 4, at most 6). A long build survives a dropped SSH session and a sleeping Mac with `nohup caffeinate -i tools/build.sh dev > build.log 2>&1 &`.
+- The dev bundle is `Spool Deck dev.vst3` on macOS. JUCE 9.0.7's post-build steps break on the parentheses of `Spool Deck (dev).vst3` there. Hosts still list it as "Spool Deck (dev)".
+- `tools/install-macos.sh` installs the dev build into `~/Library/Audio/Plug-Ins/VST3/Spool Dev`, your own VST3 folder. Like `install.ps1`, it refuses while FL Studio or Live runs or any process has the installed module loaded. It copies under another name, checks every file and the signature, and then renames. Then rescan in the host. It does not install the release identity yet.
+- `tools/pluginval.sh` runs the pinned pluginval at strictness 10, headless. `tools/test.sh dev pluginval` runs it from ctest.
+
+On macOS the Deck logs to `~/Library/Logs/Spool` and keeps its settings in `~/Library/Application Support/Spool/settings.json`. Prints go to `~/Documents/Spool/Prints`, and "Show" reveals a print in Finder.
+
+Not on macOS yet:
+
+- the probe, the benches and the FL render checks (`fl-checks.ps1` and FL's command-line render);
+- the PowerShell installer and validation self-tests;
+- system notifications: a notification is a log line there, and the window's export tile still shows PRINT INCOMPLETE;
+- the project name from FL's window title, so a print is not named after the project by itself;
+- signing for other Macs. A local build carries JUCE's ad-hoc signature, which is enough on the Mac that built it. A build for other Macs needs a Developer ID signature and notarisation.
+
 ## Tests
 
 Fetch pluginval once, before the first run. Without it the pluginval tests fail and say so. Every run checks the fetched copy against a pinned SHA-256.
@@ -215,6 +252,8 @@ tools\test.cmd dev core
 ```
 
 The first line runs everything except benchmarks and stress runs. The second runs one label: `core`, `deck`, `fakehost-deck`, `fakehost-self`, `validator`, `pluginval`, `install`, `flchecks`, `probe` or `bench`.
+
+On macOS it is `tools/fetch-tools.sh pluginval` once, then `tools/test.sh dev` or `tools/test.sh dev core`. There the labels are `core`, `deck`, `fakehost-deck`, `fakehost-self`, `validator`, `pluginval` and `flchecks` (print parity only). The fake host's FL-flavoured program is `OsxFLFakeHost`, the name JUCE takes for FL on macOS.
 
 - **Unit tests** for the engine, with libsamplerate as a reference converter.
 - **A fake host** ([`tests/fakehost`](tests/fakehost/README.md)): a scripted raw-VST3 host that loads the built plugin the way FL does and controls every call. It replays FL-like blocks, including empty and one-sample ones, loops, seeks and offline renders, and makes state calls from other threads.

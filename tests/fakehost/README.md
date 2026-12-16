@@ -280,3 +280,14 @@ The hidden child test cases skip unless their parent test runs them, since a wil
 - Scheduled calls must not change the bus layout during a run: the host's buffers are sized at the start of the run.
 - The tempo is a function of the run's samples, not of the song position. A tempo change that should coincide with a loop wrap is scheduled at the wrap's sample (`transport.jumps()` lists them).
 - There are no editor windows: `requestOpenEditor` is recorded and refused.
+
+## On macOS
+
+The same scenarios and self-tests run on macOS (`tools/test.sh dev fakehost-deck`), with these differences:
+
+- The FL-flavoured program is `OsxFLFakeHost`, registered as `flfakehost.<test name>` as on Windows. JUCE takes a host for FL Studio on macOS only when its program's name contains "OsxFL", FL's own name there.
+- The module binary is `<bundle>/Contents/MacOS/<bundle name without .vst3>`, the SDK's `module_mac.mm` loads it, and the dev Deck's bundle is `Spool Deck dev.vst3`.
+- The message thread must be the process's main thread, because JUCE posts its messages to the main run loop. The host pumps that run loop where Windows pumps window messages, and a `FakeHost` made on another thread stops with a message.
+- Debug output is what JUCE and Spool's logs write to stderr. While a host lives, stderr is a pipe, and a reader thread records each line and passes it on. The writing thread is not known there, so every line's `thread` is `stderr`.
+- Without a `SPOOL_LOG_DIR`, the development plugins log to `~/Library/Logs/Spool`.
+- `deck.12` does not check that the module unloads, and warns that it does not. macOS never unloads an image that holds Objective-C classes, and every JUCE plugin does.
