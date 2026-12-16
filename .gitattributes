@@ -4,3 +4,7 @@
 # JUCE tree in .deps, where a CRLF copy does not apply. A patch keeps the endings of the files it
 # changes, so it is never normalised either.
 *.patch -text
+
+# Shell scripts run on macOS, where bash reads a carriage return as part of the line: LF in every
+# checkout, whatever core.autocrlf says.
+*.sh text eol=lf

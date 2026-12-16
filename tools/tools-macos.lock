@@ -1,0 +1,58 @@
+# tools/tools-macos.lock: the pinned tools for building and checking Spool on macOS. tools/tools.lock
+# pins the Windows ones; the Mac's are kept apart so the Windows scripts and their self-tests, which
+# read and rewrite tools.lock, see exactly the file they always have.
+#
+# Same format as tools.lock: "[section]" lines, then "key = value" lines; lines starting with # are
+# comments.
+#
+#   tools/fetch-tools.sh            fetches every tool below that is not already in place
+#   tools/fetch-tools.sh cmake      only the named ones (cmake, ninja, pluginval)
+#
+# CMake and Ninja go to ~/.local/spool-tools (SPOOL_TOOLS_HOME overrides it): nothing system-wide,
+# no Homebrew, no sudo. pluginval goes to .tools/pluginval-macos in the checkout, which git ignores.
+# Each archive is downloaded with curl, kept only if its size and SHA-256 are the ones below, unpacked
+# into a new folder that is renamed into place only when complete, and then deleted. A download that
+# does not match is deleted and nothing is unpacked.
+#
+# A new pin is a deliberate change: replace every value of the section together, after reading the
+# new release's notes, and run the core, deck and fakehost-deck labels again.
+
+[cmake]
+# CMake 3.31.6, the universal (x86_64 and arm64) macOS build. sha256 is the archive's line in
+# cmake-3.31.6-SHA-256.txt of the same release. Stay on 3.31: CMake 4 refuses projects that ask for
+# a policy level below 3.5, and libsamplerate 0.2.2 asks for 3.1..3.18 (cmake/deps.cmake).
+version = 3.31.6
+url     = https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-macos-universal.tar.gz
+size    = 78374480
+sha256  = 330b9514f5112e5ed4fb08b8b05803b776fd9b539a6ae12927d14dcc0ee2ba8d
+dir     = cmake-3.31.6-macos-universal
+bin     = CMake.app/Contents/bin
+
+[ninja]
+# Ninja 1.12.1 (tag v1.12.1, a lightweight tag on commit 2daa09ba270b0a43e1929d29b073348aa985dfaa),
+# the universal macOS binary of the release. Upstream publishes no checksum for it and GitHub shows
+# no digest for the asset (it was uploaded on 2024-05-11, before GitHub recorded digests), so sha256
+# and exe_sha256 are a first-fetch pin: the values of the copy fetched on 2026-12-16, the same on
+# two separate downloads. A later download that differs is refused.
+version    = 1.12.1
+tag        = v1.12.1
+commit     = 2daa09ba270b0a43e1929d29b073348aa985dfaa
+url        = https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+size       = 281130
+sha256     = 89a287444b5b3e98f88a945afa50ce937b8ffd1dcc59c555ad9b1baf855298c9
+dir        = ninja-1.12.1
+exe        = ninja
+exe_sha256 = a46eca0aae6e8b7792dde0580b766f948fba5fb58fca8127078f7374573af6d5
+
+[pluginval]
+# pluginval 2.0.0 beta 3, the release tools.lock pins for Windows. sha256 is the digest GitHub
+# publishes for the asset. exe_sha256 is the program inside the app bundle; tools/pluginval.sh
+# checks it before every run and refuses any other copy.
+version    = 2.0.0-beta3
+tag        = v2.0.0-beta3
+commit     = 37d6a37bc752606c524f7f3febffc73e0945a740
+url        = https://github.com/Tracktion/pluginval/releases/download/v2.0.0-beta3/pluginval_macOS.zip
+size       = 12798184
+sha256     = d13c260110e9a1d375e9130e79d20439dcdc9f7d0cfcad74a29197dd78d84ac3
+exe        = pluginval.app/Contents/MacOS/pluginval
+exe_sha256 = PENDING
