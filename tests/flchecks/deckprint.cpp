@@ -23,6 +23,7 @@
 
 #include "fakehost/FakeHost.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -31,6 +32,9 @@
 #endif
 #include <windows.h>
 #include <ole2.h>
+#else
+#include <cstdlib>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -52,8 +56,15 @@ namespace
     constexpr int kExitUsage = 2;
     constexpr int kExitNoResult = 3;
 
+#if defined(_WIN32)
     constexpr const wchar_t* kRequestVariableW = L"SPOOL_TEST_PRINT";  // PrintService::kTestRequestVariable
     constexpr const wchar_t* kLogVariableW = L"SPOOL_LOG_DIR";  // plugins/common/Log.h
+#else
+    // Off Windows the same names hold the narrow strings POSIX takes; wide(), environment() and
+    // SetEnvironmentVariableW below are their POSIX counterparts, so run() reads the same on both.
+    constexpr const char* kRequestVariableW = "SPOOL_TEST_PRINT";  // PrintService::kTestRequestVariable
+    constexpr const char* kLogVariableW = "SPOOL_LOG_DIR";  // plugins/common/Log.h
+#endif
 
     constexpr std::string_view kUsage =
         "spool_deckprint: the Deck's own file print, outside FL, through the fake host (PLAN T3.09).\n"
@@ -88,6 +99,7 @@ namespace
         return std::string(reinterpret_cast<const char*>(text.data()), text.size());
     }
 
+#if defined(_WIN32)
     std::wstring wide(const std::filesystem::path& path)
     {
         return path.wstring();
@@ -103,6 +115,23 @@ namespace
         value.resize(written);
         return value;
     }
+#else
+    std::string wide(const std::filesystem::path& path)
+    {
+        return path.string();
+    }
+
+    std::optional<std::string> environment(const char* name)
+    {
+        const char* value = std::getenv(name);
+        return value == nullptr ? std::nullopt : std::optional<std::string>(value);
+    }
+
+    bool SetEnvironmentVariableW(const char* name, const char* value)
+    {
+        return (value != nullptr ? setenv(name, value, 1) : unsetenv(name)) == 0;
+    }
+#endif
 
     struct Options
     {
@@ -356,11 +385,19 @@ namespace
     }
 }
 
+#if defined(_WIN32)
 int wmain(int argc, wchar_t** argv)
 {
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i)
         args.push_back(toUtf8(std::filesystem::path(argv[i])));
+#else
+int main(int argc, char** argv)
+{
+    std::vector<std::string> args;
+    for (int i = 1; i < argc; ++i)
+        args.emplace_back(argv[i]);  // UTF-8 already
+#endif
     if (args.empty() || args.front() == "--help" || args.front() == "-h" || args.front() == "help")
     {
         std::fputs(kUsage.data(), stdout);
@@ -368,8 +405,10 @@ int wmain(int argc, wchar_t** argv)
     }
 
     // The main thread is a GUI host's main thread, as in the fake host's own program: a single-threaded apartment
-    // that pumps messages.
+    // that pumps messages (on macOS the thread whose run loop JUCE posts to, with nothing to initialise).
+#if defined(_WIN32)
     const HRESULT ole = OleInitialize(nullptr);
+#endif
     int code = kExitNoResult;
     try
     {
@@ -385,7 +424,9 @@ int wmain(int argc, wchar_t** argv)
         std::fprintf(stderr, "spool_deckprint: error: %s\n", e.what());
         code = kExitNoResult;
     }
+#if defined(_WIN32)
     if (SUCCEEDED(ole))
         OleUninitialize();
+#endif
     return code;
 }

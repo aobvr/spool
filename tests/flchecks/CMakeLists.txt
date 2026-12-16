@@ -18,7 +18,10 @@ if(NOT TARGET spool_fakehost_lib OR NOT SPOOL_TEST_FEATURES)
 endif()
 
 add_executable(spool_deckprint deckprint.cpp)
-target_link_libraries(spool_deckprint PRIVATE spool_fakehost_lib ole32)
+target_link_libraries(spool_deckprint PRIVATE spool_fakehost_lib)
+if(WIN32)
+  target_link_libraries(spool_deckprint PRIVATE ole32)
+endif()
 set_target_properties(spool_deckprint PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${SPOOL_TOOLS_OUTPUT_DIR}")
 if(MSVC)
   target_compile_options(spool_deckprint PRIVATE /W4 /WX /permissive- /Zc:__cplusplus)
@@ -42,6 +45,14 @@ set_tests_properties(flchecks.print_parity PROPERTIES
   TIMEOUT 600
   SKIP_RETURN_CODE 77
   ENVIRONMENT "SPOOL_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/logs")
+
+# The FL render checks themselves (tools\fl-checks.ps1, FL64.exe /R) and their self-test are Windows PowerShell:
+# not on macOS yet. print_parity above runs there.
+if(NOT WIN32)
+  message(STATUS "Spool: flchecks.selftest (tools\\fl-checks.ps1, Windows PowerShell) is not added on this platform; "
+                 "the FL render checks are Windows-only for now")
+  return()
+endif()
 
 # The 64-bit Windows PowerShell (Build Tools' CMake and CTest are 32-bit programs, for which System32 is SysWOW64;
 # a 32-bit program reaches the real System32 as Sysnative), as tests/install does.
