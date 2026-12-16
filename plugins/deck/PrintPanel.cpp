@@ -400,7 +400,14 @@ namespace spool::deck
         addAndMakeVisible(projectCaption);
         project.setFontHeight(13.5f);
         project.setPlaceholder("untitled");
+       #if JUCE_MAC
+        // On Windows an empty field takes the name from FL's window title at a file print (6.8.5); on macOS that title
+        // is not read yet (PrintService::flMainWindowTitle), so the field says to type it.
+        project.setTooltip("The project's name, for the prints' names and folder. Type it: on macOS it is not taken "
+                           "from FL's window yet");
+       #else
         project.setTooltip("The project's name, for the prints' names and folder");
+       #endif
         addAndMakeVisible(project);
 
         // ---- the drop zone ----

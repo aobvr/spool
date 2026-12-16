@@ -3394,6 +3394,13 @@ TEST_CASE("print tab: the rows fit 664 x 240 without overlap", "[deck][editor][t
     CHECK(panel.armButton().getToggleState());
     CHECK(&panel.armButton() == &printPart(panel, "arm"));
     CHECK(textOf(&printPart(panel, "project")) == "beat");
+    // On macOS FL's window title is not read, so the field's tooltip says to type the name (6.8.5).
+   #if JUCE_MAC
+    CHECK(boxOf(printPart(panel, "project")).getTooltip()
+          == "The project's name, for the prints' names and folder. Type it: on macOS it is not taken from FL's window yet");
+   #else
+    CHECK(boxOf(printPart(panel, "project")).getTooltip() == "The project's name, for the prints' names and folder");
+   #endif
     CHECK(printLabel(panel, "source").getText() == "beat export.wav   " + factsOf(printing.source));
     CHECK(printLabel(panel, "key").getText() == juce::String(v.printKey));
     CHECK(printLabel(panel, "key.note").getText() == juce::String(v.printKeyNote));
@@ -3641,6 +3648,16 @@ TEST_CASE("print tab: six prints scroll and the newest is first", "[deck][editor
         auto* drag = dynamic_cast<DragTile*>(&tilePart(*tile, "drag"));
         REQUIRE(drag != nullptr);
         CHECK(drag->file().existsAsFile());
+        // The file browser the tooltips name is the system's own.
+       #if JUCE_MAC
+        const juce::String fileBrowser = "Finder";
+       #else
+        const juce::String fileBrowser = "Explorer";
+       #endif
+        CHECK(drag->getTooltip() == "Drag the print to FL's Playlist, a sampler or " + fileBrowser);
+        auto* show = dynamic_cast<juce::Button*>(&tilePart(*tile, "show"));
+        REQUIRE(show != nullptr);
+        CHECK(show->getTooltip() == "Show in " + fileBrowser);
     }
     CHECK(showsWhole(tileLabel(*tiles[4], "note")));
     CHECK(tileLabel(*tiles[4], "note").getX() >= tilePart(*tiles[4], "copy").getRight());
