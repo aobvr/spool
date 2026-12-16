@@ -5,7 +5,7 @@
 Spool Deck is a tape machine for audio that already exists: the master, a bus or a track. It plays what reaches it slower or faster, pitch following, mixer effects included. On export it can also write the varispeeded file.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/VST3%20effect-Windows%20x64-5d6060?style=flat-square&labelColor=161b1e" alt="VST3 effect, Windows x64">
+  <img src="https://img.shields.io/badge/VST3%20effect-Windows%20x64%20%7C%20macOS%20Intel-5d6060?style=flat-square&labelColor=161b1e" alt="VST3 effect, Windows x64 and macOS Intel">
   <img src="https://img.shields.io/badge/FL%20Studio-26.2-5d6060?style=flat-square&labelColor=161b1e" alt="FL Studio 26.2">
   <img src="https://img.shields.io/badge/Ableton%20Live-12.1%20smoke%20test-5d6060?style=flat-square&labelColor=161b1e" alt="Ableton Live 12.1, smoke test">
   <img src="https://img.shields.io/badge/C%2B%2B20-JUCE%209.0.7-5d6060?style=flat-square&labelColor=161b1e" alt="C++20, JUCE 9.0.7">
@@ -30,7 +30,7 @@ The window is built so that no mode drifts, plays stale audio or exports the wro
 
 One fixed window, 720 x 430, with four tabs. The top bar and the footer are the same on every tab. Warnings show in the footer on every tab, in a muted red.
 
-The picture at the top of the page is the **Speed** tab, with the two tempos, the same speed in every unit, the key and what it becomes, and the ruler. The other three tabs:
+The picture at the top of the page is the **Speed** tab, with the two tempos, the same speed in every unit, the key and what it becomes, the STEP row and the ruler. The other three tabs:
 
 <table>
   <tr>
@@ -50,6 +50,17 @@ The picture at the top of the page is the **Speed** tab, with the two tempos, th
 </table>
 
 All four pictures show one state, TAPE on a 4-bar loop at 140 to 150 BPM. They are not captures from a host. The window's own tests draw them from example values at 150 %, in the development build, which adds DEV beside the wordmark. The file name on the Print picture is example text. A real name carries the key the print lands in, here Bbm 3A.
+
+## Install
+
+Download the installer for your computer from the [Releases](../../releases) page and run it. It installs Spool Deck, and only that, into the standard VST3 folder, which FL Studio and Live search.
+
+- **Windows** (x64): `Spool-0.2.0-Windows-Setup.exe`. The installer is not signed, so SmartScreen says "Windows protected your PC" the first time: choose **More info**, then **Run anyway**. It installs into `C:\Program Files\Common Files\VST3\Spool` and asks for permission only if that folder needs it. Spool then shows in Settings > Apps, where it can be uninstalled.
+- **macOS** (13.3 or newer, Intel): open `Spool-0.2.0-macOS.dmg` and run **Install Spool**. The app is not notarised, so macOS refuses to open it the first time. Open System Settings > Privacy & Security, find the line about Install Spool near the bottom and choose **Open Anyway**. It installs into `~/Library/Audio/Plug-Ins/VST3/Spool` without a password. Open the installer again to remove Spool. Apple silicon Macs are not supported yet.
+
+Then rescan. In FL Studio: Options > Manage plugins > Find installed plugins, then star Spool Deck; it is listed among the effects. In Live: rescan in the Plug-Ins settings.
+
+The installer refuses while a host has Spool Deck loaded, and changes nothing then. It unpacks beside the old copy, checks every file against the build's SHA-256, and only then swaps them, so a scanner never meets a half-copied plugin. It never touches your settings or prints. To update, run a newer installer: a project saved with 0.1.0 opens with 0.2.0. `--silent` installs without the window, and `--silent --uninstall` removes; the exit code says what happened (0 done, 3 refused, 4 failed).
 
 ## Using it
 
@@ -153,15 +164,16 @@ In TAPE the incoming audio is written into a ring that holds the last 60 seconds
 
 ## Status
 
-| Part | State on 2026-12-13 |
+| Part | State on 2026-12-16 |
 |---|---|
+| Spool Deck 0.2.0: faster on a loop, pre-roll, lookahead, the gestures, PRINT ON EXPORT, key analysis of files, the four-tab window, stepping | Released on 2026-12-16, with installers for Windows and macOS |
 | Spool Deck 0.1.0: the calculator, slow tape, Return, the file print | Released on 2026-12-11 |
-| Faster on a loop, pre-roll, lookahead, the gestures, PRINT ON EXPORT, key analysis of files | Built and checked in FL Studio 26.2, not yet released |
+| macOS, Intel | Builds and passes its tests; not yet tried in a host on a Mac |
 | Ableton Live | Smoke-tested in Live 12.1; the full checklist is a later milestone |
 | Spool Host, an instrument that would run a hosted synth in tape time | Parked, not built |
 | Spool Clock, an experimental ASIO driver that would pace the whole DAW | Parked, not started |
 
-"Spool" is a working name. Hosts list the plugin as "Spool Deck". Windows and VST3 only. FL Studio 2025 is not tested. There is no download. The plugin is built from this repository.
+"Spool" is a working name. Hosts list the plugin as "Spool Deck". VST3 only, for Windows x64 and Intel Macs. FL Studio 2025 is not tested. The installers are on the Releases page; the plugin can also be built from this repository.
 
 ## Build it
 
@@ -195,6 +207,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity 
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1 -Identity dev
 ```
 
+The release download is made from a release build: `tools\build.cmd release`, then `powershell -NoProfile -ExecutionPolicy Bypass -File tools\package-windows.ps1`, which writes `dist\Spool-<version>-Windows-Setup.exe`. The installer is its own component, `installer\` ([docs/design/installer.md](docs/design/installer.md)), and carries the Deck bundle of the same build.
+
 By default the script installs into `C:\VST\VST3\Spool Dev`, or `C:\VST\VST3\Spool` for the release identity. That is not the standard VST3 folder. Where `C:\VST\VST3` does not exist the script refuses and changes nothing, and `-Destination <folder>` names a folder your host scans instead.
 
 The script also refuses while FL Studio, Live or any other process has the installed plugin loaded. It copies under another name and then renames, so a scanner never meets a half-copied bundle. Then rescan in the host. In FL Studio: Options > Manage plugins > Find installed plugins.
@@ -225,6 +239,7 @@ tools/install-macos.sh
 - The dev bundle is `Spool Deck dev.vst3` on macOS. JUCE 9.0.7's post-build steps break on the parentheses of `Spool Deck (dev).vst3` there. Hosts still list it as "Spool Deck (dev)".
 - `tools/install-macos.sh` installs the dev build into `~/Library/Audio/Plug-Ins/VST3/Spool Dev`, your own VST3 folder. Like `install.ps1`, it refuses while FL Studio or Live runs or any process has the installed module loaded. It copies under another name, checks every file and the signature, and then renames. Then rescan in the host. It does not install the release identity yet.
 - `tools/pluginval.sh` runs the pinned pluginval at strictness 10, headless. `tools/test.sh dev pluginval` runs it from ctest.
+- `tools/build.sh release` and then `tools/package-macos.sh` make the release download, `dist/Spool-<version>-macOS.dmg` with `Install Spool.app` in it.
 
 On macOS the Deck logs to `~/Library/Logs/Spool` and keeps its settings in `~/Library/Application Support/Spool/settings.json`. Prints go to `~/Documents/Spool/Prints`, and "Show" reveals a print in Finder.
 
@@ -273,13 +288,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3
 | `plugins/common` | Window parts, settings, notifications and logging |
 | `plugins/deck` | Spool Deck: processor, print service, window, fonts |
 | `plugins/probe` | A logging probe for host measurements, development only |
+| `installer` | The installer: its window, the install and removal, and its tests |
 | `tests/core` | Unit tests for the engine |
 | `tests/fakehost` | The scripted raw-VST3 host and its scenarios |
 | `tests/fl` | FL Studio test projects and their expected results |
 | `tests/flchecks` | Self-tests of the FL render checks |
 | `tests/install` | Self-tests of the install script |
 | `tests/validation` | The pluginval and validator runs |
-| `tools` | Build, test, install, validation and FL render scripts |
+| `tools` | Build, test, install, packaging, validation and FL render scripts |
 | `cmake` | Pinned dependencies and the plugin identities |
 | `docs` | Design, measurements, pictures |
 
