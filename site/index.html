@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spool Deck: varispeed for the finished mix</title>
+  <meta name="description" content="Spool Deck is a VST3 effect that plays the finished mix slower or faster, pitch following, like tape. Live, on the master, with no re-render.">
+  <meta property="og:title" content="Spool Deck: varispeed for the finished mix">
+  <meta property="og:description" content="A VST3 effect that treats audio like tape. Speed and pitch move together, live and on export.">
+  <meta property="og:image" content="img/social-preview.png">
+  <meta name="theme-color" content="#161B1E">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="top">
+    <a class="wordmark" href="#" aria-label="Spool, home">spool<span class="stop" aria-hidden="true"></span></a>
+    <nav aria-label="Sections">
+      <a href="#plugin">The plugin</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/{{REPO}}">Source</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="intro">
+      <h1>Varispeed for the finished mix.</h1>
+      <p class="lede">Spool Deck is a VST3 effect that plays whatever reaches it slower or faster, pitch following, the way a record does on a deck with Master Tempo off. Put it on the master, choose a tempo, and hear the whole mix move while it plays. No bounce, no re-render.</p>
+      <div class="actions">
+        <a class="pill pill-on" href="https://github.com/{{REPO}}/releases/download/v{{VERSION}}/Spool-{{VERSION}}-Windows-Setup.exe">Download for Windows</a>
+        <a class="pill" href="https://github.com/{{REPO}}/releases/download/v{{VERSION}}/Spool-{{VERSION}}-macOS.dmg">Download for macOS</a>
+      </div>
+      <p class="fine">Version {{VERSION}}, for Windows x64 and Intel Macs. The installers are not signed yet: <a href="#install">see how to open them</a>.</p>
+    </section>
+
+    <section class="deck" id="try" aria-labelledby="try-title" data-bpm="140" data-clip="">
+      <h2 id="try-title" class="visually-hidden">Try the Speed tab</h2>
+      <div class="deck-bar">
+        <span class="deck-mark">spool<span class="stop" aria-hidden="true"></span></span>
+        <span class="deck-tab">Speed</span>
+        <div class="deck-modes" role="group" aria-label="Mode">
+          <button type="button" class="pill small" data-mode="thru" aria-pressed="false">THRU</button>
+          <button type="button" class="pill small pill-on" data-mode="tape" aria-pressed="true">TAPE</button>
+        </div>
+      </div>
+
+      <div class="deck-tempos">
+        <div class="deck-source">
+          <span class="deck-label">SOURCE</span>
+          <span class="deck-value" id="source">140.000</span>
+        </div>
+        <span class="deck-arrow" aria-hidden="true">-&gt;</span>
+        <div class="deck-result">
+          <span class="deck-label">RESULT</span>
+          <span class="deck-big"><output id="result" aria-live="polite">140.000</output><span class="deck-unit">BPM</span></span>
+        </div>
+        <button type="button" class="pill small deck-play" id="play" hidden>Play the clip</button>
+      </div>
+
+      <div class="deck-readings">
+        <span><output id="pct">0.000</output><span class="deck-unit">%</span></span>
+        <span><output id="st">0.000</output><span class="deck-unit">st</span></span>
+        <span><output id="cents">0.00</output><span class="deck-unit">c</span></span>
+        <span><output id="ratio">1.000000</output><span class="deck-unit">x</span></span>
+        <span class="deck-key"><span class="deck-label">KEY</span><span class="deck-keybox">A min (8A)</span><span class="deck-arrow" aria-hidden="true">-&gt;</span><output id="key">A min (8A) exactly</output></span>
+      </div>
+
+      <div class="deck-step">
+        <span class="deck-label">STEP</span>
+        <div role="group" aria-label="Step grid">
+          <button type="button" class="pill small" data-grid="pct" aria-pressed="false">1 %</button>
+          <button type="button" class="pill small pill-on" data-grid="semi" aria-pressed="true">semitone</button>
+          <button type="button" class="pill small" data-grid="key" aria-pressed="false">key</button>
+        </div>
+        <button type="button" class="pill small round" data-step="-1" aria-label="Step down">&minus;</button>
+        <button type="button" class="pill small round" data-step="1" aria-label="Step up">+</button>
+      </div>
+
+      <div class="ruler" id="ruler">
+        <output class="ruler-value" id="thumb-value">0.000 %</output>
+        <div class="ruler-track" id="track">
+          <div class="ruler-ticks" id="ticks" aria-hidden="true"></div>
+          <div class="ruler-thumb" id="thumb" role="slider" tabindex="0" aria-label="Speed" aria-valuemin="-16" aria-valuemax="16" aria-valuenow="0" aria-valuetext="0.000 %"></div>
+        </div>
+      </div>
+
+      <p class="deck-foot" id="status">FL is at 140.000. Drag the square, use STEP, or the wheel over the ruler.</p>
+    </section>
+    <p class="caption">A sketch of the Speed tab in your browser, with the plugin's own sums. <span id="clip-note">The real thing does this live on your master, inside FL Studio or Live.</span></p>
+
+    <section class="block" id="plugin">
+      <h2>The plugin</h2>
+      <p>One fixed window with four tabs. It says what you are hearing: the footer reads TRUE VARISPEED only while varispeed really plays, and otherwise names what does.</p>
+      <video class="shot" src="img/deck-demo.mp4" poster="img/deck-demo-poster.png" autoplay muted loop playsinline aria-label="The Spool Deck window: the result glides from 140 to 150 BPM, then steps a semitone at a time while the key reading follows."></video>
+      <p class="caption">Drawn frame by frame by the plugin's own window code.</p>
+
+      <div class="tabs" role="tablist" aria-label="The four tabs">
+        <button type="button" role="tab" class="pill small pill-on" aria-selected="true" data-shot="hero">Speed</button>
+        <button type="button" role="tab" class="pill small" aria-selected="false" data-shot="live">Live</button>
+        <button type="button" role="tab" class="pill small" aria-selected="false" data-shot="print">Print</button>
+        <button type="button" role="tab" class="pill small" aria-selected="false" data-shot="settings">Settings</button>
+      </div>
+      <figure class="tab-shot" role="tabpanel">
+        <img id="tab-img" src="img/deck-hero.png" width="1080" height="645" alt="The Speed tab in TAPE on a four-bar loop at 140 to 150 BPM.">
+        <figcaption id="tab-text">Speed: the two tempos, the same speed in every unit, the key and what it becomes, STEP and the ruler.</figcaption>
+      </figure>
+    </section>
+
+    <section class="block">
+      <h2>What it does</h2>
+      <div class="feature">
+        <img src="img/feature-speed.png" width="1295" height="232" alt="The readings for 140 to 150 BPM: +7.143 %, +1.194 st, +119.44 c, 1.071429 x, and A min becoming Bb min +19.4 c.">
+        <div>
+          <h3>Speed and pitch, together</h3>
+          <p>Spool resamples, so envelopes, tails, transients and every mixer effect move with the speed. Type the tempo you want, or any unit, and see it in all of them.</p>
+        </div>
+      </div>
+      <div class="feature">
+        <img src="img/feature-step.png" width="1295" height="117" alt="The STEP row on the semitone grid at +3 st: A min becomes C min exactly.">
+        <div>
+          <h3>Step it</h3>
+          <p>STEP moves the speed by 1 %, by a semitone or to the next key, with its buttons or the mouse wheel. The key reading follows, Camelot code included.</p>
+        </div>
+      </div>
+      <div class="feature">
+        <img src="img/feature-print.png" width="1020" height="292" alt="The Print tab: PRINT ON EXPORT armed at 150 BPM and the export print listed, ready to drag out.">
+        <div>
+          <h3>The file, from one export</h3>
+          <p>Arm PRINT ON EXPORT and the host's normal export also writes the varispeeded file, named with both tempos and the key. Or drop in any WAV, AIFF, FLAC or MP3.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>How it works</h2>
+      <img class="diagram" src="img/signal-path.svg" alt="In TAPE: input, a ring that holds 60 s, a read head moved by the speed, a 64-tap sinc resampler, output. With PRINT ON EXPORT the input also feeds the print, resampled at one constant ratio with a 128-tap filter.">
+      <p>In TAPE the audio goes into a ring that holds the last 60 seconds. A read head plays it back at the chosen speed. Slower falls behind and says by how much. Faster needs audio that has already arrived, so it runs on a loop, stepping back one loop length at a quiet spot behind a short crossfade, or on a lookahead. THRU passes the audio through untouched.</p>
+    </section>
+
+    <section class="block" id="install">
+      <h2>Install</h2>
+      <div class="install">
+        <div>
+          <h3>Windows x64</h3>
+          <ol>
+            <li>Run <a href="https://github.com/{{REPO}}/releases/download/v{{VERSION}}/Spool-{{VERSION}}-Windows-Setup.exe">Spool-{{VERSION}}-Windows-Setup.exe</a>.</li>
+            <li>If SmartScreen says "Windows protected your PC", choose More info, then Run anyway.</li>
+            <li>In FL Studio: Options, Manage plugins, Find installed plugins. Spool Deck is among the effects.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>macOS 13.3 or newer, Intel</h3>
+          <ol>
+            <li>Open <a href="https://github.com/{{REPO}}/releases/download/v{{VERSION}}/Spool-{{VERSION}}-macOS.dmg">Spool-{{VERSION}}-macOS.dmg</a> and run Install Spool.</li>
+            <li>If macOS will not open it, go to System Settings, Privacy &amp; Security, and choose Open Anyway.</li>
+            <li>Rescan plugins in your host.</li>
+          </ol>
+        </div>
+      </div>
+      <p>The installer refuses while a host has the plugin loaded, checks every file before it swaps anything, and never touches your settings or prints. Run it again to update or to remove Spool.</p>
+    </section>
+  </main>
+
+  <footer class="end">
+    <p>&copy; 2026 aobvr. Spool Deck {{VERSION}}. <a href="https://github.com/{{REPO}}">Source on GitHub</a>.</p>
+    <p>VST is a registered trademark of Steinberg Media Technologies GmbH.</p>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

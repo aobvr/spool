@@ -2,18 +2,48 @@
   <img src="docs/img/banner.svg" width="100%" alt="spool. A VST3 effect that treats audio like tape. Speed and pitch move together.">
 </p>
 
-Spool Deck is a tape machine for audio that already exists: the master, a bus or a track. It plays what reaches it slower or faster, pitch following, mixer effects included. On export it can also write the varispeeded file.
+<h3 align="center">Varispeed for the finished mix, live. No re-render.</h3>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/VST3%20effect-Windows%20x64%20%7C%20macOS%20Intel-5d6060?style=flat-square&labelColor=161b1e" alt="VST3 effect, Windows x64 and macOS Intel">
-  <img src="https://img.shields.io/badge/FL%20Studio-26.2-5d6060?style=flat-square&labelColor=161b1e" alt="FL Studio 26.2">
-  <img src="https://img.shields.io/badge/Ableton%20Live-12.1%20smoke%20test-5d6060?style=flat-square&labelColor=161b1e" alt="Ableton Live 12.1, smoke test">
-  <img src="https://img.shields.io/badge/C%2B%2B20-JUCE%209.0.7-5d6060?style=flat-square&labelColor=161b1e" alt="C++20, JUCE 9.0.7">
+  Spool Deck plays whatever reaches it slower or faster, pitch following, like a record on a deck with Master Tempo off.<br>
+  Put it on the master, choose a tempo, and the whole mix moves, effects and tails included. On export it writes the tape version too.
 </p>
 
 <p align="center">
-  <img src="docs/img/deck-hero.png" width="100%" alt="The Spool Deck window on its Speed tab, in TAPE on a 4-bar loop: 140.000 to 150.000 BPM, +7.143 %, +1.194 st, +119.44 c, A min (8A) to Bb min (3A) +19.4 c.">
+  <a href="../../releases/download/v0.2.0/Spool-0.2.0-Windows-Setup.exe"><img src="https://img.shields.io/badge/Download-Windows%20x64-ECECEA?style=for-the-badge&labelColor=161B1E" height="34" alt="Download Spool 0.2.0 for Windows x64"></a>
+  &nbsp;
+  <a href="../../releases/download/v0.2.0/Spool-0.2.0-macOS.dmg"><img src="https://img.shields.io/badge/Download-macOS%20Intel-ECECEA?style=for-the-badge&labelColor=161B1E" height="34" alt="Download Spool 0.2.0 for macOS on Intel"></a>
 </p>
+
+<p align="center">
+  <sub>Version 0.2.0, a VST3 effect for Windows x64 and Intel Macs. Tested in FL Studio 26.2 and smoke-tested in Ableton Live 12.1. See the <a href="#install">install notes</a> or <a href="../../releases">every release</a>.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/img/deck-demo.gif" width="100%" alt="The Spool Deck window, moving: THRU at 140 BPM, then TAPE. The result glides to 150.000 BPM, then STEP moves it a semitone at a time up to +3 st and down to -2 st while the key reading follows, from A min to C min and down to G min, and it glides back to THRU.">
+</p>
+<p align="center"><sub>Drawn frame by frame by the plugin's own window code, not a screen recording (<a href="#how-the-pictures-are-made">how</a>).</sub></p>
+
+## Why
+
+Changing a finished song's tempo the tape way usually means bouncing it, resampling the bounce and listening again, every time the number changes. Spool does it on the insert, while the song plays. Try 150 instead of 140, hear it, step it down a semitone, hear that, and render only when it is right. The same export can write the tape version for you.
+
+<table>
+  <tr>
+    <td width="62%"><img src="docs/img/feature-speed.png" width="100%" alt="The Speed tab's readings: 140.000 to 150.000 BPM, +7.143 %, +1.194 st, +119.44 c, 1.071429 x, and the key A min (8A) becoming Bb min (3A) +19.4 c."></td>
+    <td><b>Speed and pitch, together.</b> Type the tempo you want, or any other unit, and see the same speed in all of them: percent, semitones, cents, the ratio, and the key the song lands in.</td>
+  </tr>
+  <tr></tr>
+  <tr>
+    <td width="62%"><img src="docs/img/feature-step.png" width="100%" alt="The STEP row on the semitone grid at +3.000 st: A min (8A) becomes C min (5A) exactly."></td>
+    <td><b>Step it.</b> STEP moves the speed by 1 %, by a semitone or to the next key, with its - and + buttons or the mouse wheel. Shift steps finely.</td>
+  </tr>
+  <tr></tr>
+  <tr>
+    <td width="62%"><img src="docs/img/feature-print.png" width="100%" alt="The Print tab: PRINT ON EXPORT armed at 150.000 BPM, the drop zone for a file, and the export print listed with its length and peak, ready to drag out."></td>
+    <td><b>The file, from one export.</b> Arm PRINT ON EXPORT and the host's normal export also writes the varispeeded file, named with both tempos and the key. Or drop in any WAV, AIFF, FLAC or MP3.</td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -30,9 +60,12 @@ The window is built so that no mode drifts, plays stale audio or exports the wro
 
 One fixed window, 720 x 430, with four tabs. The top bar and the footer are the same on every tab. Warnings show in the footer on every tab, in a muted red.
 
-The picture at the top of the page is the **Speed** tab, with the two tempos, the same speed in every unit, the key and what it becomes, the STEP row and the ruler. The other three tabs:
-
 <table>
+  <tr>
+    <td width="60%"><img src="docs/img/deck-hero.png" width="100%" alt="Speed tab: 140.000 to 150.000 BPM, +7.143 %, +1.194 st, +119.44 c, A min (8A) to Bb min (3A) +19.4 c, the STEP row, the speed ruler and PRINT ON EXPORT armed, in TAPE on a 4-bar loop."></td>
+    <td><b>Speed.</b> The two tempos, the same speed in every unit, the key and what it becomes, STEP and the ruler.</td>
+  </tr>
+  <tr></tr>
   <tr>
     <td width="60%"><img src="docs/img/deck-live.png" width="100%" alt="Live tab: the tape ruler with the read head 4.05 s behind the newest input on a 6.86 s loop, the bar being heard against the host's bar, then lookahead, loop, Re-prime, hold: hear live, Return and the gestures Stop, Dip, Bend and Return."></td>
     <td><b>Live.</b> What only matters while the tape plays: where the read head is, lookahead, loop, the gestures.</td>
@@ -49,7 +82,11 @@ The picture at the top of the page is the **Speed** tab, with the two tempos, th
   </tr>
 </table>
 
-All four pictures show one state, TAPE on a 4-bar loop at 140 to 150 BPM. They are not captures from a host. The window's own tests draw them from example values at 150 %, in the development build, which adds DEV beside the wordmark. The file name on the Print picture is example text. A real name carries the key the print lands in, here Bbm 3A.
+All four pictures show one state, TAPE on a 4-bar loop at 140 to 150 BPM. The file name on the Print picture is example text. A real name carries the key the print lands in, here Bbm 3A.
+
+### How the pictures are made
+
+Every picture of the window on this page, the moving one included, is drawn by the window's own code, offscreen, from states the tests write: none is a capture from a host. The still ones come from `plugins/deck/tests/tab_layout_test.cpp` at 150 %. The moving one is the hidden test case `demo` in the same file, a scripted session drawn 25 times a second. To make it again, build `spool_deck_tests` in a release tree, run it with the argument `"[.demo]"`, then run `python tools/demo-media.py <build>/snapshots/demo`, which writes the GIF, an MP4 and a poster frame into `docs/img` (ffmpeg needed).
 
 ## Install
 
@@ -296,6 +333,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3
 | `tests/install` | Self-tests of the install script |
 | `tests/validation` | The pluginval and validator runs |
 | `tools` | Build, test, install, packaging, validation and FL render scripts |
+| `site` | The one-page site: its page, style and script, put together by `tools/build-site.py` |
 | `cmake` | Pinned dependencies and the plugin identities |
 | `docs` | Design, measurements, pictures |
 
@@ -314,4 +352,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\fl-checks.ps1 -Set ms3
 - Instrument Sans and Inter, both under the SIL Open Font License 1.1. The licence texts are in [`plugins/deck/fonts`](plugins/deck/fonts).
 - For tests only, and not part of the plugin: Catch2, libsamplerate, pluginval and Steinberg's validator.
 
-Spool is a private project. The repository has no licence file.
+- VST is a registered trademark of Steinberg Media Technologies GmbH.
+
+## Licence
+
+&copy; 2026 aobvr. All rights reserved. The source is published to read; no licence is granted to copy, modify or redistribute it.

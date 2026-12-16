@@ -6031,3 +6031,113 @@ TEST_CASE("tabs: snapshots of every state 8.7 and 8.8 name on its tab at 100 and
     // Three states on all four tabs, twenty-seven on the one or two tabs where they show, each at two sizes.
     CHECK(pictures == 2 * (3 * 4 + 35));
 }
+
+// ---- the README's moving picture ----
+
+// docs/img/deck-demo.gif and the site's clip are these frames: the window drawn offscreen, as the snapshots above
+// are, through a short scripted session on the Speed tab. THRU with FL at 140, then TAPE: the speed glides to 150, then
+// STEP walks it up and down a semitone at a time (the audio looping when faster, falling behind when slower), and it
+// glides back to THRU. Hidden from the normal runs. Make the frames with
+//     spool_deck_tests "[.demo]"
+// (<build>/snapshots/demo/frame-NNNN.png, 25 a second, at twice the window's size), then the media with
+//     python tools/demo-media.py <build>/snapshots/demo
+TEST_CASE("demo: the README's moving picture, frame by frame", "[.][demo]")
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    REQUIRE(style::fontsEmbedded());
+    const OwnSettings settings;
+    const test::deck::LogFolder logs("demo-frames-logs");
+    Deck deck;
+    Head head;
+    head.playing = false;
+    deck.prepare(head);
+    auto editor = deck.openEditor();
+    editor->selectTab(Tab::Speed);
+
+    const juce::File folder = snapshotFolder().getChildFile("demo");
+    REQUIRE(folder.deleteRecursively());
+    REQUIRE(folder.createDirectory().wasOk());
+
+    constexpr double kFps = 25.0;
+    constexpr float kScale = 2.0f;
+    int frame = 0;
+    double t = 0.0;  // seconds into the session: the bars and the ages move with it
+
+    const auto draw = [&](const view::Inputs& in) {
+        editor->showInputs(in);
+        const juce::Image image = editor->createComponentSnapshot(editor->getLocalBounds(), true, kScale, juce::SoftwareImageType{});
+        const juce::File file = folder.getChildFile(juce::String::formatted("frame-%04d.png", frame++));
+        juce::FileOutputStream out(file);
+        REQUIRE(out.openedOk());
+        juce::PNGImageFormat png;
+        REQUIRE(png.writeImageToStream(image, out));
+        t += 1.0 / kFps;
+    };
+    const auto hold = [&](const std::function<view::Inputs()>& state, double seconds) {
+        for (int i = 0; i < juce::roundToInt(seconds * kFps); ++i)
+            draw(state());
+    };
+    const auto ease = [](double x) { return x * x * (3.0 - 2.0 * x); };
+
+    // THRU with FL at 140, the key A min, the semitone grid, the ruler at +/-16 %, the print armed: nothing is processed.
+    const auto thru = [&] {
+        view::Inputs in = thruAt(140.0);
+        in.settings.key = "A min";
+        in.settings.snap = DeckSettings::Snap::Semitone;
+        in.settings.faderRange = "16";
+        in.settings.projectName = "beat";
+        in.settings.printArmed = true;
+        in.status.printArmed = 1;
+        return in;
+    };
+    // TAPE at `cents` from 140: looping four bars when faster, falling behind when slower, at rest when level.
+    const auto tape = [&](double cents) {
+        const EngineState state = cents > 0.5 ? EngineState::Loop : cents < -0.5 ? EngineState::Behind : EngineState::Locked;
+        view::Inputs in = tapeAt(140.0, 140.0 * std::exp2(cents / 1200.0), state);
+        in.settings.speedCents = cents;
+        in.status.speedCents = cents;
+        in.settings.snap = DeckSettings::Snap::Semitone;
+        in.settings.faderRange = "16";
+        in.settings.printArmed = true;
+        in.status.printArmed = 1;
+        auto& b = in.status.block;
+        const double hostBar = 33.0 + t * 140.0 / 240.0;
+        if (state == EngineState::Loop)
+        {
+            loopOf(in, 4.0, 140.0);
+            const double old = 1.2 + 0.2 * t;
+            hearing(in, hostBar - old * 140.0 / 240.0, hostBar);
+            b.lag = old * kRate - 66.0;
+            b.nextSpliceIn = static_cast<std::int64_t>(std::max(1.0, 41.0 - t) * kRate);
+            b.slipReady = 1;
+            b.reachMaxRate = 2.0;
+            b.reachUnlimited = 1;
+        }
+        else if (state == EngineState::Behind)
+        {
+            const double behind = 0.6 + 0.35 * (t - 7.0);
+            hearing(in, hostBar - behind * 140.0 / 240.0, hostBar);
+            b.lag = behind * kRate - 66.0;
+        }
+        else
+        {
+            hearing(in, hostBar, hostBar);
+            b.lag = 0.0;
+        }
+        return in;
+    };
+
+    hold(thru, 1.2);
+    hold([&] { return tape(0.0); }, 0.6);
+    const double to150 = centsOf(150.0 / 140.0);
+    for (int i = 1; i <= 30; ++i)
+        draw(tape(ease(i / 30.0) * to150));
+    hold([&] { return tape(to150); }, 0.92);
+    for (const double cents : {200.0, 300.0, 200.0, 100.0, 0.0, -100.0, -200.0})
+        hold([&] { return tape(cents); }, 0.6);
+    for (int i = 1; i <= 25; ++i)
+        draw(tape(-200.0 * (1.0 - ease(i / 25.0))));
+    hold(thru, 0.8);
+
+    CHECK(frame == 30 + 15 + 30 + 23 + 7 * 15 + 25 + 20);
+}
