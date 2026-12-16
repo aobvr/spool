@@ -304,7 +304,10 @@ namespace spool::deck
             juce::String message;               // why it was skipped, failed or is incomplete
         };
 
-        explicit PrintService(Config config = {});
+        explicit PrintService(Config config);
+        // The default Config. An overload rather than a default argument: clang needs Config's member initializers
+        // before the class is complete, which a default argument "= {}" inside the class does not give it.
+        PrintService() : PrintService(Config{}) {}
         ~PrintService();
 
         PrintService(const PrintService&) = delete;
@@ -393,6 +396,7 @@ namespace spool::deck
 
         // FL's main window (class TFruityLoopsMainForm) in this process: its title, read without sending it a message
         // (InternalGetWindowText, which never waits for a busy main thread). Empty when there is none. Message thread.
+        // Windows only so far: on macOS it is always empty (and says so once in the log), so no name is prefilled.
         [[nodiscard]] static juce::String flMainWindowTitle();
         // The project's name in such a title: the text before " - FL Studio", without ".flp". Nothing for
         // "FL Studio 2026" (a project not saved yet), "Rendering: ..." or any other title.
@@ -500,7 +504,8 @@ namespace spool::deck
 
         std::unique_ptr<CaptureFifo> fifoOwner_;        // made by prepareCapture
         std::atomic<CaptureFifo*> fifo_{nullptr};
-        void* dataEvent_ = nullptr;                     // Win32 auto-reset events (HANDLE): frames arrived, room freed
+        void* dataEvent_ = nullptr;                     // auto-reset events (a Win32 HANDLE; on macOS a dispatch
+                                                        // semaphore): frames arrived, room freed
         void* spaceEvent_ = nullptr;
 
         std::atomic<int> captureState_{kCaptureIdle};

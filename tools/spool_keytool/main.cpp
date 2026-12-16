@@ -172,6 +172,7 @@ namespace
     }
 }
 
+#if JUCE_WINDOWS
 int wmain(int argc, wchar_t* argv[])
 {
     juce::StringArray args;
@@ -179,3 +180,13 @@ int wmain(int argc, wchar_t* argv[])
         args.add(juce::String(argv[i]));
     return run(args);
 }
+#else
+// Arguments are UTF-8 off Windows.
+int main(int argc, char* argv[])
+{
+    juce::StringArray args;
+    for (int i = 1; i < argc; ++i)
+        args.add(juce::String::fromUTF8(argv[i]));
+    return run(args);
+}
+#endif

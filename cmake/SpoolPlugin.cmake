@@ -16,7 +16,8 @@
 # processor's own code. The bundle is built at
 #   <build>/<component>/<target>_artefacts/<config>/VST3/<product name>.vst3
 # with its PDB beside it in every build type (see "PDBs" below), and nothing is copied anywhere
-# else: COPY_PLUGIN_AFTER_BUILD stays FALSE, and installing is tools\install.ps1's job.
+# else: COPY_PLUGIN_AFTER_BUILD stays FALSE, and installing is tools\install.ps1's job (tools/install-macos.sh on
+# macOS, where the dev bundle is named without parentheses: "Spool Deck dev.vst3", see below).
 # VST3_AUTO_MANIFEST stays on: after linking, JUCE 9.0.7 writes Contents\Resources\moduleinfo.json
 # with a helper compiled from the plugin's definitions (it no longer loads the module). Hosts'
 # scanners still create plugins only to read them, so no plugin may write a file in its
@@ -137,8 +138,18 @@ function(spool_add_plugin target)
     endif()
   endif()
 
+  # On macOS JUCE 9.0.7 runs some of a VST3's post-build steps (removing and writing moduleinfo.json) through /bin/sh
+  # with only the spaces of the bundle's path escaped, so the parentheses of "Spool Deck (dev).vst3" end the build
+  # with a shell syntax error. There the bundle is named without them, "Spool Deck dev.vst3"; the name hosts show
+  # (PLUGIN_NAME, JucePlugin_Name) is "Spool Deck (dev)" as on Windows. Windows keeps PRODUCT_NAME alone.
+  set(name_args PRODUCT_NAME "${product}")
+  if(APPLE)
+    string(REGEX REPLACE "[()]" "" bundle_name "${product}")
+    set(name_args PRODUCT_NAME "${bundle_name}" PLUGIN_NAME "${product}")
+  endif()
+
   juce_add_plugin(${target}
-    PRODUCT_NAME             "${product}"
+    ${name_args}
     COMPANY_NAME             "${SPOOL_COMPANY_NAME}"
     BUNDLE_ID                "${bundle_id}"
     PLUGIN_MANUFACTURER_CODE "${SPOOL_MANUFACTURER_CODE}"
@@ -183,6 +194,16 @@ function(spool_add_plugin target)
   # RelWithDebInfo links incrementally by default, and the linker's .ilk file (about 90 MB) would
   # sit inside the bundle, which tools\install.ps1 copies whole. The PDB stays beside the bundle
   # (JUCE's PDB_OUTPUT_DIRECTORY), in Release too ("PDBs" above).
+  # macOS: a bundle exports every global symbol, so the allocation counter's operator new and delete
+  # (plugins/common/AllocationCounter.cpp) would be exported, and dyld could hand them to other images or hand the
+  # module the C++ library's instead (weak-symbol coalescing). Kept inside the module, as a DLL keeps them on Windows:
+  # the module's own calls bind to its own at link time, and the host never sees them.
+  if(APPLE)
+    target_link_options(${target}_VST3 PRIVATE
+      "LINKER:-unexported_symbol,__Znw*" "LINKER:-unexported_symbol,__Zna*"
+      "LINKER:-unexported_symbol,__Zdl*" "LINKER:-unexported_symbol,__Zda*")
+  endif()
+
   if(MSVC)
     target_link_options(${target}_VST3 PRIVATE /INCREMENTAL:NO
       $<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>
